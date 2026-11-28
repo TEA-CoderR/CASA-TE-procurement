@@ -95,3 +95,25 @@ def test_labels_fallback_from_file_name():
 def test_empty():
     d = OD.build({}, {})
     assert d["lines"] == [] and d["amount"] == 0 and d["counts"]["total"] == 0
+
+
+def test_line_flags():
+    """要核对：只订 1–2 件；单个商品 ≥ €300 金额大，≥ €1,000 金额异常"""
+    assert [k for k, _t in OD.line_flags(1, 5)] == ["few"]
+    assert [k for k, _t in OD.line_flags(2, 5)] == ["few"]
+    assert OD.line_flags(3, 299.99) == []
+    assert [k for k, _t in OD.line_flags(24, 300)] == ["big"]
+    assert [k for k, _t in OD.line_flags(1, 1500)] == ["few", "huge"]
+    assert OD.line_flags(None, None) == []
+
+
+def test_flags_in_build():
+    s = _summary()
+    s["state"]["rows"][0]["amt"] = {A: 200.0, B: 7.2}       # 2 箱 × €200 = €400
+    s["state"]["rows"][1]["packs"] = {A: 6, B: 1}            # MELONI 一箱 1 件 → 只订 1 件
+    d = OD.build(s, {})
+    by = {x["row"]: x for x in d["lines"]}
+    assert [k for k, _t in by[2]["flags"]] == ["big"]
+    assert [k for k, _t in by[3]["flags"]] == ["few"]
+    assert by[4]["flags"] == [] and by[6]["flags"] == []     # 没订到的、正常的不提醒
+    assert (d["counts"]["check"], d["counts"]["few"], d["counts"]["big"]) == (2, 1, 1)

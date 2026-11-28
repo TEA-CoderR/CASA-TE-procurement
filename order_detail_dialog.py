@@ -19,11 +19,12 @@ import order_detail as OD
 
 # (固定编号, 列名, 宽度, 数字列)
 COLS = [
-    ("row", "行", 46, True),
+    ("row", "行", 56, True),
     ("ean", "条码", 130, False),
     ("articolo", "商品", 240, False),
     ("want", "门店清单", 110, True),
     ("status", "状态", 76, False),
+    ("flag", "要核对", 120, False),
     ("supplier", "供应商", 116, False),
     ("boxes", "订几箱", 70, True),
     ("pack", "每箱件数", 76, True),
@@ -49,7 +50,9 @@ TIPS = {
     "extra": "这家比最低价那家多花的钱（凑起订量、方案排除、手动改）",
     "reason": "没订到：为什么没订到；已订：为什么没用最低价",
     "days_after": "（库存 + 这次订到的件数）÷ 日均",
+    "flag": "只订 1–2 件（箱规、数量可能填错）或单个商品金额 ≥ €300（≥ €1,000 红字），看一下是不是哪里出问题了",
 }
+CHECK, MISS_CARD = "__check__", "__missing__"       # 两张特殊的小卡（不是批发商）
 
 
 def _fmt(v, dec=2):
@@ -107,8 +110,12 @@ class OrderDetailDialog(QDialog):
         cn = self.data["counts"]
         if cn["missing"] or cn["skipped"]:
             rs = cn["reasons"]
-            items.append((None, tr("没订到"), " · ".join(f"{k} {n}" for k, n in rs.items()),
+            items.append((MISS_CARD, tr("没订到"), " · ".join(f"{k} {n}" for k, n in rs.items()),
                           str(cn["missing"] + cn["skipped"]), "err"))
+        if cn["check"]:
+            parts = ([tr("只订 1–2 件 {0}", cn["few"])] if cn["few"] else []) + \
+                    ([tr("金额 ≥ €{0} {1}", OD.BIG_EUR, cn["big"])] if cn["big"] else [])
+            items.append((CHECK, tr("要核对"), " · ".join(parts), str(cn["check"]), "warn"))
         per_row = 5
         for k, (key, name, line, big, tone) in enumerate(items):
             b = self._card(key, name, line, big, tone)
@@ -123,7 +130,8 @@ class OrderDetailDialog(QDialog):
         from page_kit import Seg
         self.seg = Seg([("all", tr("全部") + f"  {cn['total']}"), (OD.ORDERED, tr("已订") + f"  {cn['ordered']}"),
                         (OD.MISSING, tr("没订到") + f"  {cn['missing']}")] +
-                       ([(OD.SKIPPED, tr("不订") + f"  {cn['skipped']}")] if cn["skipped"] else []), "all")
+                       ([(OD.SKIPPED, tr("不订") + f"  {cn['skipped']}")] if cn["skipped"] else []) +
+                       ([(CHECK, tr("要核对") + f"  {cn['check']}")] if cn["check"] else []), "all")
         self.seg.changed.connect(self._set_status)
         bar.addWidget(self.seg)
         self.search = QLineEdit()
@@ -203,7 +211,8 @@ class OrderDetailDialog(QDialog):
         b.setCheckable(True)
         b.setCursor(Qt.PointingHandCursor)
         b.setMinimumHeight(68)
-        b.setToolTip(tr("只看这一家（再点一下看全部）") if key else tr("只看没订到的（再点一下看全部）"))
+        b.setToolTip(tr("只看没订到的（再点一下看全部）") if key == MISS_CARD else
+                     tr("只看要核对的（再点一下看全部）") if key == CHECK else tr("只看这一家（再点一下看全部）"))
         h = QHBoxLayout(b)
         h.setContentsMargins(14, 8, 14, 8)
         vv = QVBoxLayout()
@@ -230,9 +239,9 @@ class OrderDetailDialog(QDialog):
         for k, b in self.cards.items():
             if k != key:
                 b.setChecked(False)
-        if key is None:                       # 没订到
+        if key in (MISS_CARD, CHECK):         # 没订到 / 要核对
             self.ctl.set_filter(F["supplier"], None)
-            self._set_status(OD.MISSING if on else "all")
+            self._set_status((OD.MISSING if key == MISS_CARD else CHECK) if on else "all")
             return
         self.status = None
         self.seg.set_current("all")
@@ -256,6 +265,8 @@ class OrderDetailDialog(QDialog):
             return t
         if f == "status":
             return x["status_text"]
+        if f == "flag":
+            return "、".join(t for _k, t in x["flags"])
         if f in ("boxes", "pack", "pieces"):
             return "" if x[f] is None else f"{x[f]:g}"
         if f == "unit":
@@ -278,11 +289,17 @@ class OrderDetailDialog(QDialog):
             return -1e12 if val is None else float(val)
         if f == "status":
             return {OD.MISSING: 0, OD.SKIPPED: 1, OD.ORDERED: 2}[x["status"]]
+        if f == "flag":                       # 金额异常 → 金额大 → 只订几件 → 没问题
+            ks = {k for k, _t in x["flags"]}
+            return 0 if "huge" in ks else 1 if "big" in ks else 2 if ks else 3
         return None
 
     def _hidden(self, i):
         x = self.lines[i]
-        if self.status and x["status"] != self.status:
+        if self.status == CHECK:
+            if not x["flags"]:
+                return True
+        elif self.status and x["status"] != self.status:
             return True
         q = self.search.text().strip().lower()
         if q:
@@ -304,6 +321,17 @@ class OrderDetailDialog(QDialog):
             st.setForeground(QColor(T("muted")))
         else:
             st.setForeground(QColor(T("ok")))
+        for kind, _t in x["flags"]:
+            col = QColor(T("err") if kind == "huge" else T("warn"))
+            self.t.item(k, F["flag"]).setForeground(col)
+            for c in ((F["pieces"], F["boxes"]) if kind == "few" else (F["amount"],)):
+                it = self.t.item(k, c)
+                it.setForeground(col)
+                f_ = it.font()
+                f_.setBold(True)
+                it.setFont(f_)
+        if x["flags"]:
+            self.t.item(k, F["flag"]).setToolTip(tr(TIPS["flag"]))
         if x["extra"] and x["extra"] > 0.005:
             self.t.item(k, F["extra"]).setForeground(QColor(T("warn")))
         if x["want_orig"] is not None:

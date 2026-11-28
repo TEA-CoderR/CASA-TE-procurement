@@ -12,6 +12,28 @@ from i18n import tr
 
 ORDERED, MISSING, SKIPPED = "ordered", "missing", "skipped"
 
+# 要核对的行（用户 2026-11-28「总件数特别少，只订了一件两件这种，还有那种总金额特别大，我好判断是不是哪里出问题了」）：
+#   订到的件数 ≤ FEW_PIECES（箱规 / 数量可能填错了）；单个商品金额 ≥ BIG_EUR（DETERSIVO 一般一行几十欧，
+#   真实数据 4 次比价最大 €164）；≥ service.BIG_LINE_EUR（€1,000）是「金额异常」，红字。
+FEW_PIECES = 2
+BIG_EUR = 300
+
+
+def line_flags(pieces, amount):
+    """一行订货要不要核对：返回 [(种类, 说明)]，种类 few / big / huge"""
+    out = []
+    if pieces is not None and 0 < pieces <= FEW_PIECES:
+        out.append(("few", tr("只订 {0:g} 件", pieces)))
+    try:
+        from service import BIG_LINE_EUR
+    except Exception:
+        BIG_LINE_EUR = 1000
+    if amount is not None and amount >= BIG_LINE_EUR:
+        out.append(("huge", tr("金额异常 €{0:,.0f}", amount)))
+    elif amount is not None and amount >= BIG_EUR:
+        out.append(("big", tr("金额大 €{0:,.0f}", amount)))
+    return out
+
 
 def _missing_text(raw):
     """比价时记下的「没订到」原因 → 业务说法（用户 2026-11-11：写清楚是什么状态、为什么）"""
@@ -69,9 +91,9 @@ def build(summary, settings=None):
       "pieces_mode": 主订单按件数（PEZZI）,
       "lines": [{row, ean, articolo, brand, want, want_unit（箱 / 件）, need（门店要几件，知道的话）, want_orig, status, status_text, reason,
                  supplier, file, boxes, pack, pieces, unit, amount, cheapest, cheapest_unit, extra,
-                 note, inv, daily, days_now, days_after}],
+                 note, flags（要核对：[(few / big / huge, 说明)]）, inv, daily, days_now, days_after}],
       "suppliers": [{name, file, items, boxes, amount}]（金额大的在前）,
-      "counts": {total, ordered, missing, skipped, reasons: {原因: 个数}},
+      "counts": {total, ordered, missing, skipped, reasons: {原因: 个数}, check, few, big},
       "amount": 采购总额,
     }
     """
@@ -164,6 +186,7 @@ def build(summary, settings=None):
                 ln.update(status=MISSING, status_text=tr("没订到"),
                           reason=tr("批发商都没有报价") if not ok else tr("没分给任何一家"))
         ln["note"] = "；".join(notes)
+        ln["flags"] = line_flags(ln["pieces"], ln["amount"]) if f else []
         if r.get("daily") is not None:
             try:
                 import store_orders as SO
@@ -174,7 +197,10 @@ def build(summary, settings=None):
                 pass
         lines.append(ln)
 
-    counts = {"total": len(lines), "ordered": 0, "missing": 0, "skipped": 0, "reasons": {}}
+    counts = {"total": len(lines), "ordered": 0, "missing": 0, "skipped": 0, "reasons": {},
+              "check": sum(1 for ln in lines if ln["flags"]),
+              "few": sum(1 for ln in lines if any(k == "few" for k, _t in ln["flags"])),
+              "big": sum(1 for ln in lines if any(k in ("big", "huge") for k, _t in ln["flags"]))}
     for ln in lines:
         counts[ln["status"]] += 1
         if ln["status"] != ORDERED:

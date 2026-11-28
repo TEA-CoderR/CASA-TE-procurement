@@ -1556,10 +1556,16 @@ class ManualDialog(QDialog):
         self.only_multi.toggled.connect(self.apply_filter)
         self.only_changed = Toggle(tr("只看和最低价不同的"), False)
         self.only_changed.toggled.connect(self.apply_filter)
+        # 要核对（用户 2026-11-28）：只订 1–2 件、单个商品金额很大 → 看一下是不是箱规 / 数量错了
+        self.only_check = Toggle(tr("只看要核对的"), False)
+        self.only_check.setToolTip(tr("只订 1–2 件（箱规、数量可能填错）或单个商品金额 ≥ €{0}（≥ €1,000 红字）的商品",
+                                      __import__("order_detail").BIG_EUR))
+        self.only_check.toggled.connect(self.apply_filter)
         bar.addWidget(self.filter)
         bar.addSpacing(10)
         bar.addWidget(self.only_multi)
         bar.addWidget(self.only_changed)
+        bar.addWidget(self.only_check)
         bar.addStretch()
         self.count_lbl = QLabel("")
         self.count_lbl.setObjectName("Faint")
@@ -1572,13 +1578,18 @@ class ManualDialog(QDialog):
         self.table = make_table([tr("行"), "EAN", "ARTICOLO", tr("件数") if self.pieces_mode else tr("箱数"),
                                  tr("最低价供应商"), tr("件价"),
                                  tr("当前供应商"), tr("当前件价"), tr("比最低价多花 €"),
-                                 tr("库存够卖（天）"), tr("订后够卖（天）")],
-                                stretch_col=2, numeric_cols=(0, 3, 5, 7, 8, 9, 10))
+                                 tr("库存够卖（天）"), tr("订后够卖（天）"), tr("金额 €"), tr("要核对")],
+                                stretch_col=2, numeric_cols=(0, 3, 5, 7, 8, 9, 10, 11))
         self.has_stock = any(r.get("daily") is not None for r in self.rows)
         self.table.horizontalHeaderItem(9).setToolTip(tr("库存够卖 = 现在的库存按日均还能卖几天"))
         self.table.horizontalHeaderItem(10).setToolTip(tr("订后够卖 =（库存 + 这次从当前供应商订的件数）÷ 日均"))
         for c_ in (9, 10):
             self.table.setColumnHidden(c_, not self.has_stock)     # 旧主订单没有库存数据，不显示这两列
+        hh_ = self.table.horizontalHeader()                        # 金额、要核对 显示在「当前件价」后面
+        hh_.moveSection(11, 8)
+        hh_.moveSection(12, 9)
+        hh_.setSectionResizeMode(12, QHeaderView.Interactive)
+        self.table.setColumnWidth(12, 130)
         self.table.setFocusPolicy(Qt.StrongFocus)
         # 只有「当前供应商」这一列能改（而且要有不止一家报价）；其他格子只能看、复制
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.SelectedClicked)
@@ -1595,7 +1606,7 @@ class ManualDialog(QDialog):
         lay.addWidget(self.table, 1)
         from erp_widgets import TableSortFilter
         self.ctl = TableSortFilter(self.table, lambda: len(self.rows), self._text, self._fill_row,
-                                   hide=self._hidden, numeric=(0, 3, 8, 9, 10))
+                                   hide=self._hidden, numeric=(0, 3, 8, 9, 10, 11))
         self.ctl.rendered.connect(lambda n, tot: self.count_lbl.setText(
             tr("显示 {0} / {1} 行 · 点表头排序，右键表头筛选", n, tot)))
         # 按供应商筛选：选 MEGA 就只看 MEGA 的商品
@@ -1643,6 +1654,18 @@ class ManualDialog(QDialog):
         """供应商文件名 → 名称（认不出的还是显示文件名，去掉 .xlsx）"""
         return self.labels.get(f) or short(f)
 
+    def _check(self, r, c):
+        """这一行现在订的件数、金额、要核对的地方（order_detail.line_flags）"""
+        import order_detail as OD
+        if not c:
+            return None, 0.0, []
+        q = self._qty(r)
+        pk = float(_pack(r, c) or 1)
+        colli = (r.get("colli") or {}).get(c)
+        pieces = (float(colli) if colli is not None else q) * pk
+        amount = q * float(_amt(r, c) or 0)
+        return pieces, amount, (OD.line_flags(pieces, amount) if q > 0 else [])
+
     def _cost(self, a):
         tot = 0.0
         for r in self.rows:
@@ -1685,10 +1708,12 @@ class ManualDialog(QDialog):
         extra = (pc - pb) * q if (pb is not None and pc is not None) else None
         n_offers = sum(1 for p in r["prices"].values() if p is not None)
         d0, d1 = self._cover(r, c)
+        _pcs, amount, flags = self._check(r, c)
         return [str(r["row"]), r.get("ean", ""), r.get("articolo", ""), f"{q:g}",
                 self.sup_name(b) if b else tr("无报价"), fmt_unit(_unit(r, b), _pack(r, b)),
                 self.sup_name(c) if c else tr("无报价"), fmt_unit(_unit(r, c), _pack(r, c)),
-                f"{extra:+,.2f}" if extra else "", d0, d1], n_offers, extra, b, c
+                f"{extra:+,.2f}" if extra else "", d0, d1, f"{amount:,.2f}" if c else "",
+                "、".join(t for _k, t in flags)], n_offers, extra, b, c
 
     def _cover(self, r, c):
         """库存够卖 / 订后够卖（天）：主订单是「检查门店清单」生成的才有库存和日均"""
@@ -1755,6 +1780,15 @@ class ManualDialog(QDialog):
                 self.table.item(k, col).setBackground(QColor(T("accent_soft")))
         if extra and extra > 0:
             self.table.item(k, 8).setForeground(QColor(T("warn")))
+        for kind, _t in self._check(r, c)[2]:             # 要核对：只订 1–2 件 / 金额大
+            col_ = QColor(T("err") if kind == "huge" else T("warn"))
+            for cc in ((3, 12) if kind == "few" else (11, 12)):
+                it = self.table.item(k, cc)
+                it.setForeground(col_)
+                f_ = it.font()
+                f_.setBold(True)
+                it.setFont(f_)
+            self.table.item(k, 12).setToolTip(self.only_check.toolTip())
         if vals[10] not in ("", "∞"):
             try:
                 limit = float((settings.get("store_orders") or {}).get("fill", {}).get("max_stock_days") or 60)
@@ -1908,20 +1942,28 @@ class ManualDialog(QDialog):
         n = sum(1 for r in self.rows if self.assign.get(r["row"]) != self.baseline.get(r["row"]))
         self.total_lbl.setText(tr("采购总额 €{0:,.2f}　比只按最低价 {1:+,.2f}　改动 {2} 个商品", cost, diff, n)
                                + (tr("　改了数量 {0} 个", len(self.qty_changed)) if self.qty_changed else ""))
+        n_chk = sum(1 for r in self.rows if self._check(r, self.assign.get(r["row"]))[2])
+        if n_chk:
+            self.total_lbl.setText(self.total_lbl.text() + tr("　要核对 {0} 个", n_chk))
         self.total_lbl.setStyleSheet(f"background:{T('surface2')}; color:{T('text')}; border:1px solid {T('line')};")
 
     def _hidden(self, i):
         """搜索框和两个开关（表头的按列筛选另外算）"""
         r = self.rows[i]
         n_offers = sum(1 for p in r["prices"].values() if p is not None)
+        text = self.filter.text().strip().lower()
+        if self.only_check.isChecked():          # 只看要核对的：不管另外两个开关
+            if not self._check(r, self.assign.get(r["row"]))[2]:
+                return True
+            return bool(text) and text not in f"{r.get('ean', '')} {r.get('articolo', '')}".lower()
         if self.only_multi.isChecked() and n_offers < 2 and r["row"] in self._orig_rows:
             return True
         if self.only_changed.isChecked() and self.assign.get(r["row"]) == self.baseline.get(r["row"]) \
                 and r["row"] not in self.qty_changed and r["row"] in self._orig_rows:
             return True
-        text = self.filter.text().strip().lower()
         if text:
-            hay = f"{r.get('ean', '')} {r.get('articolo', '')} {self.assign.get(r['row'], '')}".lower()
+            c_ = self.assign.get(r["row"])
+            hay = f"{r.get('ean', '')} {r.get('articolo', '')} {c_ or ''} {self.sup_name(c_) if c_ else ''}".lower()
             return text not in hay
         return False
 

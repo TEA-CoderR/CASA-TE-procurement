@@ -5525,5 +5525,16 @@ TRANSLATIONS = {
     '这家比最低价那家多花的钱（凑起订量、方案排除、手动改）': ('Extra cost versus the cheapest wholesaler (minimum order, scenario, manual change)', "Costo in più rispetto al grossista più economico (minimo d'ordine, scenario, modifica manuale)"),
     '没订到：为什么没订到；已订：为什么没用最低价': ('Not ordered: why; ordered: why not the cheapest', 'Non ordinato: perché; ordinato: perché non il più economico'),
     '（库存 + 这次订到的件数）÷ 日均': ('(stock + pieces ordered now) ÷ daily sales', '(giacenza + pezzi ordinati ora) ÷ vendita giornaliera'),
+    '只看要核对的': ('Only items to check', 'Solo da verificare'),
+    '只订 1–2 件（箱规、数量可能填错）或单个商品金额 ≥ €{0}（≥ €1,000 红字）的商品': ('Items with only 1–2 pieces ordered (case size or quantity may be wrong) or a single item ≥ €{0} (≥ €1,000 in red)', 'Articoli con solo 1–2 pezzi (collo o quantità forse sbagliati) o un singolo articolo ≥ €{0} (≥ €1.000 in rosso)'),
+    '要核对': ('To check', 'Da verificare'),
+    '\u3000要核对 {0} 个': ('\u3000{0} to check', '\u3000{0} da verificare'),
+    '只订 {0:g} 件': ('Only {0:g} pcs', 'Solo {0:g} pz'),
+    '金额异常 €{0:,.0f}': ('Abnormal amount €{0:,.0f}', 'Importo anomalo €{0:,.0f}'),
+    '金额大 €{0:,.0f}': ('Large amount €{0:,.0f}', 'Importo alto €{0:,.0f}'),
+    '只看要核对的（再点一下看全部）': ('Show only items to check (click again for all)', 'Mostra solo da verificare (clicca di nuovo per tutti)'),
+    '只订 1–2 件 {0}': ('Only 1–2 pcs {0}', 'Solo 1–2 pz {0}'),
+    '金额 ≥ €{0} {1}': ('Amount ≥ €{0} {1}', 'Importo ≥ €{0} {1}'),
+    '只订 1–2 件（箱规、数量可能填错）或单个商品金额 ≥ €300（≥ €1,000 红字），看一下是不是哪里出问题了': ('Only 1–2 pieces ordered (case size or quantity may be wrong) or a single item ≥ €300 (≥ €1,000 in red): check whether something went wrong', 'Solo 1–2 pezzi ordinati (collo o quantità forse sbagliati) o un singolo articolo ≥ €300 (≥ €1.000 in rosso): controlla se qualcosa non va'),
     # ==== B 新加的翻译写在这一行上面 ====
 }
