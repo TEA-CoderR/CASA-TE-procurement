@@ -270,8 +270,9 @@ def app_info(ctx, args):
         pass
     for k, cmd in (("分支", ["git", "rev-parse", "--abbrev-ref", "HEAD"]), ("最新提交", ["git", "log", "-1", "--format=%h %cd %s", "--date=iso"])):
         try:
-            out[k] = subprocess.run(cmd, cwd=here, capture_output=True, text=True, timeout=10,
-                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
+            r = subprocess.run(cmd, cwd=here, capture_output=True, timeout=10,     # 不用 text=True：中文提交说明在 GBK 下解不开
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            out[k] = (r.stdout or b"").decode("utf-8", "replace").strip()
         except Exception as e:
             out[k] = f"（读不到：{e}）"
     out["说明"] = "改了程序文件以后要重新启动 Claude 桌面版（或在设置里重连这个 MCP），MCP 才会用新代码"
