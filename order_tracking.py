@@ -216,7 +216,9 @@ class Store:
             except OSError:
                 continue
         self._reset()
-        for e in sorted(evs, key=lambda e: (str(e["t"]), str(e["e"]))):
+        # 同一时间的按写入顺序（文件名、行号）：Windows 的时钟 15 毫秒才走一格，一次写的几条（写入 → 删除 → 再写入）
+        # 时间一样，以前再按随机的事件号排，先后就乱了（2026-11-28 单子时有时无）。sorted 是稳定排序
+        for e in sorted(evs, key=lambda e: str(e["t"])):
             self._apply(e)
         self._heal_orphans()
         self._sig = sig
