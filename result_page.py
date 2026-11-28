@@ -707,8 +707,15 @@ def fill(win, s):
     if mo.get("unmatched"):
         rows.append((str(len(mo["unmatched"])), tr("起订规则没对上报价"), "、".join(mo["unmatched"]), "muted",
                      lambda: win.go_page("rules")))
-    rows.append(("✓" if not rows else "↗", tr("门店报告"), tr("发给门店的意大利文报告（非 Griglia 商品等）"),
-                 "ok" if not rows else "accent", win.open_store_report))
+    clean = not rows                              # 没有要看的问题（门店报告打 ✓）
+    if st.get("rows") and hasattr(win, "open_order_detail"):
+        n_all = len(st["rows"])
+        n_ok = len([r for r in st["rows"] if (st.get("assignment") or {}).get(r["row"]) or
+                    (st.get("assignment") or {}).get(str(r["row"]))])
+        rows.append(("≡", tr("门店订货明细"), tr("清单 {0} 个商品：订了 {1} 个 · 没订到 {2} 个", n_all, n_ok, n_all - n_ok),
+                     "accent", lambda: win.open_order_detail(s)))
+    rows.append(("✓" if clean else "↗", tr("门店报告"), tr("发给门店的意大利文报告（非 Griglia 商品等）"),
+                 "ok" if clean else "accent", win.open_store_report))
     for n, title, sub, tone, fn in rows:
         b = LinkRow(n, title, sub, tone)
         b.clicked.connect(lambda _=False, f=fn: f())
