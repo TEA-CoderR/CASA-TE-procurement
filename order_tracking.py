@@ -21,6 +21,7 @@ import json
 import uuid
 import socket
 import getpass
+import difflib
 import hashlib
 import unicodedata
 from datetime import datetime, date, timedelta, timezone
@@ -231,7 +232,8 @@ class Store:
         一台电脑的同步盘还没收到新的 PIANO（本地 Excel 旧），把别的电脑刚读进来的单当成「Excel 里删了」删掉；
         另一台电脑之后只写了改动的那几格（确认日期 / 到货日期…）→ 单又出现了，但只剩这几格。
         这里按修改记录修回来：
-          · 这个单号是程序写进 Excel 那一行的 xid → 是那张单的重复，不要
+          · 这个单号是程序写进 Excel 那一行的 xid → 是那张单的重复，不要（xid 就是它自己的不算：2026-11-28 AMBROSIO 五家店
+            修好后同步 Excel 把自己的单号写成 xid，整组被当成重复丢掉了）
           · 删掉以后从 Excel 又写过内容 → 这一行 Excel 里还在：用全部修改记录拼回完整的单
           · 拼不出门店 / 供应商 → 不要
         """
@@ -249,7 +251,7 @@ class Store:
                     for k, v in (e.get("f") or {}).items():
                         full[k] = v
                         meta[k] = who
-            if xid.get(oid) or not dels or not redo or not (full.get("store") and full.get("supplier")):
+            if xid.get(oid) not in (None, oid) or not dels or not redo or not (full.get("store") and full.get("supplier")):
                 self.orders.pop(oid, None)
                 self.meta.pop(oid, None)
                 self.deleted.setdefault(oid, "excel")
@@ -390,6 +392,23 @@ def _ref_sheet(o):
     return str(o.get("ref") or "").split("!")[0]
 
 
+def similar_supplier(a, b):
+    """
+    两个供应商键（sup_key 以后的）是不是同一家：一样、或一个包含另一个（≥ 4 个字母）、或只差一两个字母
+    （开头 3 个字母一样、相似度 ≥ 0.8：同事手填 AMBRISIO VETRO = 程序的 AMBROSIO VETRI，2026-11-28）
+    """
+    a, b = str(a or ""), str(b or "")
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if len(a) >= 4 and len(b) >= 4 and (a in b or b in a):
+        return True
+    if min(len(a), len(b)) >= 6 and a[:3] == b[:3]:
+        return difflib.SequenceMatcher(None, a, b).ratio() >= 0.8
+    return False
+
+
 def group_key(o):
     """标了 CEN 的门店那一行 → 「表|供应商|下单日期」（同一张 BMS 单的几家店一样）；不是 → None"""
     if not o.get("cen") or str(o.get("store")) not in BMS_ABBR:
@@ -425,13 +444,21 @@ def groups(st):
         k = group_key(o)
         if not k:
             continue
-        gid = bms_rows.get(k) or group_id(k)
+        gid = bms_rows.get(k) or _similar_bms_row(bms_rows, k) or group_id(k)
         g = out.setdefault(gid, {"parent": gid if gid in st.orders else None, "members": [], "key": k})
         g["members"].append(oid)
         g["key"] = g["key"] or k
     for g in out.values():
         g["members"].sort(key=lambda m: (str(st.orders[m].get("store")), m))
     return out
+
+
+def _similar_bms_row(bms_rows, k):
+    """同一张表、同一天、BMS 那一块只有一行供应商名字像的（拼错一两个字母）→ 它的单号；没有 / 好几行 → None"""
+    sheet, sup, day = k.split("|", 2)
+    hits = {oid for k2, oid in bms_rows.items()
+            if k2.startswith(sheet + "|") and k2.endswith("|" + day) and similar_supplier(sup, k2.split("|", 2)[1])}
+    return hits.pop() if len(hits) == 1 else None
 
 
 def _parent_base(st, g):

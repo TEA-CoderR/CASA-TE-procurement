@@ -413,3 +413,15 @@ def test_blank_orders_from_old_logs_healed_or_dropped():
     assert o["store"] == "2" and o["supplier"] == "IDRO-BRIC" and o["amount"] == 1171.73 and o["confirmed"] == "2026-11-25"
     assert "x2" not in st.orders and "a1" in st.orders and "x3" not in st.orders
     assert all(o.get("store") or o.get("supplier") for o in st.orders.values())
+
+
+def test_healed_order_whose_xid_is_itself_is_kept():
+    """2026-11-28 AMBROSIO VETRI：修好的门店行同步 Excel 时 xid 写成了自己的单号 → 不能当成重复丢掉"""
+    d = tempfile.mkdtemp()
+    st = OT.Store(d, me="A", host="PC1").reload()
+    full = {"date": "2026-11-26", "store": "1", "supplier": "AMBRISIO VETRO", "amount": 232.0, "ref": "NOV!B75", "origin": "excel"}
+    st._write([st._ev("set", "x1", "excel", f=full), st._ev("del", "x1", "excel"),
+               st._ev("set", "x1", "excel", f={"confirmed": "2026-11-27"}),
+               st._ev("set", "x1", "app", f={"cen": True}), st._ev("set", "x1", "excel", f={"xid": "x1"})])
+    st.reload()
+    assert st.orders["x1"]["supplier"] == "AMBRISIO VETRO" and st.orders["x1"]["cen"]

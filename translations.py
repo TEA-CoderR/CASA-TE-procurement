@@ -5536,5 +5536,6 @@ TRANSLATIONS = {
     '只订 1–2 件 {0}': ('Only 1–2 pcs {0}', 'Solo 1–2 pz {0}'),
     '金额 ≥ €{0} {1}': ('Amount ≥ €{0} {1}', 'Importo ≥ €{0} {1}'),
     '只订 1–2 件（箱规、数量可能填错）或单个商品金额 ≥ €300（≥ €1,000 红字），看一下是不是哪里出问题了': ('Only 1–2 pieces ordered (case size or quantity may be wrong) or a single item ≥ €300 (≥ €1,000 in red): check whether something went wrong', 'Solo 1–2 pezzi ordinati (collo o quantità forse sbagliati) o un singolo articolo ≥ €300 (≥ €1.000 in rosso): controlla se qualcosa non va'),
+    'BMS 凑单自动合成一张：{0} · {1} · €{2:,.2f}（{3}，订单文件 {4}）': ('BMS combined order merged automatically: {0} · {1} · €{2:,.2f} ({3}, order file {4})', 'Ordine BMS unito automaticamente: {0} · {1} · €{2:,.2f} ({3}, file ordine {4})'),
     # ==== B 新加的翻译写在这一行上面 ====
 }

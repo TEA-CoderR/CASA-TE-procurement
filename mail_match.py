@@ -424,7 +424,12 @@ def analyze(mails, st, own, mailbox_store=None, today=None, ignored=None, ks=Non
                 if bms_sent:
                     # 同事已经在 PIANO 各门店那一块手填了这张单的每家店那一份（没标 CEN）：不再把作废的 BMS 待登记
                     # 恢复出来（不然 BMS 单 + 每家店的又算一遍）；要标 CEN 用「BMS 凑单核对」
-                    hand = [o for o in cand if str(st.orders[o].get("store")) != "BMS" and not st.orders[o].get("draft")
+                    # 名字拼错一两个字母的也算（2026-11-28 同事手填 AMBRISIO VETRO，程序的 BMS 单是 AMBROSIO VETRI）
+                    near = [oid for k2, ids in list(by_sup.items()) + list(by_member.items())
+                            if OT.similar_supplier(sk, k2) for oid in ids]
+                    near = [oid for oid in dict.fromkeys(cand + near)
+                            if lo <= (OT.to_date(st.orders[oid].get("date")) or date.min) <= hi]
+                    hand = [o for o in near if str(st.orders[o].get("store")) != "BMS" and not st.orders[o].get("draft")
                             and st.orders[o].get("origin") != "wholesale"]
                     cand = _bms_only(st, cand)
                     if hand and not cand:

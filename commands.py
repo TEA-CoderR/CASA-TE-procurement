@@ -772,6 +772,35 @@ def mail_attachment(settings, m, part, factory=None):
     return out[0]
 
 
+# ===================================================================== BMS 凑单自动合成一张（2026-11-28）
+def bms_autolink(settings, st, index=None, log=None, actor=None, via="desktop", today=None):
+    """
+    发出去的 BMS / nPDV 订单文件（06 RECORD CENTRALE ACQUISTI）每家店金额和 PIANO 手填的门店行一分不差 → 自动标 CEN，
+    看板上合成一张 BMS 单（bms_check.autolink）。读文件用 cache/record_index.json 的缓存。返回标了的行
+    """
+    import bms_check as BC
+    import order_record as REC
+    root = REC.record_root(settings)
+    if not root or not os.path.isdir(root):
+        return []
+    files = [f for f in REC.list_files(root, today=today, days=BC.SCAN_DAYS) if f.get("store") == "C"]
+    own = index is None
+    index = index or REC.Index(REC.cache_path())
+    try:
+        mails = _cached_mails()
+    except Exception:
+        mails = []
+    try:
+        items = BC.autolink(st, files, index, log, mails=mails)
+    finally:
+        if own:
+            index.save()
+    if items:
+        audit(actor or st.me, via, "bms_autolink", {"files": sorted({a["file"] for a in items})},
+              {"cen": [(a["id"], a.get("ref"), a.get("supplier"), a.get("amount")) for a in items]})
+    return items
+
+
 # ===================================================================== 发订单邮件（2026-11-07，第 3 阶段）
 _MAIL_CACHE = {"sig": None, "rows": []}
 _HIST_CACHE = {"key": None, "hist": None}
