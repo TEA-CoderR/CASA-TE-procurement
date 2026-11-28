@@ -258,6 +258,53 @@ def order_get(ctx, args):
             "第一次生成": str(OT.gen_day(st, oid) or ""), "修改记录": hist}
 
 
+def app_info(ctx, args):
+    """MCP 跑的是哪个文件夹的程序、哪个版本 / 分支（2026-11-28 用户：直接用 MCP 测试程序 → 先确认跑的是新代码）"""
+    import subprocess
+    here = _app_dir()
+    out = {"程序文件夹": here, "版本": "", "分支": "", "最新提交": "", "MCP 启动时间": ctx.get("started")}
+    try:
+        import theme
+        out["版本"] = str(getattr(theme, "APP_VERSION", "") or "")
+    except Exception:
+        pass
+    for k, cmd in (("分支", ["git", "rev-parse", "--abbrev-ref", "HEAD"]), ("最新提交", ["git", "log", "-1", "--format=%h %cd %s", "--date=iso"])):
+        try:
+            out[k] = subprocess.run(cmd, cwd=here, capture_output=True, text=True, timeout=10,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
+        except Exception as e:
+            out[k] = f"（读不到：{e}）"
+    out["说明"] = "改了程序文件以后要重新启动 Claude 桌面版（或在设置里重连这个 MCP），MCP 才会用新代码"
+    return out
+
+
+def _bms_find(ctx):
+    import bms_check as BC
+    import commands as C
+    st = C.tracking_store(ctx["settings"])
+    return st, BC.scan(ctx["settings"], st)
+
+
+def _bms_item(a):
+    return {"单号": a.get("id"), "PIANO": a.get("ref"), "门店": a.get("store"), "供应商": a.get("supplier"),
+            "下单日期": str(a.get("date") or ""), "金额": a.get("amount"), "订单文件": a.get("file"),
+            "文件里这家店": a.get("file_amount"), "自动合成": bool(a.get("auto")), "默认勾": a.get("sure"),
+            "为什么": a.get("why")}
+
+
+def bms_check(ctx, args):
+    """「BMS 凑单核对」的结果（只读）：哪些门店行和发出的 BMS / nPDV 文件对上了、哪些会自动合成、哪些要人看"""
+    st, res = _bms_find(ctx)
+    sup = str(args.get("supplier") or "").upper()
+    keep = (lambda a: sup in str(a.get("supplier") or "").upper() or sup in str(a.get("file") or "").upper()) if sup else (lambda a: True)
+    add = [a for a in res["add"] if keep(a)]
+    return {"会自动合成（不用人点）": [_bms_item(a) for a in add if a.get("auto")],
+            "要人看（核对窗口里列出来）": [_bms_item(a) for a in add if not a.get("auto")],
+            "CEN 行日期空着": [_bms_item(a) for a in res["date"] if keep(a)],
+            "看不出的文件": [{"文件": u.get("file"), "门店": u.get("store"), "为什么": u.get("why")}
+                       for u in res["unsure"] if keep(u)][:100]}
+
+
 # ----------------------------------------------------------------------------- 会改订单跟踪的（两步：准备 → 用户同意 → 执行）
 TICKET_MIN = 30                                 # 确认号多久有效（分钟）
 ACTIONS = {"placed": "确认已下单（待登记 → 已下单，下单日期 = 今天）", "confirmed": "标记供应商已确认（今天）",
@@ -360,6 +407,19 @@ def mail_apply_prepare(ctx, args):
                    {"操作": "按邮件更新订单跟踪", "条数": len(rows), "建议": rows})
 
 
+def bms_autolink_prepare(ctx, args):
+    """BMS 凑单自动合成一张（和程序后台每 10 分钟做的一样）：先列出来"""
+    import order_tracking as OT
+    st, res = _bms_find(ctx)
+    items = [a for a in res["add"] if a.get("auto")]
+    if not items:
+        return {"要合成的": 0, "说明": "现在没有证据足够、能自动合成的门店行（要人看的用 bms_check 看）"}
+    return _ticket(ctx, "bms", {"ids": [a["id"] for a in items]}, {
+        "操作": "BMS 凑单自动合成一张：这些门店行标 CEN（PIANO 下次同步写上 CEN），和同一张 BMS 单合在一起；"
+               "程序生成的 BMS 单自己的金额清空（只算各店那一份，原金额留作配货金额）",
+        "行数": len(items), "门店行": [_bms_item(a) for a in items]})
+
+
 def _diff_undo(before, st, ids):
     """改之前的字段 → 撤销时要写回的 [(单号, {字段: 旧值})]"""
     out = []
@@ -425,6 +485,15 @@ def apply_change(ctx, args):
         ctx.setdefault("undo", {})[tk] = ("mail", undo)
         ctx["tickets"].pop(tk, None)
         return {"结果": f"按邮件改了 {n} 张订单", "撤销": f"undo_change(ticket=\"{tk}\")"}
+    elif t["kind"] == "bms":
+        before = copy.deepcopy(st.orders)
+        items = C.bms_autolink(ctx["settings"], st, actor=st.me, via="mcp")
+        st.reload()
+        done = [x["id"] for x in items]
+        gids = [g for g, grp in OT.groups(st).items() if set(grp["members"]) & set(done)]
+        new = [x for x in done if x not in set(ids)]
+        ids = done + gids
+        res = f"合成了 {len(done)} 行（{len(gids)} 张 BMS 单）" + (f"；准备之后新对上的 {len(new)} 行也合了" if new else "")
     else:
         raise RuntimeError(t["kind"])
     st.reload()
@@ -466,6 +535,8 @@ def write_tools():
         Tool("mail_apply_prepare", "按 mail_check 的建议改订单跟踪（供应商确认了 / 发货了 / 合并重复的待登记 / 补登记）。"
              "indexes = mail_check 返回的编号（同一次连接里先调 mail_check）。" + first,
              _obj({"indexes": {"type": "array", "items": {"type": "integer"}}}, ["indexes"]), mail_apply_prepare),
+        Tool("bms_autolink_prepare", "BMS 凑单自动合成一张（和程序后台每 10 分钟做的一样）：发出的 BMS / nPDV 订单文件至少两家店金额和 "
+             "PIANO 一分不差的门店行标 CEN、合成一张 BMS 单。" + first, _obj(), bms_autolink_prepare),
         Tool("apply_change", "第二步：执行 *_prepare 准备好的修改。**只有用户在对话里明确同意了才能调用**。",
              _obj({"ticket": {"type": "string"}}, ["ticket"]), apply_change),
         Tool("undo_change", "撤销这次连接里 apply_change 做过的修改。", _obj({"ticket": {"type": "string"}}, ["ticket"]), undo_change),
@@ -480,6 +551,11 @@ def build_tools():
         Tool("order_get", "一张订单的全部字段、界面上显示的那一行（状态、预计到货、超期…）和修改记录（谁、什么时候、从哪改的）。",
              _obj({"id": {"type": "string", "description": "单号（orders_list 返回的）"},
                    "history": {"type": "integer", "description": "看最近几条修改记录，默认 30"}}, ["id"]), order_get),
+        Tool("app_info", "MCP 跑的是哪个文件夹的程序：版本、git 分支、最新提交、MCP 什么时候启动的（测试新代码前先看这个）。",
+             _obj(), app_info),
+        Tool("bms_check", "BMS 凑单核对（只读）：PIANO 里没标 CEN、但和发出的 BMS / nPDV 订单文件逐店金额对上的门店行；"
+             "分「会自动合成」「要人看」「CEN 行日期空着」「看不出的文件」。supplier = 只看名字里有这段字的。",
+             _obj({"supplier": {"type": "string"}}), bms_check),
         Tool("db_query", "只读查销售数据库（MySQL，ERP 的 ysoft 库）。只许一条 SELECT / SHOW / DESCRIBE / EXPLAIN；"
              "没写 LIMIT 自动加。常用表：vendite_list_1..5（各店销售）、giacenza（库存 G0..G5）、prodotti（商品）、"
              "caricolistalist（入库明细：Cdata、Quantita、Tipo CA/CI/UI、Fornitore、Prezzo_A、Negozio）、fornitore、categorie、promozioni。",

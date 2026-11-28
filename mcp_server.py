@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import traceback
+from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SERVER_NAME = "casate-procurement"
@@ -26,6 +27,7 @@ class Server:
     def __init__(self, out, settings=None):
         self.out = out
         self.ctx = {"settings": settings, "calc": {}, "mail": None, "actor": "Claude",
+                    "started": datetime.now().isoformat(timespec="seconds"),
                     "log": lambda m: print(m, file=sys.stderr)}
         self.tools = None
 

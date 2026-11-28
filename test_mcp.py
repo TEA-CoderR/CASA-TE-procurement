@@ -119,3 +119,38 @@ def test_write_needs_ticket_then_apply_and_undo(tmp_path):
     names = {t.name for t in MT.build_tools()}
     assert {"drafts_void_prepare", "apply_change", "undo_change", "mail_apply_prepare"} <= names
     assert not names & {"order_mail_send", "store_generate_orders"}
+
+
+def test_bms_autolink_through_mcp(tmp_path, monkeypatch):
+    """2026-11-28 用户：直接用 MCP 测试 BMS 凑单自动合成 → bms_check 只读、bms_autolink_prepare → apply → undo"""
+    from datetime import date
+    import order_tracking as OT
+    import bms_check as BC
+    import commands as C
+    os.makedirs(tmp_path / OT.DATA_DIR)
+    st = OT.Store(str(tmp_path), me="xh", host="PC1").reload()
+    st.set("x1", {"date": "2026-11-26", "store": "1", "supplier": "AMBRISIO VETRO", "amount": 232.0, "origin": "excel", "ref": "NOV!B75"})
+    st.set("x3", {"date": "2026-11-26", "store": "3", "supplier": "AMBRISIO VETRO", "amount": 253.06, "origin": "excel", "ref": "NOV!R53"})
+    files = [{"rel": "NOVEMBRE/Ordine_AMBROSIO VETRI_BMS_2511.xlsx", "path": "/x", "store": "C",
+              "date": date(2026, 11, 25), "words": ["Ordine", "AMBROSIO", "VETRI", "BMS", "2511"]}]
+
+    class Idx:
+        def lines(self, f, log=None):
+            return {"1": [{"colli": 1, "pack": 1, "price": 232.0}], "3": [{"colli": 1, "pack": 1, "price": 253.06}]}
+    monkeypatch.setattr(BC, "scan", lambda settings, st, log=None, today=None: BC.find(st, files, Idx()))
+    monkeypatch.setattr(C, "bms_autolink", lambda settings, st, **kw: BC.autolink(st, files, Idx()))
+    ctx = {"settings": {"tracking": {"folder": str(tmp_path), "me": "xh"}}}
+    chk = MT.bms_check(ctx, {"supplier": "AMBR"})
+    assert [x["门店"] for x in chk["会自动合成（不用人点）"]] == ["1", "3"]
+    pre = MT.bms_autolink_prepare(ctx, {})
+    assert pre["行数"] == 2 and pre["确认号"]
+    assert not OT.Store(str(tmp_path), me="xh", host="PC1").reload().orders["x1"].get("cen")   # prepare 不改
+    res = MT.apply_change(ctx, {"ticket": pre["确认号"]})
+    assert "合成了 2 行（1 张 BMS 单）" in res["结果"]
+    st = OT.Store(str(tmp_path), me="xh", host="PC1").reload()
+    assert len([r for r in OT.units(OT.rows(st)) if "VETR" in r["supplier"]]) == 1
+    MT.undo_change(ctx, {"ticket": pre["确认号"]})
+    st = OT.Store(str(tmp_path), me="xh", host="PC1").reload()
+    assert not st.orders["x1"].get("cen") and len([r for r in OT.units(OT.rows(st)) if "VETR" in r["supplier"]]) == 2
+    assert {"app_info", "bms_check", "bms_autolink_prepare"} <= {t.name for t in MT.build_tools()}
+    assert MT.app_info(ctx, {})["程序文件夹"]
