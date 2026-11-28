@@ -5,7 +5,7 @@
 **2026-11-28 起两个人（A、B，两个 Claude 账号，同一台电脑）一起开发，规矩见 `docs/协作开发.md`。**
 
 ## 每次开始先做（两个账号的 Claude 都一样）
-1. 弄清楚自己是 A 还是 B、在哪个分支 / 文件夹（A = `dev-a` / `CASATE开发-A`，B = `dev-b` / `CASATE开发-B`）。不知道就问用户。**不要在 `main`、不要在 `procurement_system ok 2.5` 文件夹里改代码**（那里只用来发布）。
+1. 弄清楚自己是 A 还是 B、在哪个分支 / 文件夹（A = `dev-a` / `CASATE-dev-A`，B = `dev-b` / `CASATE-dev-B`）。不知道就问用户。**不要在 `main`、不要在 `procurement_system ok 2.5` 文件夹里改代码**（那里只用来发布）。
 2. `git fetch origin` → `git merge origin/main`（拿到对方已经合进来的）。
 3. 看对方做了什么：`docs/开发日志/` 里新的文件（`git log --since=… -- docs/开发日志` 或按文件名日期）、GitHub 上开着的 Pull Request（`gh pr list` 或网页）。对方 Draft PR 里写着要改的文件，先别碰；要碰先问用户。
 4. 开始一件新事：提交一次推到自己的分支，开一个 Draft PR（标题 = 做什么，说明 = 要改哪些文件）。
