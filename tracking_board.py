@@ -94,6 +94,15 @@ def lane_sort(lane, rs):
     return sorted(rs, key=lambda r: (r.get("expected") or far, r.get("supplier") or ""))
 
 
+def piano_text(r):
+    """详情栏一行：这张单在 PIANO ACQUISTO MESILE 的哪一格 / 还没写进去（程序发的单发完自动写）"""
+    if r.get("ref"):
+        return tr("PIANO：{0}", r["ref"])
+    if r.get("status") in ("draft", "void", "cancel") or r.get("origin") in ("excel", "group") or r.get("virtual"):
+        return ""
+    return tr("PIANO：还没写进去（Excel 没人打开时自动写）")
+
+
 def action_of(r):
     """详情里的主按钮：(动作键, 按钮文字)"""
     lane = lane_of(r)
@@ -207,6 +216,30 @@ class _CardDelegate(QStyledItemDelegate):
     def sizeHint(self, opt, ix):
         return QSize(opt.rect.width(), self.H)
 
+    def _fonts(self, font):
+        """五种字体只建一次（以前每张卡片每次画都新建，卡顿记录里看板重画要 2 秒多）"""
+        key = font.key()
+        if getattr(self, "_fk", None) != key:
+            base = QFont(font)
+            f1 = QFont(base)
+            f1.setPixelSize(13)
+            f1.setWeight(QFont.DemiBold)
+            f2 = QFont(base)
+            f2.setPixelSize(12)
+            f3 = QFont(base)
+            f3.setPixelSize(11)
+            self._f = (f1, _num_font(base, 12, QFont.Medium), f2, f3, _num_font(base, 11, QFont.Medium))
+            self._fk = key
+        return self._f
+
+    def _hint(self, r):
+        """卡片最下面一行，按这一行的数据记住（数据换了 set_rows 会清掉）"""
+        c = self.board._hints
+        k = r.get("id")
+        if k not in c:
+            c[k] = card_hint(r)
+        return c[k]
+
     def paint(self, p, opt, ix):
         r = self.board.row(ix.data(Qt.UserRole))
         if r is None:
@@ -227,15 +260,7 @@ class _CardDelegate(QStyledItemDelegate):
         p.setBrush(QColor(_T("hover") if (sel or hov) else (_T("surface2") if _dark() else _T("surface"))))
         p.drawRoundedRect(rect, 11, 11)
         inner = rect.adjusted(12, 10, -12, -10)
-        base = QFont(opt.font)
-        f1 = QFont(base)
-        f1.setPixelSize(13)
-        f1.setWeight(QFont.DemiBold)
-        fn = _num_font(base, 12, QFont.Medium)
-        f2 = QFont(base)
-        f2.setPixelSize(12)
-        f3 = QFont(base)
-        f3.setPixelSize(11)
+        f1, fn, f2, f3, fd = self._fonts(opt.font)
         amt = _money0(r.get("amount")) if r.get("amount") is not None else "—"
         p.setFont(fn)
         aw = QFontMetrics(fn).horizontalAdvance(amt)
@@ -247,13 +272,13 @@ class _CardDelegate(QStyledItemDelegate):
         p.drawText(QRectF(inner.left(), inner.top(), inner.width() - aw - 8, 18), Qt.AlignLeft | Qt.AlignVCenter, sup)
         y2 = inner.top() + 22
         p.setPen(QColor(_T("muted")))
-        p.setFont(_num_font(base, 11, QFont.Medium))
+        p.setFont(fd)
         dt = _dm(r.get("date"))
         dw = QFontMetrics(p.font()).horizontalAdvance(dt)
         p.drawText(QRectF(inner.right() - dw, y2, dw, 16), Qt.AlignRight | Qt.AlignVCenter, dt)
         p.setFont(f2)
         p.drawText(QRectF(inner.left(), y2, inner.width() - dw - 8, 16), Qt.AlignLeft | Qt.AlignVCenter, r.get("store_name") or "")
-        text, tone = card_hint(r)
+        text, tone = self._hint(r)
         p.setFont(f3)
         p.setPen(QColor(_T(tone) if tone != "muted" else _T("muted")))
         p.drawText(QRectF(inner.left(), y2 + 20, inner.width(), 16), Qt.AlignLeft | Qt.AlignVCenter,
@@ -314,6 +339,7 @@ class OrderBoard(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.rows, self.by_id, self.sel_id = [], {}, None
+        self._hints = {}
         h = QHBoxLayout(self)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(12)
@@ -333,6 +359,7 @@ class OrderBoard(QWidget):
     def set_rows(self, rows):
         self.rows = list(rows)
         self.by_id = {r["id"]: r for r in self.rows}
+        self._hints = {}
         groups = {k: [] for k, _n, _t in LANES}
         for r in self.rows:
             k = lane_of(r)
@@ -595,7 +622,12 @@ class OrderDrawer(QFrame):
         rc = RC.last(r)
         import booking_api as BA
         bk = r.get("booking") or {}
-        txt = "\n".join(x for x in ((tr("预约卸货：{0}", BA.text(bk)) if bk else ""),
+        sh = r.get("shares") or {}
+        import order_tracking as _OT
+        share_txt = (tr("凑单：") + " · ".join(f"{_OT.STORE_NAMES.get(str(k), k)} €{float(v):,.2f}"
+                                               for k, v in sorted(sh.items(), key=lambda kv: str(kv[0])))) \
+            if r.get("group") and sh else ""
+        txt = "\n".join(x for x in (piano_text(r), share_txt, (tr("预约卸货：{0}", BA.text(bk)) if bk else ""),
                                    (tr("收货：{0}", RC.summary(rc)) if rc else ""), r.get("note") or "") if x)
         self.note.setText(txt)
         self.note.setVisible(bool(txt))

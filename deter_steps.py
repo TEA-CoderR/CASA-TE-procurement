@@ -12,6 +12,7 @@ import threading
 from datetime import datetime, date, timedelta
 
 from i18n import tr
+import order_tracking as OT
 
 STORES = {1: "FOIANO", 2: "MARLIA", 3: "S.FILIPPO", 4: "S.MARCO", 5: "S.CONCORDIO"}
 SUP_TONES = ("accent", "cyan", "violet", "ok", "warn", "err")
@@ -50,13 +51,15 @@ def when_text(t, today=None):
     return f"{t:%d/%m}"
 
 
-def ready_items(lists, prices, elim, grid, today=None):
+def ready_items(lists, prices, elim, grid, today=None, requests=0):
     """
     「准备好了吗」几行：[(状态 1 好 / 0 要看 / -1 没关系, 标题, 小字)]
     lists = [(门店编号或 None, 修改时间)]；prices = [(名称, 修改时间, 邮件里有新的)]；elim = {门店编号: [文件]}；
-    grid = (文件名, 修改时间) 或 None
+    grid = (文件名, 修改时间) 或 None；requests = 门店申请里还没回复的商品个数
     """
     out = []
+    if requests:
+        out.append((0, tr("{0} 个门店申请没回复", requests), tr("Griglia → 门店申请：截止前回复，门店这周就能订")))
     known = [s for s, _t in lists if s]
     unknown = len(lists) - len(known)
     if not lists:
@@ -92,7 +95,6 @@ def batch_orders(orders, source="wholesale", today=None, days=10):
     最近一次比价生成的订单（程序的单号 = draft_id(来源, 生成那天, 门店, 供应商)，确认后单号不变）：
     返回 (生成那天, [(单号, 单)])；没有返回 (None, [])
     """
-    import order_tracking as OT
     d0 = today or date.today()
     days_list = [(d0 - timedelta(days=i)).isoformat() for i in range(days)]
     by_day = {}
@@ -112,12 +114,12 @@ def batch_orders(orders, source="wholesale", today=None, days=10):
 
 def send_state(o):
     """(文字, 颜色)：待发送 / 已发送 / 已确认 / 已发货 / 已到货"""
-    import order_tracking as OT
     s = OT.status(o)
     return {"draft": (tr("待发送"), "accent"), "ordered": (tr("已发送") if o.get("sent") else tr("已下单"), "ok"),
             "confirmed": (tr("已确认"), "cyan"), "shipped": (tr("已发货"), "violet"),
             "arrived": (tr("已到货"), "ok"), "partial": (tr("部分到货"), "warn"),
-            "stuck": (tr("卡住了"), "err")}.get(s, (s, "muted"))
+            "stuck": (tr("卡住了"), "err"), "void": (tr("已作废"), "muted"),
+            "cancel": (tr("已取消"), "muted")}.get(s, (s, "muted"))
 
 
 # ===================================================================== 界面零件
@@ -573,7 +575,8 @@ def render_collect(win, st, root):
     g = G.find_file(root)
     grid = (os.path.basename(g), datetime.fromtimestamp(os.path.getmtime(g))) if g else None
     _clear(win._dc_ready)
-    items = ready_items(lists_t, prices_t, st["elim"], grid, today)
+    items = ready_items(lists_t, prices_t, st["elim"], grid, today,
+                        requests=getattr(getattr(win, "grid_req", None), "waiting", 0))
     for state, title, sub in items:
         h = QHBoxLayout()
         h.setSpacing(10)
@@ -929,7 +932,7 @@ def _render_groups_inner(win):
             win._sd_all.set_count(None)
         return
     total = sum(float(o.get("amount") or 0) for _i, o in rows)
-    todo = [i for i, o in rows if o.get("draft")]
+    todo = [i for i, o in rows if OT.is_draft(o)]
     sent = len(rows) - len(todo)
     day = getattr(win, "_sd_day", None)
     win._sd_line.setStyleSheet(f"color:{T('head')};")
@@ -945,12 +948,11 @@ def _render_groups_inner(win):
         k = str(o.get("store")) if by_store else str(o.get("supplier"))
         groups.setdefault(k, []).append((oid, o))
     tot_of = {k: sum(float(o.get("amount") or 0) for _i, o in v) for k, v in groups.items()}
-    import order_tracking as OT
     sups = sorted({str(o.get("supplier")) for _i, o in rows})
     tone_of = {s: SUP_TONES[i % len(SUP_TONES)] for i, s in enumerate(sups)}
     if win._sd_sel not in {i for i, _o in rows}:
         first = max(groups, key=lambda x: tot_of[x]) if not by_store else min(groups)
-        win._sd_sel = next((i for i, o in groups[first] if o.get("draft")), (todo or [rows[0][0]])[0])
+        win._sd_sel = next((i for i, o in groups[first] if OT.is_draft(o)), (todo or [rows[0][0]])[0])
     for k in sorted(groups, key=lambda x: (str(x) if by_store else -tot_of[x])):
         items = groups[k]
         card = QFrame()
@@ -1089,8 +1091,8 @@ def _fill_mail(win, d):
         n.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         h.addWidget(n, 1)
         win._sd_att.addWidget(f)
-    win._sd_btn.setEnabled(bool(o.get("draft")))
-    win._sd_btn.setText(tr("发送此订单") if o.get("draft") else send_state(o)[0])
+    win._sd_btn.setEnabled(bool(OT.is_draft(o)))
+    win._sd_btn.setText(tr("发送此订单") if OT.is_draft(o) else send_state(o)[0])
 
 
 def _send_one(win):
@@ -1102,7 +1104,7 @@ def _send_one(win):
     if res:
         refresh_send(win)
         if getattr(win, "tracking", None) is not None:
-            win.tracking.check_badge()
+            win.tracking.write_soon()
 
 
 def send_all(win):
@@ -1113,8 +1115,12 @@ def send_all(win):
     S = win._S
     import commands as CMD
     from erp_widgets import BusyDialog
-    todo = [oid for oid, o in (getattr(win, "_sd_rows", None) or []) if o.get("draft")]
+    todo = [oid for oid, o in (getattr(win, "_sd_rows", None) or []) if OT.is_draft(o)]
     if not todo:
+        return
+    from send_order_dialog import pick_buyer
+    buyer = pick_buyer(win, st, S, tr("全部发送"))
+    if not buyer:
         return
 
     def prep():
@@ -1130,7 +1136,6 @@ def send_all(win):
     if err:
         QMessageBox.warning(win, tr("全部发送"), str(err))
         return
-    import order_tracking as OT
     go, skip = [], []
     for d in drafts:
         stores = "、".join(OT.STORE_NAMES.get(str(s), str(s)) for s in d.get("stores") or [])
@@ -1148,7 +1153,7 @@ def send_all(win):
     msg = tr("发 {0} 封订单邮件？发出去撤不回。\n\n{1}", len(go), "\n".join(lines))
     if skip:
         msg += "\n\n" + tr("这些先不发（要单独处理）：\n{0}", "\n".join(skip))
-    msg += "\n\n" + tr("发完这些单变成「已下单」（下单日期 = 今天），订单跟踪里大家都看得到。")
+    msg += "\n\n" + tr("发完这些单变成「已下单」（下单日期 = 今天），自动写进 PIANO（下单人 {0}），订单跟踪里大家都看得到。", buyer)
     if QMessageBox.question(win, tr("全部发送"), msg) != QMessageBox.Yes:
         return
 
@@ -1157,7 +1162,7 @@ def send_all(win):
         for d in go:
             try:
                 CMD.send_order(S, st, d["ids"], d["from"], d["to"], d.get("cc") or [], d["subject"], d["body"],
-                               [(p, n) for p, n, _ok in d.get("files") or []])
+                               [(p, n) for p, n, _ok in d.get("files") or []], buyer=buyer)
                 done += 1
             except Exception as e:
                 bad.append(f"{d['supplier']}: {e}")
@@ -1172,7 +1177,7 @@ def send_all(win):
         win.show_toast(tr("已发送 {0} 封订单邮件", done))
     refresh_send(win)
     if getattr(win, "tracking", None) is not None:
-        win.tracking.check_badge()
+        win.tracking.write_soon()
 
 
 def open_scanner_lists(win):

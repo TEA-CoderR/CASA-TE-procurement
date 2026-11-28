@@ -455,14 +455,15 @@ def tracking_store(settings, me=None):
 
 def list_drafts(st):
     """待登记（程序生成、还没确认已下单）的订单"""
-    return [dict(o, id=oid) for oid, o in st.orders.items() if o.get("draft")]
+    import order_tracking as OT
+    return [dict(o, id=oid) for oid, o in st.orders.items() if OT.is_draft(o)]
 
 
-def confirm_orders(st, ids, via="desktop", today=None):
+def confirm_orders(st, ids, via="desktop", today=None, buyer=None):
     """确认已下单：待登记 → 已下单（下单日期 = 今天）。返回确认了几张；记审计日志"""
     import order_tracking as OT
     ids = list(ids)
-    n = OT.confirm_drafts(st, ids, today=today)
+    n = OT.confirm_drafts(st, ids, today=today, buyer=buyer)
     audit(st.me, via, "confirm_orders", {"ids": ids}, {"confirmed": n})
     return n
 
@@ -630,16 +631,30 @@ def mail_tracking(settings, st=None, days=None, log=print, progress=None, cancel
     own = {a["address"].lower() for a in accs}
     ign = mail_ignored()
     stores = {a["address"].lower(): a.get("store") for a in accs}
+    import mail_send as MS
+    for code, addr in MS.senders(settings).items():          # 门店自己的订单邮箱收到的信 = 这家店（2026-11-25）
+        if code != "BMS" and not stores.get(addr.lower()):
+            stores[addr.lower()] = code
+    import mail_link as ML
+    try:
+        ks = ML.keys(settings)
+    except Exception:
+        ks = {}
     bodies = _bodies_load()
+
+    def put(m, v):
+        if isinstance(v, dict):                       # 正文 + 附件都读过（2026-11-25 起）
+            m["body"], m["att_text"], m["_texts"] = v.get("b") or "", v.get("a") or "", True
+        elif v is not None:
+            m["body"] = v                             # 以前只读过正文
     for m in mails:
-        b = bodies.get(_body_key(m))
-        if b is not None:
-            m["body"] = b
-    res = MM.analyze(mails, st, own, stores, today=today, ignored=ign)
-    # 发货 / 确认信没写门店、却对上了几家店的单 → 读这几封信的正文（只读）看是哪家店，再对一次
+        put(m, bodies.get(_body_key(m)))
+    res = MM.analyze(mails, st, own, stores, today=today, ignored=ign, ks=ks)
+    # 确认 / 发货信是哪家店的单说不清 → 读正文和附件（PDF / Excel / Word，只读）看收货抬头和地址，再对一次
     tried = set()
-    for _round in range(3):          # 读了一封的正文、它对上了自己那家店，同一批的下一封信可能又要读
-        need = [e["row"] for e in res["events"] if e.get("need_body") and _body_key(e["row"]) not in tried]
+    for _round in range(3):
+        need = [e["row"] for e in res["events"] if (e.get("need_text") or e.get("need_body"))
+                and _body_key(e["row"]) not in tried]
         if not need:
             break
         tried.update(_body_key(m) for m in need)
@@ -649,24 +664,26 @@ def mail_tracking(settings, st=None, days=None, log=print, progress=None, cancel
             if not rows:
                 continue
             try:
-                txt = MC.fetch_bodies(acc, mail_password(acc["address"]), rows, factory=factory)
+                txt = MC.fetch_texts(acc, mail_password(acc["address"]), rows, factory=factory)
             except Exception as e:
-                log(f"  ⚠ {acc['address']}：读正文失败（{e}）")
+                log(f"  ⚠ {acc['address']}：读正文 / 附件失败（{e}）")
                 continue
             for m in rows:
                 t = txt.get((m.get("folder"), str(m.get("uid"))))
                 if t is not None:
-                    m["body"] = bodies[_body_key(m)] = t
+                    bodies[_body_key(m)] = t
+                    put(m, t)
                     got += 1
         if not got:
             break
         _bodies_save(bodies)
-        log(tr("  读了 {0} 封发货 / 确认信的正文，看是哪家门店", got))
-        res = MM.analyze(mails, st, own, stores, today=today, ignored=ign)
+        log(tr("  读了 {0} 封确认 / 发货信的正文和附件，按收货抬头和地址认门店", got))
+        res = MM.analyze(mails, st, own, stores, today=today, ignored=ign, ks=ks)
     res["dups"] = MM.dup_suggestions(st, ign)
     res["mails"], res["errors"], res["store"] = len(mails), errors, st
     audit(actor or st.me, via, "mail_tracking", {"mailboxes": [a["address"] for a in accs], "days": days},
           {"mails": len(mails), "suggest": len(res["suggest"]), "missing": len(res["missing"]), "dups": len(res["dups"]),
+           "pending": len(res.get("pending") or []),
            "errors": len(errors)})
     return res
 
@@ -693,8 +710,8 @@ def _bodies_save(d):
     import json
     p = _bodies_path()
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    if len(d) > 3000:                                   # 只留最近的
-        d = dict(list(d.items())[-3000:])
+    if len(d) > 2000:                                   # 只留最近的（附件文字占地方）
+        d = dict(list(d.items())[-2000:])
     with open(p, "w", encoding="utf-8") as f:
         json.dump(d, f, ensure_ascii=False)
 
@@ -838,9 +855,12 @@ def order_mail_draft(settings, st, oid, fetch_body=True, factory=None, today=Non
     supplier = str(o.get("supplier") or "")
     to, to_src = MS.recipients(st, supplier, hist)
     name = None
-    if deter:
-        # 称呼：以前发给这家的订单信开头的名字（「Buonasera Alessandro,」）；读过的正文直接用，fetch_body 时没读过的现在读
-        prev = MS.last_sent(hist, st, supplier)
+    # 称呼：以前发给这家的订单信开头的名字（「Ciao Alessandro,」）；只认上次发给同一个收件地址的那封
+    # （一家供应商好几个人时不会叫错人），读过的正文直接用，fetch_body 时没读过的现在读
+    prev = MS.last_sent(hist, st, supplier, strict=True)
+    if prev and not ({a.lower() for a in prev.get("to") or []} & {a.lower() for a in to}):
+        prev = None
+    if prev:
         text = _cached_body(prev)
         if text is None and prev and fetch_body:
             try:
@@ -888,7 +908,7 @@ def order_mail_last_body(settings, d, subject=None, factory=None):
 
 
 def send_order(settings, st, ids, frm, to, cc, subject, body, files, via="desktop", force=False,
-               smtp_factory=None, imap_factory=None, today=None):
+               smtp_factory=None, imap_factory=None, today=None, buyer=None):
     """
     发订单邮件 → 这几张单变「已下单」（下单日期 = 今天）、收件人存进共享通讯录、记审计日志。
     files = [(路径, 附件名)]。已经发过的单不再发（force=True 才发）。发信失败抛错，什么都不改
@@ -920,7 +940,8 @@ def send_order(settings, st, ids, frm, to, cc, subject, body, files, via="deskto
     msg = MS.build(acc["address"], to, cc, subject, body, files)
     mid, saved = MS.send(acc, pw, msg, smtp_factory=smtp_factory, imap_factory=imap_factory)
     supplier = str(st.orders[ids[0]].get("supplier") or "")
-    n = MS.mark_sent(st, ids, {"to": to, "from": acc["address"], "subject": subject, "mid": mid}, today=today)
+    n = MS.mark_sent(st, ids, {"to": to, "from": acc["address"], "subject": subject, "mid": mid}, today=today,
+                     buyer=buyer)
     try:
         MS.save_contact(st, supplier, to)
     except OSError:
@@ -954,7 +975,7 @@ def _check_attachments(files):
 def mail_apply(st, sugs, via="desktop"):
     """按选中的建议改订单跟踪：邮件进展（确认 / 发货 / 已下单）、合并重复的待登记、补登记。返回 (改了几张, 撤销用)"""
     import mail_match as MM
-    upd = [s for s in sugs if s["kind"] in ("order", "confirm", "ship")]
+    upd = [s for s in sugs if s["kind"] in ("order", "confirm", "ship")]   # 「待处理邮件」选的单也在这里（field link）
     dup = [s for s in sugs if s["kind"] == "dup"]
     miss = [s for s in sugs if s["kind"] == "missing"]
     n1, u1 = MM.apply(st, upd) if upd else (0, [])
@@ -1601,7 +1622,7 @@ def store_allocate(settings, calc, suppliers=None, log=print, progress=None, act
 
 
 # ===================================================================== 卸货预约平台（2026-11-21）
-def booking_sync(settings, st, log=print, session=None, now=None, days=60):
+def booking_sync(settings, st, log=print, session=None, now=None, days=45):
     """
     没到货的单按订单号去预约平台查预约（承运商在网上约的、仓库在平台上改的），有变化就写进订单：
     o["booking"]、约好的日期写进预计到货。返回改了的 [(单号, 字段)]。没填密钥 → []
@@ -1623,7 +1644,9 @@ def booking_sync(settings, st, log=print, session=None, now=None, days=60):
             continue
         if str(o.get("date") or "")[:10] < oldest:
             continue
-        if str(o.get("kind") or "") == "deter" and not o.get("no"):
+        # 平台上的预约只能按我们发给供应商的订单号找：程序发出过（单上有订单号）或已经有预约的才查
+        # （2026-11-28：以前每张没到货的单都去查，八十多个单号一次，查的大多根本不可能有预约）
+        if not (o.get("no") or o.get("gno") or bk):
             continue
         want[MS.order_no(oid, o).upper()] = oid
     if not want:

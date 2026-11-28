@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (QWidget, QLabel, QPushButton, QLineEdit, QComboBo
 from i18n import tr
 from settings import save_settings
 import reorder_service as R
+import forecast as F
 import review_memory as RM
 import volantino_plan as VP
 import transfers as TR
@@ -86,7 +87,7 @@ from check_rules import (  # noqa: F401  业务规则搬到 check_rules.py（202
     _pk, PROB_KINDS_TIPS, _prob_title, _issue, _situation, _edited, _issue_text, _problem, PROB_TABS, _tab_of,
     _report_rows, report_name, _advice, write_problem_report, _can_transfer, _set_box, is_new_item, store_reason,
     REVIEW_DEFAULTS, review_rules, review_days_for, _cover_now, PHANTOM_MIN_DAYS, PHANTOM_UNITS, censored_info, phantom_info,
-    init_boxes)
+    init_boxes, urgent_days, URGENT_DAYS)
 
 AFTER_COL = _col(20)          # 确定订后够卖（跟着确定件数变）
 LIST_AFTER_COL = _col(21)     # 清单订后够卖（按门店清单原来的数量订）
@@ -132,8 +133,11 @@ def key_tags(x, transit_boxes=0, edited=False):
     完整的几句话放鼠标提示（_reason_lines）。
     """
     out = []
+    ud = urgent_days(x)
+    if ud is not None:
+        out.append((tr("紧急缺货 · 够卖 {0} 天", _days(ud)), "err"))     # 红色只表示紧急缺货（2026-11-26 用户）
     if x.get("old_rec"):
-        out.append((old_rec_short(x["old_rec"]), "err"))     # 2025-01-08 以前的入库记录是错的（2026-11-22 用户）
+        out.append((old_rec_short(x["old_rec"]), "warn"))    # 2025-01-08 以前的入库记录是错的（2026-11-22 用户）
     if not x.get("in_db", True):
         return [(tr("数据库没有"), "err")]
     cut = x.get("transit_cut") or 0
@@ -142,12 +146,14 @@ def key_tags(x, transit_boxes=0, edited=False):
         # 只说这一个原因；以前还挂着「库存少 · 照清单」「缺货保护」，和「不订」自相矛盾
         out.append((tr("在途 {0:g} 箱 · 已经够了", transit_boxes or cut), "info"))
         if x.get("promo"):
-            out.append((tr("促销中"), "err"))
+            out.append((tr("促销中"), "cyan"))
         if edited:
             out.append((tr("手动改过"), "accent"))
         return out
     if cut:
         out.append((tr("在途 {0:g} 箱 · 少订 {1} 箱", transit_boxes or cut, cut), "info"))
+    elif transit_boxes and x.get("transit_kept_a"):
+        out.append((tr("在途 {0:g} 箱 · A 类不扣", transit_boxes), "info"))
     elif transit_boxes:
         out.append((tr("在途 {0:g} 箱", transit_boxes), "info"))
     prot = x.get("protect")
@@ -175,7 +181,7 @@ def key_tags(x, transit_boxes=0, edited=False):
     elif x.get("sys_box") is not None and x["sys_box"] > x.get("lbox", 0):
         out.append((tr("系统要 {0:,} 箱 · 不多订", x["sys_box"]), "muted"))
     if x.get("promo"):
-        out.append((tr("促销中"), "err"))
+        out.append((tr("促销中"), "cyan"))
     if edited:
         out.append((tr("手动改过"), "accent"))
     return out
@@ -185,7 +191,7 @@ VERDICT_TOKEN = {"transfer": "violet", "more": "accent", "less": "warn", "none":
 # 「看哪些」下拉框
 VIEWS = (("all", "全部商品"), ("review", "只看要审核的"), ("changed", "只看有变化的"), ("transfer", "只看调货"), ("more", "只看多订"),
          ("less", "只看少订"), ("none", "只看不订"), ("phantom", "只看库存可能不准"),
-         ("promo", "只看促销"), ("oldrec", "只看入库记录有误"))
+         ("promo", "只看促销"), ("oldrec", "只看入库记录有误"), ("urgent", "只看紧急缺货"))
 
 
 def promo_text(p):
@@ -279,23 +285,24 @@ class _ProductDelegate(QStyledItemDelegate):
         f2.setPixelSize(11)
         p.setFont(f2)
         if bad and ean:
-            # 2026-11-22 用户：有 2025-01-08 以前（错的）入库记录的商品，条码标颜色（红底红字，一眼看出要核对）
+            # 2026-11-22 用户：有 2025-01-08 以前（错的）入库记录的商品，条码标颜色；
+            # 2026-11-26 用户：红色只表示紧急缺货 → 改成橙底橙字
             bw = QFontMetrics(f2).horizontalAdvance(str(ean)) + 8
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(T("err_soft")))
+            p.setBrush(QColor(T("warn_soft")))
             p.drawRoundedRect(QRectF(tx - 4, r.top() + 30, bw, 15), 4, 4)
-            p.setPen(QColor(T("err")))
+            p.setPen(QColor(T("warn")))
         else:
             p.setPen(QColor(T("faint")))
         p.drawText(QRectF(tx, r.top() + 29, tw, 16), Qt.AlignLeft | Qt.AlignVCenter, str(ean))
-        if tier in ("A", "B", "C"):
+        if tier[:1] in ("A", "B", "C"):
             # 等级小标签不用彩色（2026-11-19 用户问要不要标颜色）：表格里红 / 黄 / 绿 / 蓝 / 紫都已经有意思了
             # （不订 / 少订 / 照清单 / 多订·在途 / 调货），等级再上色会撞。A 类 = 深色实心白字（最显眼），B 灰框，C 淡
             ex = tx + QFontMetrics(f2).horizontalAdvance(str(ean)) + (8 if ean else 0)
-            chip = QRectF(ex, r.top() + 30, 18, 14)
+            chip = QRectF(ex, r.top() + 30, 18 if len(tier) < 2 else 26, 14)
             if chip.right() < r.right() - 4:
-                fg_, bg_ = {"A": ("surface", "text"), "B": ("muted", "surface2"), "C": ("faint", "surface2")}[tier]
-                p.setPen(QPen(QColor(T("line")), 1) if tier != "A" else Qt.NoPen)
+                fg_, bg_ = {"A": ("surface", "text"), "B": ("muted", "surface2"), "C": ("faint", "surface2")}[tier[:1]]
+                p.setPen(QPen(QColor(T("line")), 1) if tier[:1] != "A" else Qt.NoPen)
                 p.setBrush(QColor(T(bg_)))
                 p.drawRoundedRect(chip, 4, 4)
                 f3 = QFont(opt.font)
@@ -1223,7 +1230,7 @@ class OrderCheck:
                       f"{x['lbox']:,}", f"{x['file_pcs']:g}",
                       f"{x['suggested']:,}" if x["in_db"] else "", f"{x['final']:,}" if pack > 0 else "",
                       f"{x['fbox']:,}",
-                      x.get("tier") or "",
+                      F.tier_label(x.get("tier") or "", x.get("xyz")),
                       f"{x['cycle']:g}" if isinstance(x.get("cycle"), (int, float)) else "",
                       (f"{daily:.2f}" if daily else "0") if x.get("in_db", True) else "",
                       f"{x['target']:.0f}" if isinstance(x.get("target"), (int, float)) else "",
@@ -1406,6 +1413,8 @@ class OrderCheck:
             line = tr("在途：已经订了 {0:g} 箱（{1:g} 件）还没到货", t_.get("colli") or 0, x["transit_pcs"])
             if x.get("transit_cut"):
                 line += "，" + tr("建议少订 {0} 箱", x["transit_cut"])
+            elif x.get("transit_kept_a"):
+                line += "，" + tr("A 类商品库存加在途还不够卖 {0} 天，照门店清单订、不扣在途", (x.get("review_days") or (90,))[0])
             lines.insert(0, line)
         keep_d, free_d = x.get("review_days") or (0, 0)
         tier_txt = (x.get("tier") or "B")[:1]
@@ -1449,6 +1458,9 @@ class OrderCheck:
     def _marks(self, x):
         """判断后面的提醒：新加 / 清单改过（要审核）；慢销（订了要卖很久）；库存可能不准（虚库存）"""
         rv = []
+        ud = urgent_days(x)
+        if ud is not None:
+            rv.append(("stockout", tr("紧急缺货"), tr("紧急缺货：库存（含在途）只够卖 {0} 天", _days(ud))))
         cm = x.get("cut_much")
         if cm:
             rv.append(("much", tr("清单 {0} → 砍到 {1} 箱", cm[0], cm[1]),
@@ -1473,14 +1485,14 @@ class OrderCheck:
                        tr("门店在扫码枪上清点：实际 {0} 件（系统 {1} 件），{2} 点的。库存和建议箱数已经按门店点的数算。请在 ERP 里改好库存后，在 系统设置 → 扫码枪 → 库存报错 里点「已在 ERP 改好」",
                           sr.get("counted"), sr.get("system"), sr.get("by") or "")))
         if x.get("protect") == "store" and VP.is_tag(x.get("list_reason")):
-            rv.append(("store", tr("VOLANTINO"), tr("采购部按以前 VOLANTINO 促销期的销量算的备货量（{0}），写进了门店清单；"
+            rv.append(("store", tr("VOLANTINO"), tr("办公室按以前 VOLANTINO 促销期的销量算的备货量（{0}），写进了门店清单；"
                                                      "系统按平时销量算会少订，这里照清单订，请确认", x.get("list_reason") or "—")))
         elif x.get("protect") == "store":
             rv.append(("store", tr("门店说明"), tr("系统本来不订（库存够 / 已在途），门店在扫码枪上说明了还要订：{0}。按门店清单订，请确认",
                                                   x.get("list_reason") or "—")))
         if x.get("urgent"):
-            rv.append(("urgent", tr("门店紧急"), tr("门店在扫码枪上标了紧急（原因：{0}）：这个商品不在 Griglia，平常应该向直厂订，"
-                                                  "门店说等不及才从批发商订", x.get("list_reason") or "—")))
+            rv.append(("urgent", tr("非 Griglia · 门店要订"), tr("这个商品不在 Griglia，平常应该向直厂订；门店在扫码枪上（Non in Griglia）"
+                                                         "说等不及、要从批发商订，原因：{0}", x.get("list_reason") or "—")))
         if x.get("review") == "new":
             rv.append(("review", tr("新加"), tr("上次审核时清单里没有这个商品（或者以前的程序没读到），要审核")))
         elif x.get("review") == "changed":
@@ -1508,6 +1520,10 @@ class OrderCheck:
                                  tr("已经订了、还没到货的 {0} 箱从这次的箱数里扣掉了（上周的单还没到，这次不重复订）", cut)))
             if not x.get("sbox"):
                 return out                              # 这次不订的原因就是在途，别的提醒不放（详情栏「为什么」里还有）
+        elif x.get("transit_kept_a"):
+            out.insert(len(rv), ("transit", tr("A 类不扣在途"),
+                                 tr("A 类商品库存加在途还不够卖 {0} 天：照门店清单订，在途的不从这次扣（2026-11-25 定）",
+                                    (x.get("review_days") or (90,))[0])))
         cz = x.get("censored")
         if cz:
             out.append(("censored", tr("断货补算"),
@@ -1755,7 +1771,7 @@ class OrderCheck:
             self._summary()
 
     def _promos_arrived(self, payload):
-        """本店在促销的商品：x["promo"]，商品 / 条码格标红、「只看促销」"""
+        """本店在促销的商品：x["promo"]，商品 / 条码格标青色、「只看促销」"""
         token, sid, data = payload
         if token != getattr(self, "_m24_token", None):
             return
@@ -1850,13 +1866,15 @@ class OrderCheck:
         except (TypeError, ValueError):
             price = 0
         # 一行资料：等级 · 箱规 · 件价；门店 / 供应商 / 编号 / 条码放鼠标提示
-        short = [p for p in ((x.get("tier") or "") and tr("{0} 类", x["tier"]), f"{pack:g} " + tr("件/箱") if pack else "",
+        short = [p for p in ((x.get("tier") or "") and tr("{0} 类", F.tier_label(x["tier"], x.get("xyz"))),
+                             f"{pack:g} " + tr("件/箱") if pack else "",
                              f"€{price:.2f}" if price else "") if p]
         full = [p for p in (R.STORES.get(sid, ""), x.get("sup_name") or "", code, x.get("ean") or "",
                             f"Cod.Forn. {x['sup_code']}" if x.get("sup_code") else "",
                             tr("{0} 报价", x["quote_sup"]) if x.get("quote_sup") else "") if p]
         tip = "\n".join(full) + (("\n🏷 " + self._promo_tip(x)) if x.get("promo") else "")
-        dr.show_head(x.get("name") or code, " · ".join(short), tip, x.get("ean"), self.settings, bool(x.get("promo")))
+        dr.show_head(x.get("name") or code, " · ".join(short), tip, x.get("ean"), self.settings,
+                     "err" if urgent_days(x) is not None else ("cyan" if x.get("promo") else False))
         # 结论
         kind, vt = self._verdict(x)
         tok = VERDICT_TOKEN.get(kind, "text")
@@ -2265,7 +2283,7 @@ class OrderCheck:
         沿用了上次审核的（review = kept）不用再审
         """
         if x.get("urgent") or x.get("stock_report") or x.get("protect") == "store":
-            return True                                   # 门店在扫码枪上标了紧急 / 报了库存不对：一定要人看
+            return True                                   # 门店要订非 Griglia 商品 / 报了库存不对：一定要人看
         rv = x.get("review")
         if rv in ("new", "changed"):
             return True
@@ -2281,7 +2299,7 @@ class OrderCheck:
             return None, ""
         x = self.rows[i]
         dot = "warn" if (i not in self._seen and not _edited(x) and self._needs_review(x)) else None
-        return dot, str(x.get("tier") or ""), bool(x.get("old_rec"))
+        return dot, F.tier_label(str(x.get("tier") or ""), x.get("xyz")), bool(x.get("old_rec"))
 
     def _todo_rows(self):
         """现在看得见的行里：要审核、还没看过也没改过的（按表格现在的顺序）"""
@@ -2458,6 +2476,7 @@ class OrderCheck:
         n["phantom"] = sum(1 for x in mine if x.get("phantom") and not _problem(x))
         n["promo"] = sum(1 for x in mine if x.get("promo"))
         n["oldrec"] = sum(1 for x in mine if x.get("old_rec"))
+        n["urgent"] = sum(1 for x in mine if urgent_days(x) is not None)
         n["review"] = sum(1 for x in mine if self._needs_review(x))
         for k in range(self.view.count()):
             key = self.view.itemData(k)
@@ -2525,6 +2544,7 @@ class OrderCheck:
             (view in ("transfer", "more", "less", "none") and kind != view) or \
             (view == "phantom" and not x.get("phantom")) or (view == "promo" and not x.get("promo")) or \
             (view == "oldrec" and not x.get("old_rec")) or \
+            (view == "urgent" and urgent_days(x) is None) or \
             (view == "review" and not self._needs_review(x))
         return hide or \
                (bool(text) and text not in self._search_text(x))
@@ -2570,16 +2590,26 @@ class OrderCheck:
             it.setFont(f)
             it.setToolTip(tr("已经订了、还没到货 {0:g} 箱（{1:g} 件）：", tri["colli"], tri["pcs"]) + "\n" + REC.transit_text(tri)
                           + "\n" + tr("双击看订单、标到货"))
-        if x.get("promo"):                       # 门店在促销：商品名 / 条码标红
+        if x.get("promo"):                       # 门店在促销：商品名 / 条码标青色（2026-11-26 用户：红色只表示紧急缺货）
             ptip = self._promo_tip(x)
+            for pc in (_col(2), _col(3)):
+                it = t.item(k, pc)
+                it.setForeground(QColor(T("cyan")))
+                f = it.font()
+                f.setBold(True)
+                it.setFont(f)
+            t.item(k, _col(3)).setToolTip(f"{x['name']}\nEAN {x['ean'] or '—'}\n🏷 {ptip}")
+            t.item(k, _col(2)).setToolTip("🏷 " + ptip)
+        ud = urgent_days(x)
+        if ud is not None:                       # 紧急缺货：商品名 / 条码红字加粗（盖过促销的青色）
+            utip = tr("紧急缺货：库存（含在途）只够卖 {0} 天", _days(ud))
             for pc in (_col(2), _col(3)):
                 it = t.item(k, pc)
                 it.setForeground(QColor(T("err")))
                 f = it.font()
                 f.setBold(True)
                 it.setFont(f)
-            t.item(k, _col(3)).setToolTip(f"{x['name']}\nEAN {x['ean'] or '—'}\n🏷 {ptip}")
-            t.item(k, _col(2)).setToolTip("🏷 " + ptip)
+                it.setToolTip(utip + ("\n" + it.toolTip() if it.toolTip() else ""))
         pk = t.item(k, _col(10))
         if x.get("quote_sup"):
             qp = x.get("quote_pack") or x["pack"]
@@ -2705,7 +2735,7 @@ class OrderCheck:
         marks = self._marks(x)
         vc = self.table.item(k, _col(0))         # 「判断」列（以前写成第 0 列 = 门店列，门店名被判断盖掉）
         vc.setText(" · ".join([vt] + [m[1] for m in marks]))
-        much = any(m[0] == "much" for m in marks)           # 订太多：红色，一眼看到
+        much = any(m[0] in ("much", "stockout") for m in marks)         # 订太多：红色，一眼看到
         vc.setForeground(QColor(T("err") if much else T("warn") if (marks and kind in ("same", "more"))
                                 else T(VERDICT_TOKEN.get(kind, "text"))))
         f = vc.font()
@@ -2872,8 +2902,6 @@ class OrderCheck:
     def export(self):
         if not self.rows:
             return
-        from openpyxl import Workbook
-        from openpyxl.styles import Font
         tag = "_".join(str(R.STORES.get(k, k)) for k in self.meta["stores"])
         name = f"清单检查_{tag}_{datetime.now():%Y%m%d_%H%M}.xlsx"
         path, _ = QFileDialog.getSaveFileName(self.win, tr("导出 Excel"), os.path.join(self.cfg.get("last_dir") or "", name),
@@ -2881,28 +2909,25 @@ class OrderCheck:
         if not path:
             return
         d = self.meta["days"]
-        wb = Workbook()
-        ws = wb.active
-        ws.title = "清单检查"
-        ws.append(["门店", "判断", "商品编号", "条码", "名称", "本店库存", *[f"{x}天销量" for x in d], "库存够卖（天）", "箱规",
-                   "清单箱数", "清单件数", "清单订后够卖（天）", "建议件数", "确定箱数", "变化（箱）", "确定订后够卖（天）",
-                   "调货", "原因", "系统说明"])
-        for c in ws[1]:
-            c.font = Font(bold=True)
+        heads = ["门店", "判断", "商品编号", "条码", "名称", "本店库存", *[f"{x}天销量" for x in d], "库存够卖（天）", "箱规",
+                 "清单箱数", "清单件数", "清单订后够卖（天）", "建议件数", "确定箱数", "变化（箱）", "确定订后够卖（天）",
+                 "调货", "原因", "系统说明"]
+
         def num(v):
             return None if v is None else ("∞" if math.isinf(v) else round(v))
-
+        rows = []
         for x in self.rows:
-            ws.append([R.STORES.get(x.get("store"), ""), self._verdict(x)[1], x["code"], x["ean"], x["name"], x["store_inv"],
-                       *x["sales"], num(_cover(x)),
-                       x["pack"] or None, x["lbox"], x["file_pcs"],
-                       num(_cover(x, x["file_pcs"])) if (x.get("file_pcs") or 0) > 0 else None,
-                       x["suggested"] if x["in_db"] else None, x["fbox"], self._change_text(x),
-                       num(self._arrive_days(x)), self._transfer_tip(x),
-                       R.reason_text(x.get("inv0"), x.get("daily0"), x.get("cycle"), x.get("suggested"), x.get("target"),
-                                     x.get("in_db", True)), x["decision"]])
-            ws.cell(ws.max_row, 4).number_format = "@"
-        ws.freeze_panes = "A2"
+            rows.append([R.STORES.get(x.get("store"), ""), self._verdict(x)[1], x["code"], x["ean"], x["name"], x["store_inv"],
+                         *x["sales"], num(_cover(x)),
+                         x["pack"] or None, x["lbox"], x["file_pcs"],
+                         num(_cover(x, x["file_pcs"])) if (x.get("file_pcs") or 0) > 0 else None,
+                         x["suggested"] if x["in_db"] else None, x["fbox"], self._change_text(x),
+                         num(self._arrive_days(x)), self._transfer_tip(x),
+                         R.reason_text(x.get("inv0"), x.get("daily0"), x.get("cycle"), x.get("suggested"), x.get("target"),
+                                       x.get("in_db", True)), x["decision"]])
+        from erp_widgets import report_book
+        heads[3] = "EAN"
+        wb = report_book(tr("清单检查") + " · " + tag, heads, rows, name=tr("清单检查"))
         try:
             wb.save(path)
             self.win.show_toast(tr("已导出"))

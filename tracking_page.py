@@ -31,23 +31,25 @@ class _Sig(QObject):
     transit = Signal(object)
     files = Signal(object)
     bookings = Signal(object)
+    loaded = Signal(object)
 
 
 def STATUS_LABELS():
     return {"ordered": tr("已下单"), "confirmed": tr("已确认"), "shipped": tr("已发货"), "partial": tr("部分到货"),
             "arrived": tr("已到货"),
-            "stuck": tr("卡住了"), "cancel": tr("已取消"), "deter": "DETER", "draft": tr("待登记")}
+            "stuck": tr("卡住了"), "cancel": tr("已取消"), "deter": "DETER", "draft": tr("待登记"),
+            "void": tr("没发出 · 已作废")}
 
 
 STATUS_TOKEN = {"ordered": "text", "confirmed": "accent", "shipped": "accent", "partial": "warn", "arrived": "ok", "stuck": "err",
-                "cancel": "faint", "deter": "faint", "draft": "warn"}
+                "cancel": "faint", "deter": "faint", "draft": "warn", "void": "faint"}
 
 
 def VIEWS():
     return [("all", tr("全部")), ("draft", tr("待登记")), ("open", tr("未完成")), ("pending", tr("待确认")), ("overdue", tr("已超期")),
             ("shipped", tr("已发货")), ("stuck", tr("卡住了")), ("partial", tr("部分到货")), ("arrived", tr("已到货")),
             ("deter", "DETER"),
-            ("cancel", tr("已取消"))]
+            ("cancel", tr("已取消")), ("void", tr("已作废的待登记"))]
 
 
 def _in_view(r, v):
@@ -66,12 +68,13 @@ def FIELD_LABELS():
     return {"date": tr("下单日期"), "store": tr("门店"), "supplier": tr("供应商"), "buyer": tr("谁下的"),
             "amount": tr("金额"), "confirmed": tr("确认"), "arrived": tr("到货"), "expected": tr("预计到货"),
             "state": tr("情况"), "kind": tr("类型"), "note": tr("备注"), "ref": tr("Excel 位置"), "origin": tr("来源"),
-            "draft": tr("待登记"), "colli": tr("箱数"), "file": tr("订单文件"), "shipped": tr("发货"), "mails": tr("邮件")}
+            "draft": tr("待登记"), "colli": tr("箱数"), "file": tr("订单文件"), "shipped": tr("发货"), "mails": tr("邮件"),
+            "cen": tr("BMS 凑单（CEN）"), "part_of": tr("属于哪张 BMS 单"), "shares": tr("每家店那一份")}
 
 
 def ORIGINS():
     return {"store_orders": tr("总仓采购"), "store_pdv": tr("门店采购"), "wholesale": tr("DETERSIVO采购"),
-            "app": tr("程序"), "excel": "Excel", "mail": tr("邮件")}
+            "app": tr("程序"), "excel": "Excel", "mail": tr("邮件"), "group": tr("BMS 凑单（PIANO 里标 CEN 的几家店）")}
 
 
 def _d(v):
@@ -416,9 +419,11 @@ class TrackingPage:
         self.sig.transit.connect(self._transit_done)
         self.sig.files.connect(self._files_done)
         self.sig.bookings.connect(self._bookings_done)
+        self.sig.loaded.connect(self._badge_loaded)
         self.transit = None                          # order_record.compute 的结果（每张没到货的单对上哪个订单文件）
         self._transit_busy = self._transit_again = False
         self.syncing = False
+        self._dups_told = set()          # 已经提醒过的「手填的和程序登记的重复」（这次打开程序里只提醒一次）
         self._bad_mtime = self._try_mtime = None
         self._shown = False
         self.store_sel = None                        # 选的门店（None = 全部）
@@ -493,6 +498,8 @@ class TrackingPage:
         m.addAction(tr("+ 新订单…"), self.new_order)
         m.addAction(tr("马上同步 Excel"), lambda: self.sync_excel(manual=True))
         m.addSeparator()
+        m.addAction(tr("历史未结订单核对…"), self.check_old)
+        m.addAction(tr("BMS 凑单核对…"), self.check_bms)
         m.addAction(tr("名字相近的供应商…"), self.suggest_merge)
         m.addAction(tr("导出成 PIANO 表（和原表一样）…"), self.export_piano)
         m.addAction(tr("导出 Excel（显示的订单）"), self.export)
@@ -655,7 +662,7 @@ class TrackingPage:
         for c, tip in ((4, tr("不含税（Imponibile）")), (7, tr("手动填的，或者 = 下单日期 + 这家供应商以往到货的天数（中位数）。红 = 超期")),
                        (9, tr("到了：下单到到货用了几天；还没到：已经等了几天")),
                        (len(COLS) - 1, tr("没到货的单在「RECORD ORDINE」里对上的订单文件：订了几种商品、几箱。双击看是哪些商品；"
-                                          "对错了右键「指定订单文件…」"))):
+                                          "对错了点上面「订单文件」→ 指定订单文件"))):
             hi = t.horizontalHeaderItem(c)
             if hi is not None:
                 hi.setToolTip(tip)
@@ -675,6 +682,7 @@ class TrackingPage:
         t.cellDoubleClicked.connect(self._double)
         t.setContextMenuPolicy(Qt.CustomContextMenu)
         t.customContextMenuRequested.connect(self._row_menu)
+        self._build_actions(v)
         v.addWidget(t, 1)
         foot = QHBoxLayout()
         self.total = QLabel("")
@@ -789,10 +797,7 @@ class TrackingPage:
             self.stack.setCurrentIndex(0)
             return
         self.stack.setCurrentIndex(1)
-        if self.st is None or self.st.folder != self._folder():
-            self.load()
-        elif self.st.changed():
-            self.load()
+        self.check_badge()                # 后台看有没有变、读，读完自己 refresh（以前在界面线程读，打开页面卡 1–5 秒）
         self.timer.start()
         self._shown = True
         self._auto_sync()                 # 每次打开页面：Excel 存过（修改时间变了）就自动同步
@@ -800,7 +805,7 @@ class TrackingPage:
 
     def _warm_mail(self):
         """有待登记时，空闲时在后台先把邮件信头缓存读进内存（双击「✉ 待登记」发订单时窗口马上出来）"""
-        if self.st is None or not any(o.get("draft") for o in self.st.orders.values()):
+        if self.st is None or not any(OT.is_draft(o) for o in self.st.orders.values()):
             return
         import threading
         from erp_widgets import when_idle
@@ -814,8 +819,8 @@ class TrackingPage:
         if not self.page.isVisible():
             self.timer.stop()
             return
-        if self.st is not None and not self.syncing and self.st.changed():
-            self.load()
+        if self.st is not None and not self.syncing:
+            self.check_badge()            # 后台看有没有变、变了后台读（以前每 20 秒在界面线程 stat + 读一遍）
         self._auto_sync()                 # 页面开着时别人存了 Excel：20 秒内自动同步过来
         self._update_src()                # 「n 分钟前」跟着走
 
@@ -853,9 +858,46 @@ class TrackingPage:
         self._update_src()
         self.update_view()
         self._start_transit()
+        if self.page.isVisible():
+            QTimer.singleShot(0, self._tidy_drafts)
+
+    def _tidy_drafts(self):
+        """
+        旧的待登记作废（OT.stale_drafts：被后来的配货取代 / 超过 n 天没发出；只动程序生成、没人动过的）。
+        这台电脑第一次：先列出来给人确认（DraftTidyDialog）；确认过以后自动作废，右下角提示带「撤销」
+        """
+        if self.st is None or getattr(self, "_tidy_busy", False) or getattr(self, "_tidy_skip", False):
+            return
+        days = self.cfg.get("draft_days")
+        items = OT.stale_drafts(self.st, keep_days=OT.DRAFT_KEEP_DAYS if days is None else days)
+        if not items:
+            return
+        self._tidy_busy = True
+        try:
+            if not self.cfg.get("draft_tidy_ok"):
+                from draft_tidy_dialog import DraftTidyDialog
+                if DraftTidyDialog(self.win, self.st, items).exec() != QDialog.Accepted:
+                    self._tidy_skip = True            # 这次打开程序不再问
+                    return
+                self.cfg["draft_tidy_ok"] = True
+                self._save()
+            n = OT.void_drafts(self.st, items)
+            ids = [x["id"] for x in items]
+        finally:
+            self._tidy_busy = False
+        self.refresh()
+
+        def undo():
+            OT.restore_drafts(self.st, ids)
+            self.refresh()
+            self.win.show_toast(tr("已撤销，{0} 张回到待登记", len(ids)))
+        from draft_tidy_dialog import summary_text
+        self.win.show_toast(tr("✓ {0} 张旧的待登记已作废（{1}）· 在「看哪些 → 已作废的待登记」", n, summary_text(items)),
+                            10000, action=(tr("撤销"), undo))
 
     def _srows(self):
-        return [r for r in self.rows if not self.store_sel or r["store"] == self.store_sel]
+        # 要跟进的单：BMS 凑单算一张（每家店那一份不单独出现）；按门店看 = 这家店的单 + 这家店参与的 BMS 单
+        return OT.units(self.rows, self.store_sel)
 
     def update_view(self):
         """门店 / 月份 / 周变了：数字、本月面板、三张表按选的门店重算（不重读数据）"""
@@ -870,7 +912,7 @@ class TrackingPage:
             c = sum(1 for r in srows if _in_view(r, k))
             self.f_view.setItemText(i, f"{n}（{c}）" if k != "all" else n)
         self.f_view.blockSignals(False)
-        s = OT.summary(srows, st, date.today().strftime("%Y-%m"))
+        s = OT.summary(self.rows, st, date.today().strftime("%Y-%m"), store=self.store_sel)
         late = max((r["late_by"] for r in srows if r["overdue"]), default=0)
         labels = {"draft": tr("待登记"), "pending": tr("待确认"), "overdue": tr("已超期"), "stuck": tr("卡住了")}
         T = self.ui.T
@@ -1079,8 +1121,8 @@ class TrackingPage:
         q = self.search.text().strip().lower()
         if q and q not in f"{r['supplier']} {r['raw_supplier']} {r['buyer']} {r['note']} {r['store_name']} {r['ref']}".lower():
             return True
-        if self.store_sel and r["store"] != self.store_sel:
-            return True
+        if r.get("share") or not OT.in_store(r, self.store_sel):
+            return True                              # BMS 凑单每家店那一份：跟着 BMS 单那一行
         if self.week_sel:
             if not r["date"] or not (self.week_sel[0] <= r["date"] <= self.week_sel[1]):
                 return True
@@ -1181,7 +1223,10 @@ class TrackingPage:
             msg = tr("✓ 已发送给 {0} · {1} 张单已下单", ", ".join(info["to"]), info["n"])
             if not info.get("saved"):
                 msg += tr("（邮箱「已发送」里没放进去，信是发出去了的）")
+            if self._write_on():
+                msg += tr(" · 正在写进 PIANO")
             self.win.show_toast(msg, 5000)
+            self.write_soon()
         open_send(self.win, self.st, self.settings, r["id"], on_sent=done)
 
     def _double(self, k, c):
@@ -1247,7 +1292,7 @@ class TrackingPage:
         vals = [self._text(i, c) for c in range(len(COLS))]
         self.ui.table_set_row(self.t, k, vals)
         fids = [f for f, _h, _w in COLS]
-        cancel = r["status"] == "cancel"
+        cancel = r["status"] in ("cancel", "void")
         if cancel or r["status"] == "deter":
             for c in range(len(COLS)):
                 it = self.t.item(k, c)
@@ -1277,6 +1322,10 @@ class TrackingPage:
                                   ", ".join(sent.get("to") or [])))
             if tips:
                 st_it.setToolTip("\n".join(tips))
+        if r["status"] == "void" and st_it is not None:
+            from draft_tidy_dialog import void_tip
+            st_it.setToolTip(void_tip(self.st.orders.get(r["id"]) or {}) + "\n" +
+                             tr("选中后点「恢复成待登记」可以拿回来；用邮件发出这张单也会自动恢复"))
         if r["overdue"]:
             for fid in (7, 9):
                 it = self.t.item(k, fids.index(fid))
@@ -1329,6 +1378,7 @@ class TrackingPage:
         self.count.setText(tr("{0:,} / {1:,}", n, tot))
         amt = sum(float(self.rows[i]["amount"] or 0) for i in self.ctl.visible if self.rows[i]["status"] not in OT.NOT_ORDERED)
         self.total.setText(tr("{0:,} 张单 · 合计 € {1:,.2f}（不含税）· 含税 € {2:,.2f}", n, amt, amt * (1 + OT.IVA)))
+        self._update_actions()
 
     def render(self):
         if hasattr(self, "ctl"):
@@ -1350,104 +1400,201 @@ class TrackingPage:
         if i >= 0:
             self.f_view.setCurrentIndex(i)
 
+    # ---------- 订单表的操作：按钮摆在表格上面，右键菜单是同一组（2026-11-25 用户：右键没人知道）----------
+    def _build_actions(self, v):
+        """表格上面一排按钮：发送订单 · 查看订单明细 · 订单文件 ▾ | 编辑订单 · 取消订单 · 删除（按选中的单启用）"""
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.act = {}
+        b = QPushButton(tr("发送订单"))
+        b.setObjectName("Primary")
+        b.setToolTip(tr("选一张「待登记」的单：打开订单邮件，审核后发送；发出去自动变成已下单"))
+        b.clicked.connect(lambda: self._act("send"))
+        self.act["send"] = b
+        b = QPushButton(tr("查看订单明细"))
+        b.setToolTip(tr("订单文件里订了哪些商品、几箱"))
+        b.clicked.connect(lambda: self._act("lines"))
+        self.act["lines"] = b
+        b = QPushButton(tr("订单文件"))
+        b.setToolTip(tr("打开订单文件；对错了可以指定别的文件，或者设成没有订单文件（不算在途）"))
+        self.file_menu = QMenu(b)
+        self.a_open = self.file_menu.addAction(tr("打开订单文件"), lambda: self._act("open"))
+        self.a_pick = self.file_menu.addAction(tr("指定订单文件"), lambda: self._act("pick"))
+        self.a_auto = self.file_menu.addAction(tr("自动找订单文件"), lambda: self._act("auto"))
+        self.a_nofile = self.file_menu.addAction(tr("没有订单文件（不算在途）"), lambda: self._act("nofile"))
+        b.setMenu(self.file_menu)
+        self.act["file"] = b
+        b = QPushButton(tr("编辑订单"))
+        b.setToolTip(tr("手动改日期、金额、确认 / 到货（特殊情况用；平时发邮件、邮件核对会自动改）"))
+        b.clicked.connect(lambda: self._act("edit"))
+        self.act["edit"] = b
+        b = QPushButton(tr("取消订单"))
+        b.setToolTip(tr("这张单不订了：不再算在途、不算本月花费；可以撤销"))
+        b.clicked.connect(lambda: self._act("cancel"))
+        self.act["cancel"] = b
+        b = QPushButton(tr("删除"))
+        b.setToolTip(tr("从订单跟踪里删掉（登记错了的单）；修改记录里留着"))
+        b.clicked.connect(lambda: self._act("delete"))
+        self.act["delete"] = b
+        b = QPushButton(tr("恢复成待登记"))
+        b.setToolTip(tr("已作废的待登记其实还要发：拿回来，回到「待登记」（以后不会再被自动作废）"))
+        b.clicked.connect(lambda: self._act("restore"))
+        self.act["restore"] = b
+        for k in ("send", "lines", "file"):
+            row.addWidget(self.act[k])
+        sep = QFrame()
+        sep.setObjectName("TopSep")
+        sep.setFixedSize(1, 22)
+        row.addWidget(sep)
+        for k in ("edit", "cancel", "delete", "restore"):
+            row.addWidget(self.act[k])
+        row.addStretch()
+        self.sel_lbl = QLabel("")
+        self.sel_lbl.setObjectName("Faint")
+        row.addWidget(self.sel_lbl)
+        v.addLayout(row)
+        self.t.itemSelectionChanged.connect(self._update_actions)
+        self._update_actions()
+
+    def _update_actions(self):
+        if not hasattr(self, "act"):
+            return
+        sel = self._selected() if self.st is not None else []
+        n = len(sel)
+        one = sel[0] if n == 1 else None
+        drafts = [r for r in sel if r["status"] == "draft"]
+        self.act["send"].setEnabled(len(drafts) == 1 and n == 1)
+        info = (self._rec_info(one) or {}) if one is not None and one["status"] in REC.OPEN_STATES else {}
+        self.act["lines"].setEnabled(bool(info.get("file")))
+        self.act["file"].setEnabled(one is not None)
+        self.a_open.setEnabled(bool(one and one["file"] and os.path.exists(one["file"])))
+        is_open = bool(one and one["status"] in REC.OPEN_STATES)
+        self.a_pick.setEnabled(is_open)
+        self.a_auto.setVisible(bool(one and one.get("record")))
+        self.a_nofile.setVisible(not (one and one.get("record")))
+        self.a_auto.setEnabled(is_open)
+        self.a_nofile.setEnabled(is_open)
+        self.act["edit"].setEnabled(one is not None)
+        self.act["cancel"].setEnabled(any(r["status"] not in ("cancel", "void") for r in sel))
+        voids = [r for r in sel if r["status"] == "void"]
+        self.act["restore"].setVisible(bool(voids))
+        self.act["restore"].setEnabled(bool(voids))
+        self.act["delete"].setEnabled(n > 0)
+        for k in ("cancel", "delete"):
+            self.act[k].setText((tr("取消订单") if k == "cancel" else tr("删除")) +
+                                (tr("（{0} 张）", n) if n > 1 else ""))
+        self.sel_lbl.setText(tr("已选 {0} 张", n) if n else tr("先在表格里选一张单"))
+
+    def _act(self, key):
+        sel = self._selected() if self.st is not None else []
+        if not sel:
+            return
+        if key == "send":
+            d = [r for r in sel if r["status"] == "draft"]
+            if d:
+                self.send_order(d[0])
+        elif key == "open":
+            from erp_widgets import open_file
+            open_file(self.win, sel[0]["file"])
+        elif key == "lines":
+            self.show_lines(sel[0])
+        elif key == "pick":
+            self.pick_record(sel[0])
+        elif key in ("auto", "nofile"):
+            self._set_record(sel[0], REC.NO_FILE if key == "nofile" else None)
+        elif key == "edit":
+            self.edit_row(self.rows.index(sel[0]))
+        elif key == "cancel":
+            self.cancel_orders(sel)
+        elif key == "delete":
+            self.delete_orders(sel)
+        elif key == "restore":
+            self.restore_drafts([r for r in sel if r["status"] == "void"])
+
+    @staticmethod
+    def _list_text(sel, limit=8):
+        lines = [f"· {r['supplier']} · {r['store_name']} · {r['date'] or '—'} · €{float(r['amount'] or 0):,.2f}"
+                 for r in sel[:limit]]
+        if len(sel) > limit:
+            lines.append(tr("… 还有 {0} 张", len(sel) - limit))
+        return "\n".join(lines)
+
+    def check_bms(self):
+        """没标 CEN、订单文件说是 BMS 凑单的行：列出来确认（bms_check_dialog）"""
+        from bms_check_dialog import open_dialog
+        open_dialog(self)
+
+    def check_old(self):
+        """以前下的、还开着的单：按数据库入库记录核对（old_orders_dialog）"""
+        from old_orders_dialog import open_dialog
+        open_dialog(self)
+
+    def restore_drafts(self, sel):
+        if not sel:
+            return
+        txt = tr("把这 {0} 张已作废的单恢复成「待登记」？", len(sel)) + "\n\n" + self._list_text(sel) + "\n\n" + \
+            tr("恢复以后会出现在看板「待登记」，以后不会再被自动作废。改了写进共享的订单记录，同事都能看到。")
+        if QMessageBox.question(self.win, tr("恢复成待登记"), txt) != QMessageBox.Yes:
+            return
+        before = [(r["id"], {"state": "cancel", "void": (self.st.orders.get(r["id"]) or {}).get("void")}) for r in sel]
+        n = OT.restore_drafts(self.st, [r["id"] for r in sel])
+        self.refresh()
+
+        def undo():
+            self.st.set_many(before, src=OT.VOID_SRC)
+            self.refresh()
+            self.win.show_toast(tr("已撤销"))
+        self.win.show_toast(tr("✓ {0} 张已恢复成待登记", n), 8000, action=(tr("撤销"), undo))
+
+    def cancel_orders(self, sel):
+        sel = [r for r in sel if r["status"] not in ("cancel", "void")]
+        if not sel:
+            return
+        txt = tr("取消这 {0} 张单？", len(sel)) + "\n\n" + self._list_text(sel) + "\n\n" + \
+            tr("取消后不再算在途、不算本月花费。改了写进共享的订单记录，同事都能看到；Excel 也会同步。")
+        if QMessageBox.question(self.win, tr("取消订单"), txt) != QMessageBox.Yes:
+            return
+        before = [(r["id"], {"state": self.st.orders.get(r["id"], {}).get("state")}) for r in sel]
+        self.st.set_many([(r["id"], {"state": "cancel"}) for r in sel])
+        self.refresh()
+
+        def undo():
+            self.st.set_many(before)
+            self.refresh()
+            self.win.show_toast(tr("已撤销"))
+        self.win.show_toast(tr("✓ 已取消 {0} 张单", len(sel)), 8000, action=(tr("撤销"), undo))
+
+    def delete_orders(self, sel):
+        txt = tr("删除这 {0} 张单？", len(sel)) + "\n\n" + self._list_text(sel) + "\n\n" + \
+            tr("从订单跟踪里删掉（修改记录里留着），同事那边也会少；删了不能撤销。")
+        if QMessageBox.question(self.win, tr("删除"), txt) != QMessageBox.Yes:
+            return
+        self.st.delete([r["id"] for r in sel])
+        self.refresh()
+        self.win.show_toast(tr("✓ 已删除 {0} 张单", len(sel)))
+
     def _row_menu(self, pos):
+        """右键 = 和表格上面那排按钮一样的操作（快捷方式）"""
         sel = self._selected()
         if not sel or self.st is None:
             return
+        self._update_actions()
         m = QMenu(self.t)
-        today = date.today().isoformat()
-        n = len(sel)
-        suffix = tr("（{0} 张）", n) if n > 1 else ""
-        drafts = [r for r in sel if r["status"] == "draft"]
-        a_place = a_file = None
-        if drafts:                                   # 待登记的：发订单邮件（和点状态格一样）
-            a_place = m.addAction(tr("✉ 发送订单…"))
-            a_place.setEnabled(len(drafts) == 1)
-            if len(drafts) > 1:
-                a_place.setToolTip(tr("一次选一张待登记"))
-            f = a_place.font()
-            f.setBold(True)
-            a_place.setFont(f)
-            m.addSeparator()
-        if n == 1 and sel[0]["file"]:
-            a_file = m.addAction(tr("打开订单文件"))
-            a_file.setEnabled(os.path.exists(sel[0]["file"]))
-            m.addSeparator()
-        a_lines = a_pick = a_nofile = a_auto = None
-        if n == 1 and sel[0]["status"] in REC.OPEN_STATES:
-            info = self._rec_info(sel[0]) or {}
-            a_lines = m.addAction(tr("看订了哪些商品"))
-            a_lines.setEnabled(bool(info.get("file")))
-            a_pick = m.addAction(tr("指定订单文件…"))
-            if sel[0].get("record"):
-                a_auto = m.addAction(tr("自动找订单文件"))
-            else:
-                a_nofile = m.addAction(tr("没有订单文件"))
-                a_nofile.setToolTip(tr("这张单不算在途（例如电话订的、没有明细）"))
-            m.addSeparator()
-        # 2026-11-07 用户：下单 / 确认 / 到货改成全自动（发订单邮件 + 邮件核对），手动的不放在主界面，
-        # 特殊情况双击订单在订单窗口里改
-        a_conf = a_arr = a_part = a_stuck = a_ok = None
-        a_edit = m.addAction(tr("编辑…（手动改确认 / 到货）"))
-        a_edit.setEnabled(n == 1)
-        a_cancel = m.addAction(tr("取消订单") + suffix)
-        a_del = m.addAction(tr("删除") + suffix)
-        got = m.exec(self.t.viewport().mapToGlobal(pos))
-        if got is None:
-            return
-        ids = [r["id"] for r in sel]
-        if a_place is not None and got == a_place:
-            self.send_order(drafts[0])
-            return
-        if a_file is not None and got == a_file:
-            from erp_widgets import open_file
-            open_file(self.win, sel[0]["file"])
-            return
-        if a_lines is not None and got == a_lines:
-            self.show_lines(sel[0])
-            return
-        if a_pick is not None and got == a_pick:
-            self.pick_record(sel[0])
-            return
-        if got is not None and got in (a_nofile, a_auto):
-            self._set_record(sel[0], REC.NO_FILE if got == a_nofile else None)
-            return
-        if got == a_edit:
-            self.edit_row(self.rows.index(sel[0]))
-            return
-        if got == a_del:
-            if QMessageBox.question(self.win, tr("删除"), tr("删除这 {0} 张单？（修改记录里留着）", n)) != QMessageBox.Yes:
-                return
-            self.st.delete(ids)
-            self.refresh()
-            return
-        ch = None
-        if got == a_conf:
-            ch = [(r["id"], {"confirmed": today}) for r in sel if not r["confirmed"]]
-        elif got == a_arr:
-            ch = [(r["id"], {"arrived": today, "state": None} if r["status"] in ("partial", "stuck") else {"arrived": today})
-                  for r in sel]
-        elif got in (a_part, a_stuck):
-            what = tr("部分到货") if got == a_part else tr("卡住了")
-            text, ok = QInputDialog.getText(self.win, what, tr("备注（缺什么 / 为什么）"))
-            if not ok:
-                return
-            state = "partial" if got == a_part else "stuck"
-            ch = []
-            for r in sel:
-                f = {"state": state}
-                if text.strip():
-                    f["note"] = (r["note"] + " · " if r["note"] else "") + text.strip()
-                if state == "partial" and not r["arrived"]:
-                    f["arrived"] = today
-                ch.append((r["id"], f))
-        elif got == a_ok:
-            ch = [(r["id"], {"state": None}) for r in sel if self.st.orders.get(r["id"], {}).get("state")]
-        elif got == a_cancel:
-            ch = [(r["id"], {"state": "cancel"}) for r in sel]
-        if ch:
-            self.st.set_many(ch)
-            self.refresh()
+        for k, text in (("send", tr("发送订单")), ("lines", tr("查看订单明细"))):
+            a = m.addAction(text, lambda k=k: self._act(k))
+            a.setEnabled(self.act[k].isEnabled())
+        fm = m.addMenu(tr("订单文件"))
+        fm.setEnabled(self.act["file"].isEnabled())
+        for a in (self.a_open, self.a_pick, self.a_auto, self.a_nofile):
+            if a.isVisible():
+                fm.addAction(a)
+        m.addSeparator()
+        for k in ("edit", "cancel", "delete", "restore"):
+            if k == "restore" and not self.act[k].isVisible():
+                continue
+            a = m.addAction(self.act[k].text(), lambda k=k: self._act(k))
+            a.setEnabled(self.act[k].isEnabled())
+        m.exec(self.t.viewport().mapToGlobal(pos))
 
     def edit_row(self, i, tab=None):
         if i is None or self.st is None:
@@ -1487,7 +1634,7 @@ class TrackingPage:
         for r in self.rows:
             if r["supplier"]:
                 sup[r["supplier"]] = sup.get(r["supplier"], 0) + 1
-            if r["buyer"]:
+            if r["buyer"] and OT.is_buyer_name(r["buyer"]):      # 「采购部」这种不列出来
                 b = r["buyer"].strip()
                 buy[b] = buy.get(b, 0) + 1
         order = lambda d: [k for k, _v in sorted(d.items(), key=lambda kv: (-kv[1], kv[0].lower()))]
@@ -1709,6 +1856,16 @@ class TrackingPage:
         cb_ded.setToolTip(tr("打开（默认）：总仓采购、门店采购、检查门店清单算建议量时，扣掉已经订了还没到货的数量；关掉：在途箱数只显示，不扣"))
         cb_ded.setChecked(REC.deduct_on(self.settings))
         g.addWidget(cb_ded, 5, 1)
+        from PySide6.QtWidgets import QSpinBox
+        sp_days = QSpinBox()
+        sp_days.setRange(0, 60)
+        sp_days.setSuffix(tr(" 天"))
+        sp_days.setSpecialValueText(tr("不作废"))
+        sp_days.setFixedWidth(110)
+        sp_days.setValue(int(OT.DRAFT_KEEP_DAYS if self.cfg.get("draft_days") is None else self.cfg.get("draft_days")))
+        g.addWidget(tip_label(tr("待登记保留"), tr("程序生成的待登记超过这么多天还没发出 → 自动作废（只动没人改过、没发过邮件的；"
+                                                "能在「已作废的待登记」里恢复）。后来又生成了同一家的订单，旧的不等天数直接作废。0 = 不按天数作废")), 7, 0)
+        g.addWidget(sp_days, 7, 1)
         row = QHBoxLayout()
         row.addStretch()
         cancel, ok = QPushButton(tr("取消")), QPushButton(tr("保存"))
@@ -1717,7 +1874,7 @@ class TrackingPage:
         ok.clicked.connect(dlg.accept)
         row.addWidget(cancel)
         row.addWidget(ok)
-        g.addLayout(row, 7, 0, 1, 3)
+        g.addLayout(row, 8, 0, 1, 3)
         if dlg.exec() != QDialog.Accepted:
             return
         rec = e_rec.text().strip()
@@ -1732,6 +1889,7 @@ class TrackingPage:
         self.cfg["auto_register"] = cb_auto.isChecked()
         self.cfg["deduct_transit"] = cb_ded.isChecked()
         self.cfg["write_excel"] = cb_wx.isChecked()
+        self.cfg["draft_days"] = sp_days.value()
         self._save()
         self.st = None
         self._on_show()
@@ -1776,7 +1934,9 @@ class TrackingPage:
     def _check_bookings(self):
         """预约平台上的预约（承运商在网上约的、仓库改的）写进订单：后台查，最多 5 分钟一次；没填密钥不查"""
         import booking_api as BA
-        if self.st is None or getattr(self, "_bk_busy", False) or time.time() - getattr(self, "_bk_t", 0) < 300 \
+        # 连不上以后隔久一点再试：5 分钟 → 15 → 30 → 60 分钟（_bk_fail = 连着失败几次）
+        wait = (300, 900, 1800, 3600)[min(getattr(self, "_bk_fail", 0), 3)]
+        if self.st is None or getattr(self, "_bk_busy", False) or time.time() - getattr(self, "_bk_t", 0) < wait \
                 or not BA.ready(self.settings):
             return
         self._bk_busy, self._bk_t = True, time.time()
@@ -1789,9 +1949,9 @@ class TrackingPage:
                 st = OT.Store(folder, me=me)
                 st.reload()
                 ch = CMD.booking_sync(settings, st, log=msgs.append)
-                self.sig.bookings.emit((ch, msgs))
+                self.sig.bookings.emit((ch, msgs, None))
             except Exception as e:
-                self.sig.bookings.emit(([], [tr("⚠ 预约平台读不了：{0}", e)]))
+                self.sig.bookings.emit(([], [], str(e)))
         threading.Thread(target=work, daemon=True).start()
 
     def _check_files(self):
@@ -1818,15 +1978,23 @@ class TrackingPage:
         threading.Thread(target=work, daemon=True).start()
 
     def _bookings_done(self, payload):
-        ch, msgs = payload
+        ch, msgs, err = payload
         self._bk_busy = False
         for m in msgs:
             self.win.log(tr("订单跟踪：") + m)
+        # 连不上：同一个原因只记一次（以前每 5 分钟一整段），恢复了记一句
+        if err:
+            self._bk_fail = getattr(self, "_bk_fail", 0) + 1
+            if err != getattr(self, "_bk_err", None):
+                self.win.log(tr("订单跟踪：") + tr("⚠ 预约平台读不了：{0}", err) + tr("（隔一会再试，好了会写一句）"))
+            self._bk_err = err
+        elif getattr(self, "_bk_err", None):
+            self.win.log(tr("订单跟踪：") + tr("✔ 预约平台又连上了"))
+            self._bk_err, self._bk_fail = None, 0
+        else:
+            self._bk_fail = 0
         if ch:
-            if self.st is not None:
-                self.st.reload()
-            if self.page.isVisible():
-                self.refresh()
+            self.check_badge()
 
     def _files_done(self, payload):
         ch, msgs = payload
@@ -1835,13 +2003,15 @@ class TrackingPage:
             self.win.log(tr("订单跟踪：") + m)
         if ch:
             self.win.show_toast(tr("✔ 订单文件改过：{0} 张单的箱数 / 金额已更新", len(ch)))
-            if self.st is not None:
-                self.st.reload()
-            if self.page.isVisible():
-                self.refresh()
+            self.check_badge()
 
     def _write_on(self):
         return self.cfg.get("write_excel") is not False
+
+    def write_soon(self):
+        """发完订单 / 确认已下单：马上把新单写进 PIANO（不等每分钟那一次）；Excel 开着就排队，关掉后自动写"""
+        self._last_write_try = 0
+        self.check_badge()
 
     def sync_excel(self, manual=True):
         x = self._excel()
@@ -1913,6 +2083,15 @@ class TrackingPage:
         if w.get("failed"):
             self.win.show_toast(tr("⚠ {0} 处修改没写进 Excel（看日志）", len(w["failed"])))
         self._write_state = None
+        dups = [p for p in res.get("hand_dups") or [] if p not in self._dups_told]
+        for hid, pid in dups:                     # 程序已经写进 PIANO 了，同事又手填了一行一样的：告诉人删掉一行
+            self._dups_told.add((hid, pid))
+            h, p = (self.st.orders.get(hid) or {}), (self.st.orders.get(pid) or {})
+            self.win.log(tr("⚠ 订单跟踪：PIANO {0} 是手填的 {1} · {2} · €{3}，和程序已登记的 {4} 是同一张单，请删掉手填那一行",
+                            h.get("ref") or "?", h.get("supplier") or "", OT.STORE_NAMES.get(str(h.get("store")), ""),
+                            f"{float(h.get('amount') or 0):,.2f}", p.get("ref") or tr("那一行")))
+        if dups:
+            self.win.show_toast(tr("⚠ PIANO 里有 {0} 行手填的单和程序已登记的重复（看日志）", len(dups)), 8000)
         if res.get("absorbed"):                   # 待登记在 Excel 里已经手填了 → 合并掉（以 Excel 为准）
             for kind, oid, f in res.get("absorb_undo") or []:
                 if kind == "restore":
@@ -1960,26 +2139,52 @@ class TrackingPage:
             pass
 
     def check_badge(self):
-        """数一下待登记的单（共享文件夹有变化才重新读）；页面开着就整页刷新"""
+        """
+        数一下待登记的单（共享文件夹有变化才重新读）；页面开着就整页刷新。
+        看有没有变、重新读记录都在后台线程做（2026-11-25 卡顿记录：同步盘上读几个 log 文件在界面线程一次 1–2 秒），
+        读完在界面线程把内容换进现在这个 Store（同一个对象，别处拿着的引用照样能用）
+        """
         f = self._folder()
         if not f:
             self.badge(0)
             return
-        try:
-            if self.st is None or self.st.folder != f:
-                self.st = OT.Store(f, me=self._me())
-                self.st.reload()
-                changed = True
-            else:
-                changed = self.st.changed()
-                if changed:
-                    self.st.reload()
-        except Exception:
+        if getattr(self, "_badge_busy", False):
             return
+        self._badge_busy = True
+        old = self.st if self.st is not None and self.st.folder == f else None
+        w0 = getattr(old, "writes", 0) if old is not None else 0
+        me = self._me()
+
+        def work():
+            try:
+                if old is not None and not old.changed():
+                    self.sig.loaded.emit((f, None, w0))
+                    return
+                st2 = OT.Store(f, me=me)
+                st2.reload()
+                self.sig.loaded.emit((f, st2, w0))
+            except Exception:
+                self.sig.loaded.emit((f, False, w0))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _badge_loaded(self, res):
+        self._badge_busy = False
+        f, st2, w0 = res
+        if st2 is False or f != self._folder():
+            return
+        changed = st2 is not None
+        if changed:
+            if self.st is None or self.st.folder != f:
+                self.st = st2
+            elif getattr(self.st, "writes", 0) != w0:
+                QTimer.singleShot(2000, self.check_badge)   # 读的时候这台电脑又写了：等一下再读，别把刚改的盖回去
+                return
+            else:
+                self.st.adopt(st2)
         if changed and self.page.isVisible():
             self.refresh()
         else:
-            self.badge(sum(1 for o in self.st.orders.values() if o.get("draft") and o.get("state") != "cancel"))
+            self.badge(sum(1 for o in self.st.orders.values() if OT.is_draft(o)))
         if hasattr(self, "btn_sync"):
             self._auto_sync()                 # 页面没开着也同步（每分钟）：Excel 改了读进来、程序改了写进去
 
@@ -2077,6 +2282,7 @@ class OrderDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(tr("改订单") if row else tr("新订单"))
         self.order, self.changes, self.values, self.deleted = dict(order or {}), {}, {}, False
+        self._page = page
         o = self.order
         sups, buys = page.known()
         v = QVBoxLayout(self)
@@ -2230,6 +2436,14 @@ class OrderDialog(QDialog):
         if not sup:
             QMessageBox.warning(self, tr("保存"), tr("请填供应商"))
             return
+        buy = self.e_buy.currentText().strip()
+        if buy and buy != str(self.order.get("buyer") or "").strip():
+            from send_order_dialog import checked_buyer, BUYER_HINT
+            b2 = checked_buyer(getattr(self._page, "st", None), buy)
+            if not b2:
+                QMessageBox.warning(self, tr("保存"), tr(BUYER_HINT))
+                return
+            self.e_buy.setCurrentText(b2)             # 照同事在 PIANO 的写法
         amt = round(self.e_amt.value(), 2)
         old_amt = self.order.get("amount")
         vals = {"date": self.e_date.date().toString("yyyy-MM-dd"), "store": self.e_store.currentData(),

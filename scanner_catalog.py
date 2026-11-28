@@ -18,6 +18,7 @@
 import hashlib
 import math
 import json
+import re
 import os
 import uuid
 
@@ -37,10 +38,13 @@ def _ean(v):
 SEND_COST = False      # 进价（批发商最便宜件价 / 数据库进价）发不发给门店扫码枪：2026-11-22 用户定不显示，也不发
 
 
-def build(grid, quotes, subs=None, scheda=None, week=""):
+def build(grid, quotes, subs=None, scheda=None, week="", aliases=None, added=None):
     """
     grid = griglia.load 的结果（可以 None）；quotes = {批发商: {条码: {desc, price…}}}；
     subs = griglia_replace.substitutes（旧条码 → {ean, name}）；scheda = store_orders.scheda_index（直厂）。
+    aliases = 门店申请回复「换成别的商品」的 {门店扫的条码: (该订的条码, 名称)}（product_requests.aliases）：
+      这个条码在扫码枪上显示 SOSTITUITO → 该订的那个（它自己在 Griglia 里的不动）；
+    added = 程序里的 Griglia 新加、Excel 里还没有的商品 {条码: {name, pack}}（门店申请「加进 Griglia」）：算在 Griglia。
     → (meta, items)
     """
     grid = grid or {}
@@ -67,6 +71,12 @@ def build(grid, quotes, subs=None, scheda=None, week=""):
             x = get(k)
             x["g"], x["name"] = 1, it.get("name") or x["name"]
             x["pk"] = _pack(it.get("pack")) or x["pk"]
+    for e, it in (added or {}).items():
+        k = _ean(e)
+        if k and get(k)["g"] != 1:
+            x = get(k)
+            x["g"], x["name"] = 1, (it or {}).get("name") or x["name"]
+            x["pk"] = _pack((it or {}).get("pack")) or x["pk"]
     for sup in sources:
         for e, q in (quotes.get(sup) or {}).items():
             k = _ean(e)
@@ -93,6 +103,13 @@ def build(grid, quotes, subs=None, scheda=None, week=""):
         if k and new and new != k:
             x = get(k)
             x["s"], x["sn"] = new, (s or {}).get("name") or ""
+    for e, (new, name) in (aliases or {}).items():
+        k, new = _ean(e), _ean(new)
+        if k and new and new != k and get(k)["g"] != 1:
+            x = get(k)
+            x["g"] = 2                                 # 不是 Griglia 商品本身：扫码枪按「已替换」显示（替代 = 该订的）
+            x["s"], x["sn"] = new, name or (items.get(new) or {}).get("name") or ""
+            x["name"] = x["name"] or x["sn"]
     for e, sup in ((scheda or {}).get("ean") or {}).items():
         k = _ean(e)
         if not k or not sup:
@@ -132,8 +149,11 @@ def fingerprint(meta, rows):
     return h.hexdigest()
 
 
-def publish(settings, meta, rows, by, session=None, progress=None, stores=None):
-    """分几次上传，最后一次服务器合成新目录。stores = {门店号: 门店数据行}（每家店只发给它自己的扫码枪）。返回 {"id", "items"}"""
+def publish(settings, meta, rows, by, session=None, progress=None, stores=None, vol=True):
+    """分几次上传，最后一次服务器合成新目录。stores = {门店号: 门店数据行}（每家店只发给它自己的扫码枪）。返回 {"id", "items"}
+    vol：带上正在发布的 VOLANTINO（with_volantino；publish_if_changed 自己先带过了传 False）"""
+    if vol:
+        meta, stores = with_volantino(settings, meta, stores)
     upload = uuid.uuid4().hex
     parts = [(None, rows[i:i + PART]) for i in range(0, len(rows), PART)] or [(None, [])]
     for sid, srows in sorted((stores or {}).items()):
@@ -166,6 +186,7 @@ def publish_if_changed(settings, meta, rows, by, session=None, log=print, state_
     if not BA.ready(settings):
         return None
     path = state_path or _state_path()
+    meta, stores = with_volantino(settings, meta, stores)
     fp = fingerprint(meta, rows + [[str(k)] + r for k, v in sorted((stores or {}).items()) for r in v])
     last = {}
     if path and os.path.exists(path):
@@ -176,7 +197,7 @@ def publish_if_changed(settings, meta, rows, by, session=None, log=print, state_
             last = {}
     if last.get("fp") == fp and last.get("url") == BA.base_url(settings):
         return None
-    res = publish(settings, meta, rows, by, session=session, stores=stores)
+    res = publish(settings, meta, rows, by, session=session, stores=stores, vol=False)
     if path:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="") as f:
@@ -202,8 +223,114 @@ def build_from_workspace(settings, log=print, with_quotes=False):
     quotes = CMD.read_quotes(settings, W.price_dir(root), log) or {}
     GR.set_shared((settings.get("griglia") or {}).get("source") or "")
     subs = GR.substitutes(GR.load_done(os.path.dirname(grid["path"])), grid)
-    meta, rows = build(grid, quotes, subs, direct_index(settings, log), week=date.today().strftime("%G-W%V"))
+    meta, rows = build(grid, quotes, subs, direct_index(settings, log), week=date.today().strftime("%G-W%V"),
+                       aliases=request_aliases(settings, log), added=program_added(root, grid, log))
+    meta["phrases"] = store_phrases(settings, log)
     return (meta, rows, quotes) if with_quotes else (meta, rows)
+
+
+# 扫码枪「问办公室」的快捷句子（2026-11-28 用户：要实用的，参考门店发来的消息）：
+# 五家店发给办公室的话拆成一句一句，写得最多的发给扫码枪；扫码枪上自己写过 2 次以上的排在前面。
+PHRASES_MAX = 8
+_SPLIT = re.compile(r"[.;!?\n]+|,\s+")
+
+
+def phrase_pieces(text):
+    """一条消息里值得记的句子（3–60 个字，和扫码枪 Phrases.pieces 一样拆）"""
+    out = []
+    for p in _SPLIT.split(str(text or "")):
+        p = re.sub(r"\s+", " ", p.strip().rstrip(",:"))
+        if 3 <= len(p) <= 60 and not re.fullmatch(r"[\d\s.,x×]+", p):
+            out.append(p)
+    return out
+
+
+def common_phrases(reqs, top=PHRASES_MAX):
+    """门店写给办公室的话（每条申请的整段对话里门店说的）→ 写得最多的句子（同一句不分大小写）；
+    一条申请里重复的只算一次，至少 2 条申请写过才算"""
+    count, spell = {}, {}
+    for r in reqs or []:
+        texts = [m.get("text") for m in (r.get("messages") or []) if (m.get("by") or "store") != "office"]
+        if not texts:
+            texts = [r.get("note"), r.get("storeReply")]
+        seen = set()
+        for t in texts:
+            for p in phrase_pieces(t):
+                k = p.lower()
+                if k in seen:
+                    continue
+                seen.add(k)
+                count[k] = count.get(k, 0) + 1
+                spell.setdefault(k, {}).setdefault(p, 0)
+                spell[k][p] += 1
+    best = sorted((k for k, n in count.items() if n >= 2), key=lambda k: (-count[k], k))[:top]
+    return [max(spell[k].items(), key=lambda kv: kv[1])[0] for k in best]
+
+
+def store_phrases(settings, log=print, path=None):
+    """预约平台上近半年全部门店申请 → common_phrases；读不了用上次存的 cache/scanner_phrases.json"""
+    from settings import app_dir
+    path = path or os.path.join(app_dir(), "cache", "scanner_phrases.json")
+    try:
+        import product_requests as PR
+        reqs = PR.fetch(settings, status="all", days=180)
+        ph = common_phrases(reqs)
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                json.dump(ph, f, ensure_ascii=False)
+        except OSError:
+            pass
+        if ph:
+            log("扫码枪快捷句子（门店写得最多的）：" + " | ".join(ph))
+        return ph
+    except Exception as e:
+        try:
+            with open(path, encoding="utf-8") as f:
+                return list(json.load(f))
+        except (OSError, ValueError):
+            if BA.ready(settings):
+                log(f"⚠ 门店申请（快捷句子）读不了：{e}")
+            return []
+
+
+def request_aliases(settings, log=print, path=None):
+    """门店申请里回复「换成别的商品」的条码（预约平台上读，读不了用上次存的 cache/scanner_aliases.json）"""
+    from settings import app_dir
+    path = path or os.path.join(app_dir(), "cache", "scanner_aliases.json")
+    try:
+        import product_requests as PR
+        al = PR.aliases(PR.fetch(settings, status="answered", days=3650))
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                json.dump({k: list(v) for k, v in al.items()}, f, ensure_ascii=False)
+        except OSError:
+            pass
+        return al
+    except Exception as e:
+        try:
+            with open(path, encoding="utf-8") as f:
+                return {k: tuple(v) for k, v in json.load(f).items()}
+        except (OSError, ValueError):
+            if BA.ready(settings):
+                log(f"⚠ 门店申请（换新条码）读不了：{e}")
+            return {}
+
+
+def program_added(root, grid, log=print):
+    """程序里的 Griglia（griglia_db）有、Excel Griglia 里还没有的在售 / 新品商品 {条码: {name, pack}}"""
+    try:
+        import griglia_db as D
+        cat = D.load(root)
+    except Exception as e:
+        log(f"⚠ 程序里的 Griglia 读不了：{e}")
+        return {}
+    if cat is None:
+        return {}
+    have = {_ean(e) for e in list((grid or {}).get("items") or {}) + list((grid or {}).get("struck") or {})}
+    return {_ean(x["ean"]): {"name": x["name"], "pack": x.get("pack")} for x in cat.items
+            if x.get("status") in ("new", "active", "paused") and _ean(x["ean"]) and _ean(x["ean"]) not in have}
 
 
 def direct_index(settings, log=print):
@@ -250,9 +377,10 @@ def stock_suspect(stock, s30, s90, last_days):
     return last_days >= max(7, math.ceil(3 / daily))
 
 
-def store_row(ean, m, transit_boxes, cost, price, promo, sys_box=None, pack=None):
+def store_row(ean, m, transit_boxes, cost, price, promo, sys_box=None, pack=None, hist=None):
     """一个商品在一家店的数据行（扫码枪 StoreInfo 的顺序）：
-    [条码, 库存, 30 天销量, 在途箱数, 建议箱数, 进价, 卖价, 打折价, 打折到, 每箱件数, 几天没卖, 库存可能不准 0/1]
+    [条码, 库存, 30 天销量, 在途箱数, 建议箱数, 进价, 卖价, 打折价, 打折到, 每箱件数, 几天没卖, 库存可能不准 0/1,
+     到货记录, 每月销量]（store_history；后面 add_others 加第 14 项别的门店库存，publish 加第 15 项 VOLANTINO）
     m = 门店数字 {stock, s30, s90, last_days, pack}；sys_box = 给门店的建议箱数（store_advice，已经扣过在途；
     只有 Griglia 商品 + 替代商品有）；pack = 审核时用的每箱件数（数据库箱规和批发商差太多时是批发商的），
     在途箱数也按它折（在途件数 ÷ pack）"""
@@ -263,7 +391,8 @@ def store_row(ean, m, transit_boxes, cost, price, promo, sys_box=None, pack=None
     return [ean, _r2(m.get("stock")), _r2(m.get("s30")), _r2(transit_boxes or 0), sugg,
             _r2(cost), _r2(price), _r2((promo or {}).get("price")), _promo_end(promo), pk,
             None if last is None else int(last),
-            1 if stock_suspect(m.get("stock"), m.get("s30"), m.get("s90"), last) else 0]
+            1 if stock_suspect(m.get("stock"), m.get("s30"), m.get("s90"), last) else 0,
+            (hist or {}).get("arr") or None, (hist or {}).get("months")]
 
 
 def _promo_end(promo):
@@ -313,28 +442,127 @@ def _days(d, today):
 def light_numbers(db, sid, codes, today=None):
     """一家店这些商品的 库存 / 30 天和 90 天销量 / 最后卖出（几天前），只读、三条查询（不算建议量，几千个商品也快）
     → {编号: {stock, s30, s90, last_days}}"""
-    import pandas as pd
+    import reorder_service as R
     from datetime import date, timedelta
     today = today or date.today()
     sid = int(sid)
     out = {str(c): {"stock": 0.0, "s30": 0.0, "s90": 0.0, "last_days": None} for c in codes}
     d30, d90, d365 = (today - timedelta(days=k) for k in (30, 90, 365))
     for chunk, ph in _chunks(codes):
-        df = pd.read_sql(f"SELECT CodArticolo, G{sid} AS g FROM giacenza WHERE CodArticolo IN ({ph})", db.engine,
-                         params=tuple(chunk))
+        df = R.read_sql_retry(f"SELECT CodArticolo, G{sid} AS g FROM giacenza WHERE CodArticolo IN ({ph})", db,
+                              tuple(chunk))
         for r in df.to_dict("records"):
             out[str(int(r["CodArticolo"]))]["stock"] = float(r["g"] or 0)
-        df = pd.read_sql(f"SELECT CodArticolo, SUM(CASE WHEN Data >= %s THEN Qta ELSE 0 END) AS q30, SUM(Qta) AS q90 "
-                         f"FROM vendite_list_{sid} WHERE CodArticolo IN ({ph}) AND Data >= %s GROUP BY CodArticolo",
-                         db.engine, params=(d30, *chunk, d90))
+        df = R.read_sql_retry(f"SELECT CodArticolo, SUM(CASE WHEN Data >= %s THEN Qta ELSE 0 END) AS q30, SUM(Qta) AS q90 "
+                              f"FROM vendite_list_{sid} WHERE CodArticolo IN ({ph}) AND Data >= %s GROUP BY CodArticolo",
+                              db, (d30, *chunk, d90))
         for r in df.to_dict("records"):
             x = out[str(int(r["CodArticolo"]))]
             x["s30"], x["s90"] = float(r["q30"] or 0), float(r["q90"] or 0)
-        df = pd.read_sql(f"SELECT CodArticolo, MAX(Data) AS d FROM vendite_list_{sid} WHERE CodArticolo IN ({ph}) "
-                         f"AND Qta > 0 AND Data >= %s GROUP BY CodArticolo", db.engine, params=(*chunk, d365))
+        df = R.read_sql_retry(f"SELECT CodArticolo, MAX(Data) AS d FROM vendite_list_{sid} WHERE CodArticolo IN ({ph}) "
+                              f"AND Qta > 0 AND Data >= %s GROUP BY CodArticolo", db, (*chunk, d365))
         for r in df.to_dict("records"):
             out[str(int(r["CodArticolo"]))]["last_days"] = _days(r["d"], today)
     return out
+
+
+HIST_SINCE = "2025-01-08"   # 这天以前的入库记录是错的（reorder_service.OLD_RECEIPTS_BEFORE）
+HIST_ARRIVALS = 12          # 每个商品最多发最近几次到货
+HIST_MONTHS = 12            # 每月销量发几个月（含本月）
+OTHER_NAMES = {0: "BMS", 1: "FOIANO", 2: "MARLIA", 3: "S.FILIPPO", 4: "S.MARCO", 5: "S.CONCORDIO"}
+
+
+def _ymd(d):
+    try:
+        import pandas as pd
+        d = pd.Timestamp(d).date()
+        return d.year * 10000 + d.month * 100 + d.day
+    except Exception:
+        return None
+
+
+def store_history(db, sid, codes, today=None, sup_names=None):
+    """
+    扫码枪「In negozio」页面要的：一家店每个商品
+      arr    = 最近 HIST_ARRIVALS 次到货 [[yyyymmdd, 件数, 0 供应商 / 1 调货, 从哪来（供应商名 / 门店名 / BMS）]]（新的在前；
+               最近那次多第 5 项 = 那天起卖了几件）
+               caricolistalist 这家店 Quantita > 0 的 CA（供应商送货）/ CI（调入，Fornitore = 调出的门店号，0 = 仓库 BMS），
+               一年内、而且 HIST_SINCE 以后（更早的记录是错的）；同一天同一来源几行合在一起
+      months = 最近 HIST_MONTHS 个月每个月卖了几件（从旧到新，最后一个是本月，还没过完）
+    → {编号: {"arr": [...], "months": [...]}}（没到过货也没卖过的不在里面）。只读。
+    """
+    import reorder_service as R
+    from datetime import date, timedelta
+    today = today or date.today()
+    sid = int(sid)
+    names = sup_names or {}
+    since = max(date.fromisoformat(HIST_SINCE), today - timedelta(days=365))
+    keys = R.month_keys(HIST_MONTHS, today)
+    m_since = date(keys[0][0], keys[0][1], 1)
+    pos = {k: i for i, k in enumerate(keys)}
+    out, sold_since = {}, {}
+    for chunk, ph in _chunks([int(c) for c in codes], 1000):
+        df = R.read_sql_retry(
+            f"SELECT CodArticolo AS c, DATE(Cdata) AS d, Tipo AS t, Fornitore AS f, SUM(Quantita) AS q FROM caricolistalist "
+            f"WHERE Negozio = %s AND CodArticolo IN ({ph}) AND Cdata >= %s AND Quantita > 0 AND Tipo IN ('CA', 'CI') "
+            f"GROUP BY CodArticolo, DATE(Cdata), Tipo, Fornitore", db, (sid, *chunk, since))
+        for r in df.to_dict("records"):
+            try:
+                c, f = str(int(r["c"])), int(r["f"] or 0)
+            except (TypeError, ValueError):
+                continue
+            day = _ymd(r["d"])
+            if day is None:
+                continue
+            tr_ = str(r["t"]).strip().upper() == "CI"
+            src = OTHER_NAMES.get(f, str(f)) if tr_ else (names.get(f) or str(f))
+            out.setdefault(c, {"arr": [], "months": None})["arr"].append([day, _r2(r["q"]), 1 if tr_ else 0, src])
+        df = R.read_sql_retry(
+            f"SELECT CodArticolo AS c, YEAR(Data) AS y, MONTH(Data) AS m, SUM(Qta) AS q FROM vendite_list_{sid} "
+            f"WHERE CodArticolo IN ({ph}) AND Data >= %s GROUP BY CodArticolo, YEAR(Data), MONTH(Data)",
+            db, (*chunk, m_since))
+        # 最后一次到货那天起卖了几件（扫码枪「核对库存」：到了多少、卖了多少、系统说还有多少）
+        df_s = R.read_sql_retry(
+            f"SELECT v.CodArticolo AS c, SUM(v.Qta) AS q FROM vendite_list_{sid} v JOIN ("
+            f"SELECT CodArticolo, MAX(DATE(Cdata)) AS d FROM caricolistalist WHERE Negozio = %s AND Cdata >= %s "
+            f"AND Quantita > 0 AND Tipo IN ('CA', 'CI') AND CodArticolo IN ({ph}) GROUP BY CodArticolo) a "
+            f"ON a.CodArticolo = v.CodArticolo WHERE v.Data >= a.d GROUP BY v.CodArticolo", db, (sid, since, *chunk))
+        for r in df_s.to_dict("records"):
+            try:
+                sold_since[str(int(r["c"]))] = _r2(r["q"]) or 0
+            except (TypeError, ValueError):
+                pass
+        for r in df.to_dict("records"):
+            try:
+                c, k = str(int(r["c"])), (int(r["y"]), int(r["m"]))
+            except (TypeError, ValueError):
+                continue
+            if k not in pos:
+                continue
+            x = out.setdefault(c, {"arr": [], "months": None})
+            if x["months"] is None:
+                x["months"] = [0] * len(keys)
+            q = float(r["q"] or 0)
+            x["months"][pos[k]] = int(q) if q == int(q) else round(q, 1)
+    for c, x in out.items():
+        x["arr"].sort(key=lambda a: -a[0])
+        del x["arr"][HIST_ARRIVALS:]
+        if x["arr"]:                       # 第一次（最近的）到货后面加第 5 项：那天起卖了几件
+            x["arr"][0].append(sold_since.get(c, 0))
+    return out
+
+
+def add_others(stores):
+    """每家店每个商品后面加上别的门店现在几件（第 15 项 [[门店名, 件数]]，别家都没货就 None）。改 stores 里的行"""
+    stock = {sid: {r[0]: r[1] for r in rows} for sid, rows in stores.items()}
+    for sid, rows in stores.items():
+        for r in rows:
+            while len(r) < 14:
+                r.append(None)
+            oth = [[OTHER_NAMES.get(int(o), str(o)), stock[o].get(r[0])] for o in sorted(stores) if o != sid]
+            oth = [o for o in oth if o[1] is not None]
+            r[14:15] = [oth if any((o[1] or 0) > 0 for o in oth) else None]
+    return stores
 
 
 def advice_context(settings, db, log=print, rule=None, now=None):
@@ -373,7 +601,7 @@ def advice_context(settings, db, log=print, rule=None, now=None):
 
 def store_data(settings, rows, quotes, log=print, stores=STORE_IDS, with_ctx=False):
     """
-    rows = build 的目录行。每家店：目录里**所有在数据库里的商品**（Griglia 的、不在 Griglia 只能紧急订的、直厂的）
+    rows = build 的目录行。每家店：目录里**所有在数据库里的商品**（Griglia 的、不在 Griglia 门店说明原因才订的、直厂的）
     都给 库存 / 销量 / 最后卖出 / 卖价 / 打折价（light_numbers，三条查询）；
     Griglia 商品 + 替代商品另外算给门店的建议箱数（store_advice：一周订一次的节奏 + 检查清单同一套新算法，慢）。
     → {门店号: [门店数据行]}（with_ctx：(数据, 日历)）。查数据库（只读），出错的门店跳过（日志里写）。
@@ -407,18 +635,27 @@ def store_data(settings, rows, quotes, log=print, stores=STORE_IDS, with_ctx=Fal
             log(f"⚠ 扫码枪门店数据：在途没读到（{e}）")
         prod = {}
         try:
-            import pandas as pd
             for chunk, ph in _chunks(code_list):
-                df = pd.read_sql(f"SELECT CodArticolo, PrezzoVedi1, PrezzoForn, qtasmallbox FROM prodotti "
-                                 f"WHERE CodArticolo IN ({ph})", db.engine, params=tuple(chunk))
+                df = R.read_sql_retry(f"SELECT CodArticolo, PrezzoVedi1, PrezzoForn, qtasmallbox FROM prodotti "
+                                      f"WHERE CodArticolo IN ({ph})", db, tuple(chunk))
                 for r in df.to_dict("records"):
                     prod[str(int(r["CodArticolo"]))] = r
         except Exception as e:
             log(f"⚠ 扫码枪门店数据：卖价 / 进价没读到（{e}）")
         today = date.today()
 
+        try:
+            sup_names = R.supplier_names(db)
+        except Exception:
+            sup_names = {}
+
         def one(sid):
             nums = light_numbers(db, sid, code_list, today)
+            try:
+                hist = store_history(db, sid, code_list, today, sup_names)
+            except Exception as e:
+                hist = {}
+                log(f"⚠ 扫码枪门店数据：{R.STORES.get(sid, sid)} 到货记录 / 每月销量没读到（{e}）")
             calc = {}
             if grid_codes:
                 # 建议箱数算不出来（数据库慢 / 某个商品数据怪）也照样发这家店的库存 / 销量 / 价格：扫码枪会按销量估一个
@@ -434,7 +671,7 @@ def store_data(settings, rows, quotes, log=print, stores=STORE_IDS, with_ctx=Fal
                 promos = R.query_promos(db, sid, code_list)
             except Exception:
                 promos = {}
-            out, n_cap, n_cens, big = [], 0, 0, []
+            out, n_cap, n_cens, n_month, big = [], 0, 0, 0, []
             for code in code_list:
                 ean = by_code[code]
                 pr = prod.get(code) or {}
@@ -449,14 +686,15 @@ def store_data(settings, rows, quotes, log=print, stores=STORE_IDS, with_ctx=Fal
                     boxes, flags = SA.advise(x, algo, ctx, tpcs)
                     n_cap += "capped" in flags
                     n_cens += "censored" in flags
+                    n_month += "month" in flags
                     price = (best.get(ean) or {}).get("price") or x.get("price") or 0
                     if boxes and pack and price and boxes * pack * float(price) >= BIG_ADVICE_EUR:
                         big.append(f"{x.get('name') or ean} {boxes} × {pack:g} = €{boxes * pack * float(price):,.0f}")
                 out.append(store_row(ean, m, tb, (cheapest(quotes, ean) or pr.get("PrezzoForn")) if SEND_COST else None,
-                                     pr.get("PrezzoVedi1"), promos.get(code), boxes, pack))
+                                     pr.get("PrezzoVedi1"), promos.get(code), boxes, pack, hist.get(code)))
             name = R.STORES.get(sid, sid)
-            if n_cens or n_cap:
-                log(f"扫码枪建议 {name}：断货补算 {n_cens} 个 · 封顶砍过 {n_cap} 个")
+            if n_cens or n_cap or n_month:
+                log(f"扫码枪建议 {name}：断货补算 {n_cens} 个 · 封顶砍过 {n_cap} 个 · 不到一个月补 1 箱 {n_month} 个")
             for b in big:
                 log(f"⚠ 扫码枪建议 {name}：金额很大，看一下 · {b}")
             return out
@@ -469,6 +707,7 @@ def store_data(settings, rows, quotes, log=print, stores=STORE_IDS, with_ctx=Fal
                     out[sid] = f.result()
                 except Exception as e:
                     log(f"⚠ 扫码枪门店数据：{R.STORES.get(sid, sid)} 没算出来（{e}）")
+        add_others(out)
         return (out, ctx) if with_ctx else out
     finally:
         try:
@@ -488,6 +727,10 @@ def _store_cache_path():
         return None
 
 
+_STORE_LOCK = __import__("threading").Lock()
+STORE_DATA_VER = 2      # 门店数据行的样子改了加 1（2 = 多了到货记录 / 每月销量 / 别的门店库存），旧缓存作废
+
+
 def cached_store_data(settings, rows, quotes, log=print, force=False, path=None, now=None, with_ctx=False):
     """门店数据 STORE_MAX_AGE 内算过、而且还是同一天算的就用上次的（Griglia 页每次刷新都发布，不用每次都查几分钟数据库；
     过了一天建议要按新的日历重算）。with_ctx：(数据, 建议的日历)"""
@@ -500,11 +743,32 @@ def cached_store_data(settings, rows, quotes, log=print, force=False, path=None,
             with open(path, encoding="utf-8") as f:
                 c = json.load(f)
             if now - float(c.get("at") or 0) < STORE_MAX_AGE and c.get("data") \
-                    and (c.get("day") or day) == day:
+                    and (c.get("day") or day) == day and c.get("ver") == STORE_DATA_VER:
                 data = {int(k): v for k, v in c["data"].items()}
                 return (data, c.get("ctx")) if with_ctx else data
         except (OSError, ValueError):
             pass
+    waited = not _STORE_LOCK.acquire(blocking=False)
+    if waited:                        # 自动发布和手动「发布目录」不同时查数据库（两份一起查几千条，数据库会断）
+        _STORE_LOCK.acquire()
+    try:
+        if waited and path and os.path.exists(path):
+            try:                      # 等的时候另一边刚算完：直接用它的
+                with open(path, encoding="utf-8") as f:
+                    c = json.load(f)
+                if c.get("data") and (c.get("day") or day) == day and c.get("ver") == STORE_DATA_VER:
+                    data = {int(k): v for k, v in c["data"].items()}
+                    log("扫码枪门店数据：用刚算好的那份")
+                    return (data, c.get("ctx")) if with_ctx else data
+            except (OSError, ValueError):
+                pass
+        return _compute_store_cache(settings, rows, quotes, log, path, now, day, with_ctx)
+    finally:
+        _STORE_LOCK.release()
+
+
+def _compute_store_cache(settings, rows, quotes, log, path, now, day, with_ctx):
+    import time
     t0 = time.time()
     res = store_data(settings, rows, quotes, log, with_ctx=True)
     data, ctx = res if isinstance(res, tuple) else (res, None)
@@ -512,13 +776,13 @@ def cached_store_data(settings, rows, quotes, log=print, force=False, path=None,
     if path and data:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="") as f:
-            json.dump({"at": now, "day": day, "ctx": ctx, "data": {str(k): v for k, v in data.items()}}, f)
+            json.dump({"at": now, "day": day, "ver": STORE_DATA_VER, "ctx": ctx, "data": {str(k): v for k, v in data.items()}}, f)
     return (data, ctx) if with_ctx else data
 
 
 # ===================================================================== 门店清单（扫码枪做的）
 WEEKDAYS = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期天")
-KIND_TEXT = {"griglia": "", "sub": "SOSTITUTO", "urgent": "URGENZA", "remind": "DA RICORDARE", "other": ""}
+KIND_TEXT = {"griglia": "", "sub": "SOSTITUTO", "urgent": "NON IN GRIGLIA", "remind": "DA RICORDARE", "other": ""}
 
 
 def deadline_rule(settings, session=None):
@@ -556,13 +820,13 @@ def list_file_name(lst):
 
 def write_list_excel(lst, path):
     """扫码枪的清单 → 和门店手做的清单一样的 Excel（reorder_service.parse_order_file 读得了），只写要订的（箱数 > 0）。
-    多两列：URGENZA（紧急的写 SI）、MOTIVO（紧急原因 / 替代了哪个商品），检查清单里会显示。"""
+    多两列：NON IN GRIGLIA（门店要从批发商订的非 Griglia 商品写 SI，2026-11-25 以前叫 URGENZA）、MOTIVO（原因 / 替代了哪个商品），检查清单里会显示。"""
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
     wb = Workbook()
     ws = wb.active
     ws.title = "GRIGLIA"
-    ws.append(["Codice EAN", "Descrizione", "Colli", "URGENZA", "MOTIVO", "Tipo", "Inserito da"])
+    ws.append(["Codice EAN", "Descrizione", "Colli", "NON IN GRIGLIA", "MOTIVO", "Tipo", "Inserito da"])
     for c in ws[1]:
         c.font = Font(bold=True)
     red = PatternFill("solid", fgColor="FEE4E2")
@@ -779,6 +1043,183 @@ def set_active(settings, device_id, active, session=None):
     return data["device"]
 
 
+def update_device(settings, device_id, name=None, store=None, session=None):
+    """改名 / 换门店（配对不受影响）；store = 门店号 "1"–"5" / "BMS"，None = 不改"""
+    body = {"action": "update"}
+    if name is not None:
+        body["name"] = str(name).strip()
+    if store is not None:
+        body["entityCode"] = BA.entity_of(store)
+    data = BA._call(settings, "POST", f"/api/erp/scanners/{int(device_id)}", body=body, session=session)
+    return data["device"]
+
+
+def delete_device(settings, device_id, session=None):
+    """删掉扫码枪账号（平台只让删已停用的）"""
+    BA._call(settings, "POST", f"/api/erp/scanners/{int(device_id)}", body={"action": "delete"}, session=session)
+
+
+def waiting(devs):
+    """还在等配对的扫码枪个数（启用中、还没配对）"""
+    return sum(1 for d in devs or [] if d.get("active") and not d.get("paired"))
+
+
+def sort_devices(devs):
+    """在用的在前（门店 → 名称），停用的放最后"""
+    import re
+
+    def nat(name):                       # TC22 S.MARCO 2 排在 TC22 S.MARCO 10 前面
+        return [(0, int(p), "") if p.isdigit() else (1, 0, p) for p in re.split(r"(\d+)", str(name or "").upper()) if p]
+    return sorted(devs or [], key=lambda d: (not d.get("active"), d.get("entityCode") is None,
+                                             d.get("entityCode") or 0, nat(d.get("name"))))
+
+
 def pretty_code(code):
     c = str(code or "")
     return f"{c[:4]}-{c[4:]}" if len(c) == 8 else c
+
+
+# ===================================================================== 下一期 VOLANTINO（扫码枪上的备货清单）
+# 2026-11-27 用户：门店拿着下一期 VOLANTINO 的表去货架前备货 → 「发布目录」时可以导入这一期的名单一起发布；
+# 只放 DETERSIVO 能订的（这周批发商报价里有的，volantino_plan.compute 本来就只算这些），直厂的不发；
+# 没导入（或这一期已经结束）时扫码枪上写「办公室还没有上传 VOLANTINO」。
+# 发的是每家店每个商品「这一期大概要卖几件」（以前几期促销期每天的销量 × 天数；没上过的用平时销量 × 这家店的放大倍数），
+# 扫码枪按自己最新的库存和在途算还差几箱，所以每天自动发布时不用重算。
+VOL_BASIS = {"hist": 0, "est": 1, "none": 2}
+
+
+def _vol_path():
+    try:
+        from settings import app_dir
+        return os.path.join(app_dir(), "cache", "scanner_volantino.json")
+    except Exception:
+        return None
+
+
+def volantino_rows(res):
+    """volantino_plan.compute 的结果 → {门店号: [[条码, 促销价, 预计卖几件, 0 以前上过 / 1 估算 / 2 没销量, 上一期名称, 上一期卖了几件, 要看 0/1]]}"""
+    from datetime import date
+    out = {}
+    for r in res.get("rows") or []:
+        last_name, last_sold = "", None
+        if r.get("periods"):
+            nm, a, b, per_day, _base = r["periods"][0]
+            last_name = nm
+            try:
+                last_sold = round(per_day * ((date.fromisoformat(b) - date.fromisoformat(a)).days + 1))
+            except (TypeError, ValueError):
+                last_sold = None
+        out.setdefault(int(r["store"]), []).append([
+            _ean(r["ean"]), _r2(r.get("price")), _r2(r.get("expected")), VOL_BASIS.get(r.get("basis"), 2),
+            last_name, last_sold, 1 if r.get("warn") else 0])
+    return out
+
+
+def compute_volantino(settings, path, log=print, today=None):
+    """读这一期名单（Excel）+ 以前几期 + 这周报价 + 各门店销量 → 存好、以后每次发布都带上。返回存的内容"""
+    import commands as CMD
+    import price_check as PC
+    import reorder_service as R
+    import volantino_plan as VP
+    import workspace as W
+    new = VP.read_list(path, marks=True)
+    new["file"] = path
+    if not new.get("start") or not new.get("end"):
+        raise ValueError("名单里看不出促销是哪几天（start / end 两列）")
+    root = VP.promo_root(settings)
+    ws = (settings or {}).get("wholesale_root") or ""
+    db = R.make_db((settings or {}).get("db") or None)
+    try:
+        hist = VP.history(root, new, db, log=log) if root else []
+        files = CMD.read_quote_files(settings, W.price_dir(ws), log) if ws and os.path.isdir(W.price_dir(ws)) else {}
+        if not files:
+            raise ValueError("DETERSIVO 工作文件夹里没有这周的批发商报价（只发批发商能订到的商品，要先有报价）")
+        res = VP.compute(db, new, hist, PC.best_quotes(files), {}, None, log=log, today=today, deduct_transit=False)
+    finally:
+        try:
+            db.engine.dispose()
+        except Exception:
+            pass
+    data = {"on": True, "file": path, "name": res.get("name") or os.path.splitext(os.path.basename(path))[0],
+            "start": res["start"], "end": res["end"], "days": res["days"], "periods": len(res.get("periods") or []),
+            "skipped": len(res.get("skipped") or []), "stores": {str(k): v for k, v in volantino_rows(res).items()}}
+    save_volantino(data)
+    n = len({r["ean"] for r in res.get("rows") or []})
+    log(f"扫码枪 VOLANTINO：{data['name']} {data['start']} – {data['end']}，批发商能订的 {n} 个商品"
+        f"（名单里其他 {data['skipped']} 个不发：直厂 / 数据库没有 / 名单标了不订），以前 {data['periods']} 期可以参考")
+    return data
+
+
+def save_volantino(data, path=None):
+    path = path or _vol_path()
+    if not path:
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        json.dump(data, f, ensure_ascii=False)
+
+
+def load_volantino(path=None):
+    path = path or _vol_path()
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def set_volantino_on(on, path=None):
+    """勾选 / 取消「一起发布 VOLANTINO」（取消 = 以后发布不再带，扫码枪上变回「还没有上传」）"""
+    d = load_volantino(path)
+    if d is None:
+        return None
+    d["on"] = bool(on)
+    save_volantino(d, path)
+    return d
+
+
+def active_volantino(today=None, path=None):
+    """正在发布的那一期：勾着、而且还没结束；没有 None"""
+    from datetime import date
+    d = load_volantino(path)
+    if not d or not d.get("on"):
+        return None
+    today = today or date.today()
+    try:
+        if date.fromisoformat(d["end"]) < today:
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    return d
+
+
+def with_volantino(settings, meta, stores, vol=None, today=None):
+    """发布前把 VOLANTINO 带上：meta["volantino"] = {name, start, end, days, items} 或 None（扫码枪显示「还没有上传」）；
+    每家店的门店数据行补到第 16 项 = [促销价, 预计卖几件, 依据, 上一期, 上一期卖了几件, 要看]。不改传进来的行（缓存里的）"""
+    vol = vol if vol is not None else active_volantino(today)
+    meta = dict(meta or {})
+    if not vol:
+        meta["volantino"] = None
+        return meta, stores
+    stores = dict(stores or {})
+    eans = set()
+    for sid, vrows in (vol.get("stores") or {}).items():
+        sid = int(sid)
+        rows = [list(r) for r in stores.get(sid) or []]
+        idx = {r[0]: r for r in rows}
+        for v in vrows:
+            r = idx.get(v[0])
+            if r is None:
+                r = [v[0]]
+                rows.append(r)
+                idx[v[0]] = r
+            while len(r) < 15:
+                r.append(None)
+            r[15:16] = [v[1:]]
+            eans.add(v[0])
+        stores[sid] = rows
+    meta["volantino"] = {"name": vol.get("name") or "", "start": vol.get("start"), "end": vol.get("end"),
+                         "days": vol.get("days"), "items": len(eans)}
+    return meta, stores

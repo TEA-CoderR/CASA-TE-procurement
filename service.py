@@ -1,5 +1,6 @@
 from i18n import tr
 import os
+import housekeeping
 import math
 import gc
 import time
@@ -87,6 +88,25 @@ def _price_row_base(row, qty, unit, packs, ean, articolo, base):
     return {"row": row, "qty": qty, "ean": ean, "articolo": articolo, "unit": dict(unit), "packs": dict(packs),
             "ref_pack": base, "base_pack": base, "need": need, "prices": prices, "amt": amt, "colli": colli,
             "unfit": unfit}
+
+
+ODD_MIN_PRICE = 0.05     # 件价低于这个 = 报价表写错了（和 Griglia 统计「价格可疑」同一个标准，griglia.MIN_PRICE）
+ODD_RATIO = 0.3          # 比别家中间价的 30% 还低也算写错（多半是箱价 / 件价搞混）
+
+
+def drop_odd_prices(unit):
+    """{供应商: 件价} → (去掉可疑价格后的, {供应商: 可疑的件价})：低于 €0.05，或比别家中间价低 70% 以上"""
+    odd = {}
+    for s, p in unit.items():
+        if p is None:
+            continue
+        others = sorted(v for k, v in unit.items() if k != s and v is not None and v > 0)
+        med = others[len(others) // 2] if others else None
+        if p < ODD_MIN_PRICE or (med and p < ODD_RATIO * med):
+            odd[s] = p
+    if not odd:
+        return unit, {}
+    return {s: (None if s in odd else p) for s, p in unit.items()}, odd
 
 
 BIG_LINE_EUR = 1000      # 一个商品一家批发商超过这个金额：比价结果「要你看的」里红字列出来（2026-11-22 MARLIA €42,404）
@@ -987,6 +1007,7 @@ def run_process(ordine_file, eliminare_path, distribuire_path, log, progress=Non
     # 读取每行的价格（按供应商列顺序）和箱数
     supplier_headers = [ws_main.cell(1, col).value for col in range(SUPPLIER_MATRIX_START_COL, q)]
     rows_data = []
+    odd_rows = []
     col_pezzi, _ = find_col(ws_main, "PEZZI")
     col_base, _ = (None, None) if col_pezzi else find_col(ws_main, "CASSA_DB")
     if col_pezzi:
@@ -997,6 +1018,9 @@ def run_process(ordine_file, eliminare_path, distribuire_path, log, progress=Non
         unit = {}
         for k, col in enumerate(range(SUPPLIER_MATRIX_START_COL, q)):
             unit[supplier_headers[k]] = parse_price(ws_main.cell(i, col).value)
+        unit, odd = drop_odd_prices(unit)     # 报价写错的价格（€0.02、比别家低七成以上）不拿来比（2026-11-25 用户：一定要挡住）
+        if odd:
+            odd_rows.append((i, odd))
         qty = ws_main.cell(i, col_colli_sel).value if col_colli_sel else 0
         ean = clean_ean(ws_main.cell(i, col_ean_main).value)
         packs_i = {h: pack_maps.get(h, {}).get(ean, 1) for h in supplier_headers}
@@ -1015,6 +1039,16 @@ def run_process(ordine_file, eliminare_path, distribuire_path, log, progress=Non
                 except (TypeError, ValueError):
                     base = None
             rows_data.append(_price_row(i, qty, unit, packs_i, ean, art, base=base))
+    if odd_rows:
+        by_row = dict(odd_rows)
+        for r in rows_data:
+            if r["row"] in by_row:
+                r["odd"] = by_row[r["row"]]
+        log("⚠ " + tr("{0} 个商品有明显写错的报价（低于 €{1:.2f}，或比别家中间价低 {2:.0%} 以上），这家的价格不拿来比价：{3}",
+                       len(odd_rows), ODD_MIN_PRICE, 1 - ODD_RATIO,
+                       "；".join(f"{ws_main.cell(i, col_ean_main).value} " + ", ".join(f"{s_} €{p_:.2f}" for s_, p_ in o.items())
+                                for i, o in odd_rows[:8]) + ("…" if len(odd_rows) > 8 else "")))
+    summary["odd_prices"] = len(odd_rows)
     n_unfit = sum(1 for r in rows_data if r.get("unfit"))
     if n_unfit:
         log(tr("{0} 个商品有批发商的箱规太大（换算后超过要的 {1:g} 倍），这几家不自动选", n_unfit, FIT_MAX))
@@ -1147,52 +1181,16 @@ def run_process(ordine_file, eliminare_path, distribuire_path, log, progress=Non
     except Exception as e:
         log(tr("⚠ 缺失商品明细整理失败：{0}", e))
 
-    # 生成缺失报告（Excel）
+    # 生成缺失报告（Excel，统一报表样式）
     if missing_items:
-        from openpyxl import Workbook
-        from datetime import datetime
-
-        wb_report = Workbook()
-        ws_report = wb_report.active
-        ws_report.title = "缺失报告"
-
-        # 标题行
-        ws_report.append(["缺失供应商报价的产品"])
-        ws_report.append(["生成时间: %s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S")])
-        ws_report.append(["总缺失数: %d" % len(missing_items)])
-        ws_report.append([])
-        ws_report.append(["序号", "EAN", "ARTICOLO", "出现次数", "Codice Fornitore", "供应商"])
         sup_by_ean = {m.get("ean"): (m.get("sup_code") or "", m.get("sup_name") or "")
                       for m in summary.get("missing_items") or []}
-
-        # 统计每个 EAN 出现的数量和对应的 ARTICOLO
         ean_info = {}  # {ean: (articolo, count)}
         for ean, articolo in missing_items:
-            if ean in ean_info:
-                old_articolo, old_count = ean_info[ean]
-                ean_info[ean] = (old_articolo, old_count + 1)
-            else:
-                ean_info[ean] = (articolo, 1)
-
-        for idx, (ean, (articolo, count)) in enumerate(ean_info.items(), 1):
-            ws_report.append([idx, ean, articolo, count, *sup_by_ean.get(ean, ("", ""))])
-
-        # 自动调整列宽
-        for col in ws_report.columns:
-            max_length = 0
-            column_letter = col[0].column_letter
-            for cell in col:
-                try:
-                    if cell.value:
-                        max_length = max(max_length, len(str(cell.value)))
-                except:
-                    pass
-            ws_report.column_dimensions[column_letter].width = min(max_length + 2, 50)
-
-        # 保存
+            a0, c0 = ean_info.get(ean, (articolo, 0))
+            ean_info[ean] = (a0, c0 + 1)
         report_path = os.path.join(distribuire_path, "缺失报告.xlsx")
-        wb_report.save(report_path)
-        wb_report.close()
+        missing_report_xlsx(report_path, ean_info, sup_by_ean)
         summary["missing_report"] = report_path
         log(tr("✔ 缺失报告生成（稳定版）"))
 
@@ -1718,9 +1716,30 @@ def _supplier_index(ws, work_path):
     return col_ord, index, find_order_input(ws, header, col_ord, pack_col)
 
 
-def _write_missing_report(distribuire_path, rows, assignment):
-    from openpyxl import Workbook
+def missing_report_xlsx(path, info, sup, store=None):
+    """
+    缺失报告（这次哪家批发商都没报价的商品）：统一报表样式（xlsx_report，2026-11-25 用户：导出都用新格式），带商品照片。
+    info = {条码: (名称, 出现几行)}；sup = {条码: (Codice Fornitore, 供应商)}
+    """
     from datetime import datetime
+    import xlsx_report as XR
+    Col = XR.Col
+    eans = list(info)
+    rows = [[e, info[e][0], info[e][1], *sup.get(e, ("", ""))] for e in eans]
+    wb = XR.new_book()
+    XR.add_sheet(wb, "Articoli senza listino", "Articoli senza listino" + (f" – {store}" if store else ""),
+                 f"CASA&TE · {datetime.now():%d/%m/%Y %H:%M} · {len(rows)} articoli · {sum(c for _a, c in info.values())} righe",
+                 [Col("EAN", 16, "ean"), Col("Articolo", 46, bold=True), Col("Righe", 8, "num"),
+                  Col("Codice Fornitore", 16, group="sup"), Col("Fornitore", 28, group="sup")],
+                 rows, photo_eans=eans,
+                 note="Nessun grossista ha questi articoli nei listini di questa settimana: non sono nei file d'ordine. "
+                      "缺失报告：这周哪家批发商的报价里都没有，没写进任何订单文件",
+                 tone="RED")
+    wb.save(path)
+    return path
+
+
+def _write_missing_report(distribuire_path, rows, assignment):
     info = {}
     for r in rows:
         if assignment.get(r["row"]) is None and r.get("ean"):
@@ -1729,20 +1748,8 @@ def _write_missing_report(distribuire_path, rows, assignment):
     path = os.path.join(distribuire_path, "缺失报告.xlsx")
     if not info:
         return None
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "缺失报告"
-    ws.append(["缺失供应商报价的产品"])
-    ws.append(["生成时间: %s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S")])
-    ws.append(["总缺失数: %d" % sum(c for _, c in info.values())])
-    ws.append([])
-    ws.append(["序号", "EAN", "ARTICOLO", "出现次数", "Codice Fornitore", "供应商"])
     sup = {r["ean"]: (r.get("sup_code") or "", r.get("sup_name") or "") for r in rows if r.get("ean")}
-    for i, (e, (a, c)) in enumerate(info.items(), 1):
-        ws.append([i, e, a, c, *sup.get(e, ("", ""))])
-    wb.save(path)
-    wb.close()
-    return path
+    return missing_report_xlsx(path, info, sup)
 
 
 # =====================
@@ -1763,6 +1770,14 @@ def _quote_key(path, ver):
 
 
 _QM_MEM = {}
+QM_MEM_MAX = 8            # 内存里最多留几份读好的报价（一周 4 份；以前一直留着，程序开几天会越占越多）
+
+
+def _qm_keep(k, out):
+    _QM_MEM.pop(k, None)
+    _QM_MEM[k] = out
+    while len(_QM_MEM) > QM_MEM_MAX:
+        _QM_MEM.pop(next(iter(_QM_MEM)))
 
 
 def quote_matrix(path, log):
@@ -1783,7 +1798,8 @@ def quote_matrix(path, log):
         try:
             with open(cp, encoding="utf-8") as f:
                 out = json.load(f)
-            _QM_MEM[k] = out
+            _qm_keep(k, out)
+            housekeeping.touch(cp)         # 还在用：自动清理（30 天没用过的删）不会删它
             return out
         except Exception:
             pass
@@ -1817,9 +1833,7 @@ def quote_matrix(path, log):
             except Exception:
                 pass
     if k:
-        _QM_MEM[k] = out
-        if len(_QM_MEM) > 40:
-            _QM_MEM.pop(next(iter(_QM_MEM)))
+        _qm_keep(k, out)
         try:
             os.makedirs(os.path.dirname(cp), exist_ok=True)
             tmp = cp + ".tmp"
@@ -1856,7 +1870,9 @@ def read_price_file(path, log=None):
     if cp and os.path.exists(cp):
         try:
             with open(cp, encoding="utf-8") as f:
-                return json.load(f)
+                out = json.load(f)
+            housekeeping.touch(cp)
+            return out
         except Exception:
             pass
     out = _read_price_file(path, log)

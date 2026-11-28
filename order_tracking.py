@@ -24,6 +24,7 @@ import getpass
 import hashlib
 import unicodedata
 from datetime import datetime, date, timedelta, timezone
+from collections import Counter
 
 DATA_DIR = "Tracking ordini (programma)"
 STORES = [("1", "FOIANO"), ("2", "MARLIA"), ("3", "S.FILIPPO"), ("4", "S.MARCO"), ("5", "S.CONCORDIO"), ("BMS", "BMS")]
@@ -75,13 +76,23 @@ def sent_day(o):
 LEAD_DEFAULT = 10         # 没有历史时按 10 天到货
 LEAD_MIN_SAMPLES = 2      # 一家供应商至少 2 张到货的单才用它自己的天数
 EXCEL_FIELDS = ("date", "store", "supplier", "buyer", "amount", "confirmed", "arrived", "state", "kind", "note", "ref",
-                "origin")
+                "origin", "cen")
+# BMS 凑单（2026-11-28 用户定 B）：几家门店凑成的一张 BMS 单（送 BMS 仓库分货）= 一张单、一个状态；
+# 每家店那一份写在那家店那一块、Gg.cons. 写 CEN（cen = True），算进那家店的预算。
+#   · 以前同事手填的：同一张表、同一家供应商、同一天、标了 CEN 的几行 = 一张 BMS 单（groups）；
+#     BMS 那一块有同一家同一天的一行就是这张单，没有就由程序建一张（origin "group"，不写进 Excel）
+#   · 程序生成的 BMS 单：shares = {门店: 金额}；发出去以后（不再是待登记）每家店一行 part_of = 这张单（cen = True），
+#     写进 PIANO：BMS 那一块一行（金额空着，和同事的写法一样，免得重复算）+ 每家店那一块一行标 CEN
+GROUP_SYNC = ("confirmed", "shipped", "arrived", "state")   # 在 BMS 单上改的这几项，每家店那一份跟着改
+GROUP_SRC = "group"
 
 # 状态（显示顺序）
 # draft = 待登记：程序生成了订单文件、还没人确认真的发给供应商（2026-11-02 用户：以后都由程序自动登记，不手填）
 # shipped = 已发货：供应商发了 DDT / 发货通知（2026-11-07 从邮件认出来，shipped 字段 = 发货日期）
-STATUS = ["draft", "ordered", "confirmed", "shipped", "partial", "arrived", "stuck", "cancel", "deter"]
-NOT_ORDERED = {"cancel", "draft"}      # 不算进花费、预算、供应商统计
+# void = 待登记已作废（2026-11-26）：程序生成了、一直没发出去，后来有了更新的配货 / 超过 7 天 → 不再算待登记。
+#        存法：state = "cancel" + void = {why, at, by}（所以所有「取消的不算」的地方自动不算它），status() 分开显示
+STATUS = ["draft", "ordered", "confirmed", "shipped", "partial", "arrived", "stuck", "cancel", "void", "deter"]
+NOT_ORDERED = {"cancel", "draft", "void"}      # 不算进花费、预算、供应商统计
 OPEN = {"ordered", "confirmed", "shipped", "partial", "stuck"}
 
 
@@ -147,6 +158,12 @@ class Store:
         self._sig = None
         self._reset()
 
+    def adopt(self, other):
+        """把另一个 Store 刚读好的内容换进来（后台线程读、界面线程换；这个对象别处还拿着）"""
+        for k in ("orders", "meta", "hist", "budgets", "budget_meta", "aliases", "xbase", "xstate", "deleted", "deleted_at", "_seen", "_sig"):
+            setattr(self, k, getattr(other, k))
+        return self
+
     def _reset(self):
         self.orders, self.meta, self.hist = {}, {}, {}
         self.budgets, self.budget_meta, self.aliases = {}, {}, {}
@@ -154,6 +171,7 @@ class Store:
         # （"_budget" 键下是预算）；xstate {键: 值}（"write" = 最后一次写 Excel：文件修改时间 / 大小 / 谁）
         self.xbase, self.xstate = {}, {}
         self.deleted = {}          # {单号: 来源}：程序里删掉的单，从 Excel 同步时不再加回来
+        self.deleted_at = {}       # {单号: 删掉的时间}（从 Excel 同步时：本地 Excel 比删掉的时候还旧 → 不加回来）
         self._seen = set()
 
     # ---- 读 ----
@@ -199,8 +217,45 @@ class Store:
         self._reset()
         for e in sorted(evs, key=lambda e: (str(e["t"]), str(e["e"]))):
             self._apply(e)
+        self._heal_orphans()
         self._sig = sig
         return self
+
+    # 只有这些字段的单不算一张单（没有门店 / 供应商 / 日期）
+    _ID_FIELDS = ("store", "supplier", "date")
+    _CONTENT = ("confirmed", "arrived", "amount", "ref", "buyer", "note", "kind", "state", "shipped", "colli")
+
+    def _heal_orphans(self):
+        """
+        2026-11-28 查到的 bug（看板上没有供应商、没有门店的空白卡片）：两台电脑同步 Excel 时，
+        一台电脑的同步盘还没收到新的 PIANO（本地 Excel 旧），把别的电脑刚读进来的单当成「Excel 里删了」删掉；
+        另一台电脑之后只写了改动的那几格（确认日期 / 到货日期…）→ 单又出现了，但只剩这几格。
+        这里按修改记录修回来：
+          · 这个单号是程序写进 Excel 那一行的 xid → 是那张单的重复，不要
+          · 删掉以后从 Excel 又写过内容 → 这一行 Excel 里还在：用全部修改记录拼回完整的单
+          · 拼不出门店 / 供应商 → 不要
+        """
+        xid = {o.get("xid"): k for k, o in self.orders.items() if o.get("xid")}
+        for oid in [k for k, o in self.orders.items() if not any(o.get(f) for f in self._ID_FIELDS)]:
+            hist = self.hist.get(oid, [])
+            dels = [i for i, e in enumerate(hist) if e.get("op") == "del"]
+            after = [e for e in hist[(dels[-1] + 1 if dels else 0):] if e.get("op") == "set"]
+            redo = any(k in self._CONTENT for e in after if (e.get("src") or "app") == "excel"
+                       for k in (e.get("f") or {}))
+            full, meta = {}, {}
+            for e in hist:
+                if e.get("op") == "set":
+                    who = (e["t"], e.get("by") or "?", e.get("src") or "app")
+                    for k, v in (e.get("f") or {}).items():
+                        full[k] = v
+                        meta[k] = who
+            if xid.get(oid) or not dels or not redo or not (full.get("store") and full.get("supplier")):
+                self.orders.pop(oid, None)
+                self.meta.pop(oid, None)
+                self.deleted.setdefault(oid, "excel")
+                continue
+            self.orders[oid] = full
+            self.meta[oid] = meta
 
     def _apply(self, e):
         if e["e"] in self._seen:                # 同步盘的「冲突副本」里会有重复的
@@ -211,15 +266,28 @@ class Store:
         if op == "set" and oid:
             o = self.orders.setdefault(oid, {})
             m = self.meta.setdefault(oid, {})
-            for k, v in (e.get("f") or {}).items():
+            f = e.get("f") or {}
+            if who[2] == VOID_SRC and f.get("void") and not _voidable(o, m):
+                # 作废的时候这台电脑还不知道：别的电脑已经发出 / 有人动过这张单 → 不作废（两台电脑同步慢）
+                self.hist.setdefault(oid, []).append(e)
+                return
+            if o.get("void") and who[2] not in ("auto", "file", VOID_SRC) and "void" not in f:
+                # 已作废的单有人动了（发出订单邮件、确认、改了什么）→ 回到正常的单，不再算作废
+                f = dict(f)
+                f["void"] = None
+                if "state" not in f:
+                    f["state"] = None
+            for k, v in f.items():
                 o[k] = v
                 m[k] = who
             self.deleted.pop(oid, None)
+            self.deleted_at.pop(oid, None)
             self.hist.setdefault(oid, []).append(e)
         elif op == "del" and oid:
             self.orders.pop(oid, None)
             self.meta.pop(oid, None)
             self.deleted[oid] = who[2]
+            self.deleted_at[oid] = who[0]
             self.hist.setdefault(oid, []).append(e)
         elif op == "budget" and oid:
             if e.get("v") is None:
@@ -241,6 +309,7 @@ class Store:
     def _write(self, evs):
         if not evs:
             return
+        self.writes = getattr(self, "writes", 0) + 1
         os.makedirs(self.dir, exist_ok=True)
         with open(self.file, "a", encoding="utf-8", newline="") as f:
             for e in evs:
@@ -271,10 +340,13 @@ class Store:
     def set(self, oid, fields, src="app"):
         fields = {k: v for k, v in fields.items()}
         if fields:
-            self._write([self._ev("set", oid, src, f=fields)])
+            self.set_many([(oid, fields)], src)
 
     def set_many(self, changes, src="app"):
-        """[(单号, {字段: 值})] 一次写完"""
+        """[(单号, {字段: 值})] 一次写完（BMS 凑单：在 BMS 单上改确认 / 发货 / 到货，每家店那一份跟着改，见 group_expand）"""
+        changes = [(oid, f) for oid, f in changes if f]
+        if src not in ("excel", "file", GROUP_SRC):
+            changes = group_expand(self, changes)
         self._write([self._ev("set", oid, src, f=f) for oid, f in changes if f])
 
     def add(self, fields):
@@ -313,9 +385,193 @@ class Store:
 
 
 # ===================================================================== 状态、预计到货
+# ===================================================================== BMS 凑单
+def _ref_sheet(o):
+    return str(o.get("ref") or "").split("!")[0]
+
+
+def group_key(o):
+    """标了 CEN 的门店那一行 → 「表|供应商|下单日期」（同一张 BMS 单的几家店一样）；不是 → None"""
+    if not o.get("cen") or str(o.get("store")) not in BMS_ABBR:
+        return None
+    return f"{_ref_sheet(o)}|{sup_key(o.get('supplier'))}|{iso(o.get('date')) or ''}"
+
+
+def group_id(key):
+    return "g" + hashlib.sha1(str(key).encode("utf-8")).hexdigest()[:12]
+
+
+def share_id(parent, store):
+    return "s" + hashlib.sha1(f"{parent}|{store}".encode("utf-8")).hexdigest()[:12]
+
+
+def groups(st):
+    """
+    BMS 凑单：{BMS 单号: {"parent": 单号 或 None（还没建）, "members": [每家店那一份的单号], "key": 表|供应商|日期}}。
+    ① 程序建的：门店那一份 part_of = BMS 单号；② 同事手填的：标 CEN、同一张表同一家同一天的几行一组；
+    BMS 那一块有同一家同一天的一行（Excel 里的，不是程序拆过的）就是这张单，没有 = group_id(key)（程序建，不写 Excel）
+    """
+    out = {}
+    bms_rows = {}
+    for oid, o in st.orders.items():
+        if str(o.get("store")) == "BMS" and o.get("ref") and not o.get("shares"):
+            bms_rows.setdefault(f"{_ref_sheet(o)}|{sup_key(o.get('supplier'))}|{iso(o.get('date')) or ''}", oid)
+    for oid, o in st.orders.items():
+        p = o.get("part_of")
+        if p:
+            g = out.setdefault(p, {"parent": p if p in st.orders else None, "members": [], "key": None})
+            g["members"].append(oid)
+            continue
+        k = group_key(o)
+        if not k:
+            continue
+        gid = bms_rows.get(k) or group_id(k)
+        g = out.setdefault(gid, {"parent": gid if gid in st.orders else None, "members": [], "key": k})
+        g["members"].append(oid)
+        g["key"] = g["key"] or k
+    for g in out.values():
+        g["members"].sort(key=lambda m: (str(st.orders[m].get("store")), m))
+    return out
+
+
+def _parent_base(st, g):
+    """还没建的 BMS 单（同事手填的 CEN）：照第一家店那一份写 门店 BMS · 供应商 · 日期"""
+    m0 = st.orders[g["members"][0]]
+    return {"store": "BMS", "supplier": m0.get("supplier"), "date": m0.get("date"), "origin": GROUP_SRC,
+            "group_key": g["key"]}
+
+
+def _share_fields(p, sid, amount):
+    f = {"store": str(sid), "supplier": p.get("supplier"), "date": p.get("date"), "amount": amount, "cen": True,
+         "origin": p.get("origin") or "app"}
+    for k in ("buyer", "file", "kind"):
+        if p.get(k):
+            f[k] = p[k]
+    return f
+
+
+def group_expand(st, changes):
+    """
+    写之前：① 写到还没建的 BMS 单（CEN 那一组）→ 先把这张单建出来；② 在 BMS 单上改确认 / 发货 / 到货 / 状态 →
+    每家店那一份也改；③ 程序生成的 BMS 单（shares）发出去了（不是待登记、没取消）→ 每家店建一份（part_of，标 CEN），
+    金额 / 日期跟着 BMS 单。门店那一份自己改的不往回传（BMS 单的状态是几家店合起来算的，见 merge_group）。
+    """
+    gs = None
+    out, extra = [], []
+    for oid, f in changes:
+        o = st.orders.get(oid)
+        if o is not None and o.get("part_of"):
+            out.append((oid, f))
+            continue
+        if gs is None:
+            gs = groups(st)
+        g = gs.get(oid)
+        f = dict(f)
+        if g is not None and oid not in st.orders:
+            base = _parent_base(st, g)
+            base.update(f)
+            f = base
+        out.append((oid, f))
+        if g is not None:
+            sync = {k: v for k, v in f.items() if k in GROUP_SYNC}
+            if sync:
+                for m in g["members"]:
+                    extra.append((m, dict(sync)))
+        p = dict(o or {})
+        p.update(f)
+        shares = p.get("shares")
+        if shares and not p.get("draft") and p.get("state") != "cancel" and str(p.get("store")) == "BMS":
+            for sid, amt in sorted(shares.items(), key=lambda kv: str(kv[0])):
+                cid = share_id(oid, sid)
+                want = _share_fields(p, sid, round(float(amt or 0), 2))
+                want["part_of"] = oid
+                for k in GROUP_SYNC:
+                    if p.get(k) is not None:
+                        want[k] = p[k]
+                cur = st.orders.get(cid) or {}
+                diff = {k: v for k, v in want.items() if cur.get(k) != v}
+                if diff:
+                    extra.append((cid, diff))
+    # 同一张单的几次改合在一起（后面的盖前面的）
+    merged, order = {}, []
+    for oid, f in out + extra:
+        if oid not in merged:
+            merged[oid] = {}
+            order.append(oid)
+        merged[oid].update(f)
+    return [(oid, merged[oid]) for oid in order]
+
+
+def merge_group(p, members):
+    """BMS 单显示的样子：确认 / 发货 = 几家店里最早的；几家店都到了才算到货（有的到了 = 部分到货）；金额 = 几家店加起来"""
+    o = dict(p)
+    active = [m for m in members if m.get("state") != "cancel"]
+    shares = {}
+    for m in active:
+        sid = str(m.get("store"))
+        shares[sid] = round(shares.get(sid, 0.0) + float(m.get("amount") or 0), 2)
+    o["_shares"] = shares
+    o["bms_of"] = sorted(shares) or list(p.get("bms_of") or [])
+    if members and not active:
+        o.setdefault("state", None)
+        if not o.get("state"):
+            o["state"] = "cancel"
+        return o
+    # BMS 那一块自己那一行有金额的（同事有时写总额、有时只写没分到门店的那部分）：多出来的那部分算 BMS 自己的
+    own = p.get("amount") if isinstance(p.get("amount"), (int, float)) and not p.get("shares") else None
+    tot = round(sum(shares.values()), 2)
+    o["_own"] = round(max(0.0, float(own) - tot), 2) if own is not None else 0.0
+    if any(m.get("amount") is not None for m in active):
+        o["amount"] = round(max(tot, float(own or 0)), 2)
+    for k in ("confirmed", "shipped"):
+        if not o.get(k):
+            vals = sorted(str(m[k]) for m in active if m.get(k))
+            if vals:
+                o[k] = vals[0]
+    if not o.get("arrived") and active:
+        arr = [m.get("arrived") for m in active]
+        if all(arr):
+            o["arrived"] = max(str(x) for x in arr)
+            if any(m.get("state") == "partial" for m in active):
+                o["state"] = "partial"
+        elif any(arr) and not o.get("state"):
+            o["state"] = "partial"
+    if not o.get("state") and any(m.get("state") == "stuck" for m in active):
+        o["state"] = "stuck"
+    return o
+
+
+def materialize_groups(st):
+    """同事手填的 CEN 那一组还没有 BMS 单的：建出来（origin "group"，不写进 Excel）。返回建了几张"""
+    ch = [(gid, _parent_base(st, g)) for gid, g in groups(st).items() if g["parent"] is None and g["key"]]
+    if ch:
+        st.set_many(ch, src=GROUP_SRC)
+    return len(ch)
+
+
+def counted_amount(r):
+    """
+    算进花费 / 预算的金额：几家店凑的 BMS 单，每家店那一份算进那家店；BMS 单本身只算没分到门店的那部分
+    （BMS 那一块同事写的金额比几家店加起来多的部分，例如 OTT HD 289.14 − S.MARCO 203.64）
+    """
+    if r.get("group"):
+        return float(r.get("own") or 0)
+    return float(r.get("amount") or 0)
+
+
+def in_store(r, store):
+    """这张单算不算这家店的（看板 / 列表按门店看：这家店的单 + 这家店参与的 BMS 单）"""
+    return not store or r.get("store") == store or (r.get("group") and store in (r.get("bms_of") or []))
+
+
+def units(rs, store=None):
+    """要跟进的单（每家店的那一份不单独算，跟着 BMS 单）"""
+    return [r for r in rs if not r.get("share") and in_store(r, store)]
+
+
 def status(o):
     if o.get("state") == "cancel":
-        return "cancel"
+        return "void" if o.get("void") else "cancel"
     if o.get("draft"):
         return "draft"
     if o.get("kind") == "deter":
@@ -385,8 +641,22 @@ def rows(st, today=None):
     for k, c in spell.items():
         own = {n: x for n, x in c.items() if sup_key(n) == k} or c
         disp[k] = max(own.items(), key=lambda kv: (kv[1], kv[0] != kv[0].upper(), " " in kv[0], len(kv[0])))[0]
-    out = []
+    # BMS 凑单：BMS 单按几家店合起来算状态 / 金额；每家店那一份跟着 BMS 单的状态（share = True，看板 / 列表里不单独出现）
+    gs = groups(st)
+    member_of = {m: gid for gid, g in gs.items() for m in g["members"]}
+    view = {}
     for oid, o in st.orders.items():
+        if o.get("origin") == GROUP_SRC and oid not in gs:
+            continue                                    # 那一组的 CEN 都去掉了：这张 BMS 单不要了
+        view[oid] = o
+    for gid, g in gs.items():
+        base = st.orders.get(gid) or _parent_base(st, g)
+        view[gid] = merge_group(base, [st.orders[m] for m in g["members"]])
+    out = []
+    parent_row = {}
+    order = sorted(view, key=lambda x: x in member_of)          # BMS 单先算，每家店那一份照抄它的状态
+    for oid in order:
+        o = view[oid]
         s = status(o)
         k = st.canon(sup_key(o.get("supplier")))
         d0 = to_date(o.get("date"))
@@ -415,7 +685,21 @@ def rows(st, today=None):
                     "shipped": to_date(o.get("shipped")), "mails": list(o.get("mails") or []),
                     "receipts": list(o.get("receipts") or []), "booking": dict(o.get("booking") or {}),
                     "from_file": any((m.get(k) or ("", "", ""))[2] == "file" for k in ("amount", "colli")),
-                    "late_by": (today - exp).days if overdue else 0})
+                    "late_by": (today - exp).days if overdue else 0,
+                    "cen": bool(o.get("cen")), "share": False, "part_of": None,
+                    "group": bool(gs.get(oid) and gs[oid]["members"]), "virtual": oid not in st.orders,
+                    "shares": dict(o.get("_shares") or o.get("shares") or {}), "own": o.get("_own") or 0.0,
+                    "members": list((gs.get(oid) or {}).get("members") or [])})
+        r = out[-1]
+        if oid in gs:
+            parent_row[oid] = r
+        pid = member_of.get(oid)
+        if pid and pid in parent_row:
+            pr = parent_row[pid]
+            r.update({"share": True, "part_of": pid, "status": pr["status"], "expected": pr["expected"],
+                      "expected_manual": pr["expected_manual"], "lead": pr["lead"], "overdue": pr["overdue"],
+                      "late_by": pr["late_by"], "open": pr["open"], "pending": False, "wait_days": 0,
+                      "wait_level": 0})
     return out
 
 
@@ -423,14 +707,19 @@ def month_of(r):
     return r["date"].strftime("%Y-%m") if r.get("date") else ""
 
 
-def summary(rs, st, month, today=None):
-    """顶上几张卡：待登记 / 待确认 / 已超期 / 卡住了 / 本月下单和预算（都不含税）"""
-    spent = sum(float(r["amount"] or 0) for r in rs if month_of(r) == month and r["status"] not in NOT_ORDERED)
-    budget = sum(v for k, v in st.budgets.items() if k.startswith(month + "|"))
-    return {"pending": sum(1 for r in rs if r["pending"]), "overdue": sum(1 for r in rs if r["overdue"]),
-            "stuck": sum(1 for r in rs if r["status"] == "stuck"),
-            "draft": sum(1 for r in rs if r["status"] == "draft"),
-            "open": sum(1 for r in rs if r["open"]),
+def summary(rs, st, month, today=None, store=None):
+    """
+    顶上几张卡：待登记 / 待确认 / 已超期 / 卡住了 / 本月下单和预算（都不含税）。
+    rs = 全部的行（rows）；store = 只看这家店。张数按要跟进的单数（BMS 凑单算一张）；金额按每家店那一份算
+    """
+    us = units(rs, store)
+    spent = sum(counted_amount(r) for r in rs if month_of(r) == month and r["status"] not in NOT_ORDERED
+                and (not store or r["store"] == store))
+    budget = sum(v for k, v in st.budgets.items() if k.startswith(month + "|") and (not store or k.endswith("|" + store)))
+    return {"pending": sum(1 for r in us if r["pending"]), "overdue": sum(1 for r in us if r["overdue"]),
+            "stuck": sum(1 for r in us if r["status"] == "stuck"),
+            "draft": sum(1 for r in us if r["status"] == "draft"),
+            "open": sum(1 for r in us if r["open"]),
             "spent": spent, "spent_iva": spent * (1 + IVA), "budget": budget}
 
 
@@ -438,7 +727,7 @@ def supplier_stats(rs):
     """按供应商：单数、金额、到货天数（平均 / 中位 / 最长）、还没到的、超期的、最近一次下单"""
     out = {}
     for r in rs:
-        if r["status"] in NOT_ORDERED:
+        if r["status"] in NOT_ORDERED or r.get("share"):     # BMS 凑单算一张（金额 = 几家店加起来）
             continue
         s = out.setdefault(r["sup_key"], {"key": r["sup_key"], "supplier": r["supplier"], "n": 0, "amount": 0.0,
                                          "leads": [], "open": 0, "overdue": 0, "last": None, "deter": 0,
@@ -468,9 +757,11 @@ def budget_rows(rs, st):
     for r in rs:
         if r["status"] in NOT_ORDERED or not r["date"]:
             continue
+        if r.get("group") and not r.get("own"):  # BMS 凑单：算在每家店那一份上（BMS 自己的那部分才算 BMS）
+            continue
         k = (month_of(r), r["store"])
         a = agg.setdefault(k, [0.0, 0])
-        a[0] += float(r["amount"] or 0)
+        a[0] += counted_amount(r)
         a[1] += 1
     months = {m for m, _s in agg} | {k.split("|", 1)[0] for k in st.budgets}
     keys = {(m, s) for m in months for s, _n in STORES}             # 每个月每家店都有一行（没预算也能双击填）
@@ -742,6 +1033,7 @@ def read_excel(path, info=None):
                 if atext:
                     out["_notes"].append(tr_amount(atext))
                 buyer = ws.cell(r, c + 2).value
+                cen = str(ws.cell(r, c + 6).value or "").strip().upper().startswith("CEN") and store != "BMS"
                 k = (iso(d), sup_key(sup))
                 occ[k] = occ.get(k, 0) + 1
                 key = f"{ws.title}|{store}|{k[0]}|{k[1]}|{occ[k]}"
@@ -751,7 +1043,7 @@ def read_excel(path, info=None):
                        "amount": round(amt, 2) if amt is not None else None, "confirmed": iso(conf),
                        "arrived": iso(arr), "state": out.get("state"), "kind": out.get("kind"),
                        "note": " · ".join(notes) or None, "ref": f"{ws.title}!{get_column_letter(c + 1)}{r}",
-                       "origin": "excel"}
+                       "origin": "excel", "cen": True if cen else None}
                 rows.append(row)
     return rows, budgets, sheets
 
@@ -801,7 +1093,9 @@ def sync_excel(st, rows, budgets, sheets, blocks=None, mtime=None):
         if st.deleted.get(oid) == "app":
             continue                                    # 程序里删了：excel_sync 会把 Excel 那一行清掉
         cur, meta = st.orders.get(oid), st.meta.get(oid, {})
-        base = st.xbase.get(oid, {})
+        if cur is None and oid in st.deleted and xt is not None and str(st.deleted_at.get(oid) or "") > xt:
+            continue                                    # 删掉的时候已经是比这份本地 Excel 新的了（同步盘还没传过来）→ 不加回来
+        base = st.xbase.get(oid, {}) if cur is not None else {}   # 没有这张单：整行都写（以前只写改了的格 → 空白的单）
         ch, nb = {}, {}
         for f in EXCEL_FIELDS:
             v = r.get(f)
@@ -842,6 +1136,10 @@ def sync_excel(st, rows, budgets, sheets, blocks=None, mtime=None):
             continue
         m = st.meta.get(oid, {})
         last_app = max((w[0] for w in m.values() if w[2] != "excel"), default=None)
+        last_x = max((w[0] for w in m.values() if w[2] == "excel"), default=None)
+        if xt is not None and last_x and last_x > xt:
+            res["kept"] += 1                            # 别的电脑从更新的 Excel 读到的：这台电脑的 Excel 还旧，不算删了
+            continue
         if last_app is None or (xt is not None and xt > last_app):
             gone.append(oid)                            # Excel 里删了这一行（比程序里最后一次改得晚）
         else:
@@ -920,8 +1218,45 @@ def import_file(st, path):
     # Excel 里手填了的单，程序还挂着同一张「待登记」→ 合并掉（2026-11-09），以 Excel 为准
     import mail_match as MM
     res["absorbed"], res["absorb_undo"], res["absorb_pairs"] = MM.absorb_drafts(st)
+    res["groups"] = materialize_groups(st)          # 同事手填的 BMS 凑单（CEN）：建 BMS 单
+    res["hand_dups"] = hand_duplicates(st)
     res["rows"], res["sheets"], res["unknown"] = len(rows_), sheets, info.get("unknown") or []
     return res
+
+
+DUP_DAYS = 3            # 手填的一行和程序登记的单：下单日期前后几天内
+DUP_EUR = 0.05          # 金额差多少以内算一样
+
+
+def hand_duplicates(st):
+    """
+    程序已经把这张单写进 PIANO 了，同事又手填了一行同样的（同一家门店、同一家供应商、日期前后 3 天、金额一样）
+    → [(手填那行的单号, 程序那张单号)]。只列出来让人删掉一行，程序不自己删 Excel 的行
+    （2026-11-28 用户：以后统一用程序发订单、自动登记 PIANO，免得乱——过渡期同事可能还会手填）
+    """
+    prog = {}
+    for oid, o in st.orders.items():
+        if o.get("origin") in ("excel", GROUP_SRC) or not o.get("xid") or o.get("state") == "cancel":
+            continue
+        prog.setdefault((str(o.get("store")), sup_key(o.get("supplier"))), []).append((oid, o))
+    out = []
+    for oid, o in st.orders.items():
+        if o.get("origin") != "excel" or o.get("state") == "cancel" or o.get("part_of"):
+            continue
+        cands = prog.get((str(o.get("store")), sup_key(o.get("supplier"))))
+        d = to_date(o.get("date"))
+        if not cands or not d:
+            continue
+        for pid, p in cands:
+            pd = to_date(p.get("date"))
+            if pid == oid or not pd or abs((pd - d).days) > DUP_DAYS or p.get("xid") == o.get("xid"):
+                continue
+            a, b = o.get("amount"), p.get("amount")
+            if a is None or b is None or abs(float(a) - float(b)) > DUP_EUR:
+                continue
+            out.append((oid, pid))
+            break
+    return out
 
 
 def find_excel(folder):
@@ -951,35 +1286,50 @@ def prefer_original(path):
     return orig if os.path.isfile(orig) else None
 
 
-def export_excel(rs, path):
-    """把（筛选后的）订单导出成一张普通的表"""
-    from openpyxl import Workbook
-    from openpyxl.styles import Font, PatternFill, Alignment
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Ordini"
-    heads = ["Data ordine", "Negozio", "Fornitore", "Ordine da", "Importo imponibile", "Stato", "Data confermato",
-             "Arrivo previsto", "Data arrivato", "Giorni", "Note"]
-    ws.append(heads)
-    lab = {"ordered": "Ordinato", "confirmed": "Confermato", "partial": "Arrivato in parte", "arrived": "Arrivato",
-           "stuck": "Bloccato", "cancel": "Annullato", "deter": "DETER"}
-    for r in rs:
-        ws.append([r["date"], r["store_name"], r["supplier"], r["buyer"], r["amount"],
-                   lab.get(r["status"], r["status"]) + (" (in ritardo)" if r["overdue"] else ""),
-                   r["confirmed"], r["expected"], r["arrived"], r["days"], r["note"]])
-    for c in ws[1]:
-        c.font = Font(bold=True, color="FFFFFF")
-        c.fill = PatternFill("solid", fgColor="1F3A5F")
-        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    for col, w in zip("ABCDEFGHIJK", (12, 13, 26, 12, 14, 18, 13, 13, 13, 8, 40)):
-        ws.column_dimensions[col].width = w
-    for row in ws.iter_rows(min_row=2):
-        for c in row:
-            if isinstance(c.value, date):
-                c.number_format = "DD/MM/YYYY"
-        row[4].number_format = "#,##0.00 €"
-    ws.freeze_panes = "A2"
-    ws.auto_filter.ref = f"A1:K{ws.max_row}"
+def export_excel(rs, path, subtitle=None):
+    """
+    把（筛选后的）订单导出成统一样式的报表（xlsx_report，2026-11-25 用户：导出都用新格式）：
+    意大利文表头，状态上色（超期红 · 到货绿 · 待登记黄 · 取消灰），最后一行合计
+    """
+    import xlsx_report as XR
+    Col = XR.Col
+    lab = {"draft": "Da registrare", "ordered": "Ordinato", "confirmed": "Confermato", "shipped": "Spedito",
+           "partial": "Arrivato in parte", "arrived": "Arrivato", "stuck": "Bloccato", "cancel": "Annullato",
+           "void": "Non inviato · annullato", "deter": "DETER"}
+    tone = {"arrived": "GREEN", "partial": "AMBER", "stuck": "RED", "cancel": "GREY", "draft": "AMBER",
+            "confirmed": "BLUE", "shipped": "BLUE"}
+
+    def d(v):
+        if isinstance(v, (date, datetime)):
+            return v if isinstance(v, date) else v.date()
+        try:
+            return date.fromisoformat(str(v)[:10]) if v else None
+        except ValueError:
+            return v
+    cols = [Col("Data ordine", 13, "date"), Col("Negozio", 16), Col("Fornitore", 30, bold=True, group="sup"),
+            Col("Ordine da", 13), Col("Importo imponibile", 16, "price", group="price"), Col("Stato", 20),
+            Col("Confermato", 13, "date"), Col("Arrivo previsto", 14, "date"), Col("Arrivato", 13, "date"),
+            Col("Giorni", 9, "num"), Col("Note", 44)]
+    rows, marks = [], {}
+    total = 0.0
+    for k, r in enumerate(rs):
+        st = r["status"]
+        rows.append([d(r["date"]), r["store_name"], r["supplier"], r["buyer"], r["amount"],
+                     lab.get(st, st) + (" (in ritardo)" if r["overdue"] else ""),
+                     d(r["confirmed"]), d(r["expected"]), d(r["arrived"]), r["days"], r["note"]])
+        t = "RED" if r["overdue"] else tone.get(st)
+        if t:
+            marks[(k, 5)] = t
+        if r["overdue"]:
+            marks[(k, 7)] = "RED"
+        if st not in NOT_ORDERED:
+            total += float(r["amount"] or 0)
+    wb = XR.new_book()
+    sub = subtitle or f"CASA&TE · {date.today():%d/%m/%Y} · {len(rows)} ordini · " \
+                      f"totale € {total:,.2f} (imponibile, senza annullati / da registrare)"
+    XR.add_sheet(wb, "Ordini", "Ordini fornitori", sub, cols, rows, marks=marks,
+                 note="Rosso = in ritardo / bloccato · Verde = arrivato · Giallo = da registrare / in parte · "
+                      "Blu = confermato / spedito · Grigio = annullato", tone="GREY")
     wb.save(path)
     return path
 
@@ -1001,6 +1351,109 @@ def store_code(name):
 
 def draft_id(source, day, store, supplier):
     return "a" + hashlib.sha1(f"{source}|{day}|{store}|{sup_key(supplier)}".encode("utf-8")).hexdigest()[:12]
+
+
+# ===================================================================== 旧的待登记作废（2026-11-26 用户：「一定要谨慎再谨慎」）
+# 总仓采购 / 门店采购 / DETERSIVO 每算一次就生成一批待登记；以前没发出去的旧单一直留着（METALTEX BMS 5 张、303 张里 202 张是重复的）。
+# 规则：
+#   ① 被取代：同一个来源、同一个范围（总仓 / 门店采购 = 同一家供应商；DETERSIVO = 同一家门店）后来又生成过一次
+#      （按那张单第一次生成的日期比，确认下单会改下单日期，不能用它）→ 更早那次生成、还没发出的待登记作废：新的配货才是现在的计划；
+#   ② 过期：生成超过 DRAFT_KEEP_DAYS 天还没发出 → 作废（库存、销量早就变了，要发也该重新算）。
+# 只作废「没人动过」的：每个字段都是程序自动写的（auto / file）、没发过邮件（sent）、没关联过邮件（mails）、没订单号（no）。
+# 人改过的、发过的一律不动。作废 = state cancel + void，不删：「看哪些 → 已作废的待登记」看得到，能恢复；
+# 有人对它发订单邮件 / 确认 / 改字段 → 自动回到正常的单（Store._apply）。
+DRAFT_KEEP_DAYS = 7
+VOID_SRC = "void"
+GEN_SOURCES = ("store_orders", "store_pdv", "wholesale")
+
+
+def is_draft(o):
+    """还在等发送的待登记（作废的、取消的不算）"""
+    return bool(o.get("draft")) and o.get("state") != "cancel"
+
+
+def _voidable(o, meta):
+    if not o.get("draft") or o.get("sent") or o.get("mails") or o.get("no"):
+        return False
+    if o.get("state") == "cancel" and not o.get("void"):
+        return False
+    return all((w[2] if isinstance(w, (list, tuple)) and len(w) > 2 else "app") in ("auto", "file", VOID_SRC)
+               for k, w in (meta or {}).items())
+
+
+def gen_day(st, oid):
+    """程序第一次生成这张单的日期（确认下单会把下单日期改成发出那天，所以看第一条记录）"""
+    for e in st.hist.get(oid) or []:
+        d = (e.get("f") or {}).get("date")
+        if d:
+            return to_date(d)
+    return to_date((st.orders.get(oid) or {}).get("date"))
+
+
+def _scope(st, o):
+    src = o.get("origin")
+    if src not in GEN_SOURCES:
+        return None
+    if src == "wholesale":
+        return (src, str(o.get("store") or ""))
+    return (src, st.canon(sup_key(o.get("supplier"))))
+
+
+def stale_drafts(st, today=None, keep_days=None, scope=None):
+    """
+    哪些待登记该作废 → [{"id", "why": "superseded" / "expired", "by": 取代它的那次生成日期（ISO）或 None, "day": 生成日期}]
+    scope(o) 为真才看（register_drafts 只看这次生成的范围）；keep_days = None / 0 → 不按天数过期
+    """
+    today = today or date.today()
+    keep = DRAFT_KEEP_DAYS if keep_days is None else int(keep_days or 0)
+    latest = {}
+    for oid, o in st.orders.items():          # 每个范围最近一次生成（发出去的、确认的也算：那次配货是真的）
+        if o.get("state") == "cancel" or o.get("kind") == "deter":
+            continue
+        k = _scope(st, o)
+        d = gen_day(st, oid)
+        if k and d and (k not in latest or d > latest[k]):
+            latest[k] = d
+    out = []
+    for oid, o in st.orders.items():
+        if not is_draft(o) or (scope is not None and not scope(o)):
+            continue
+        if not _voidable(o, st.meta.get(oid)):
+            continue
+        k, d = _scope(st, o), gen_day(st, oid)
+        if not k or not d:
+            continue
+        if latest.get(k) and latest[k] > d:
+            out.append({"id": oid, "why": "superseded", "by": latest[k].isoformat(), "day": d.isoformat()})
+        elif keep > 0 and (today - d).days > keep:
+            out.append({"id": oid, "why": "expired", "by": None, "day": d.isoformat()})
+    return out
+
+
+def void_drafts(st, items, today=None):
+    """把 stale_drafts 的结果作废（state cancel + void）；返回作废了几张"""
+    at = (today or date.today()).isoformat()
+    ch = [(x["id"], {"state": "cancel", "void": {"why": x["why"], "at": at, "by": x.get("by")}})
+          for x in items if x["id"] in st.orders and is_draft(st.orders[x["id"]])]
+    st.set_many(ch, src=VOID_SRC)
+    return len(ch)
+
+
+def restore_drafts(st, ids):
+    """撤销作废：回到待登记（人点的，之后不会再被自动作废）"""
+    ch = [(oid, {"state": None, "void": None}) for oid in ids if (st.orders.get(oid) or {}).get("void")]
+    st.set_many(ch)
+    return len(ch)
+
+
+def void_text(o):
+    """作废原因（界面用，文字没翻译）"""
+    v = o.get("void") or {}
+    if v.get("why") == "superseded":
+        return f"后来 {v.get('by') or ''} 又生成了这家的订单，这张没发出，已作废"
+    if v.get("why") == "expired":
+        return f"生成超过 {DRAFT_KEEP_DAYS} 天一直没发出，已作废"
+    return ""
 
 
 def register_drafts(st, source, items, in_scope=None, today=None):
@@ -1027,6 +1480,8 @@ def register_drafts(st, source, items, in_scope=None, today=None):
              "colli": it.get("colli"), "file": it.get("file") or None, "origin": source}
         if it.get("bms_of"):                 # BMS 单是哪几家店凑的（"1".."5"）
             f["bms_of"] = sorted(str(x) for x in it["bms_of"])
+        if it.get("shares"):                 # 每家店那一份的金额（发出去以后拆成每家店一行，写进 PIANO 标 CEN）
+            f["shares"] = {str(k): round(float(v or 0), 2) for k, v in it["shares"].items()}
         cur = st.orders.get(oid)
         if cur is None and st.deleted.get(oid) in ("mail", "merged"):
             continue                    # 已经和 Excel 手填的那张合并了（mail_match.merge_duplicates），重新配货不再生成
@@ -1038,6 +1493,8 @@ def register_drafts(st, source, items, in_scope=None, today=None):
         meta = st.meta.get(oid, {})
         # 程序自动写的（auto）和从订单文件读回来的（file，order_record.sync_files）重新生成时照样更新
         ch = {k: v for k, v in f.items() if cur.get(k) != v and (not meta.get(k) or meta[k][2] in ("auto", "file"))}
+        if cur.get("void") and cur.get("draft"):          # 作废了又重新生成（同一天又配了一次）→ 回到待登记
+            ch.update({"state": None, "void": None})
         if ch:
             changes.append((oid, ch))
             res["updated"] += 1
@@ -1048,7 +1505,12 @@ def register_drafts(st, source, items, in_scope=None, today=None):
     if gone:
         st.delete(gone, src="auto")
     res["removed"] = len(gone)
-    res["drafts"] = sum(1 for o in st.orders.values() if o.get("draft") and o.get("state") != "cancel")
+    # 这次生成的范围里，以前几天生成、还没发出的待登记 → 作废（被这次取代）；只按「被取代」，不按天数
+    old = [x for x in stale_drafts(st, today=today, keep_days=0,
+                                   scope=lambda o: o.get("origin") == source and (in_scope is None or in_scope(o)))
+           if x["why"] == "superseded"]
+    res["voided"] = void_drafts(st, old, today=today) if old else 0
+    res["drafts"] = sum(1 for o in st.orders.values() if is_draft(o))
     return res
 
 
@@ -1071,7 +1533,8 @@ def register_store_orders(settings, written, log=None, source="store_orders"):
     if st is None:
         return None
     items = [{"store": store_code(w[2]), "supplier": w[1], "colli": w[3], "amount": w[4], "file": w[0],
-              "bms_of": list(w[7]) if len(w) > 7 and w[7] else None}
+              "bms_of": list(w[7]) if len(w) > 7 and w[7] else None,
+              "shares": dict(w[8]) if len(w) > 8 and w[8] else None}
              for w in written or []]
     sups = {sup_key(x["supplier"]) for x in items}
     res = register_drafts(st, source, items, in_scope=lambda o: sup_key(o.get("supplier")) in sups)
@@ -1079,6 +1542,9 @@ def register_store_orders(settings, written, log=None, source="store_orders"):
         from i18n import tr
         log(tr("[订单跟踪] {0}：待登记 新的 {1} 张，更新 {2} 张，删掉 {3} 张", tr(SOURCES.get(source, source)),
                res["new"], res["updated"], res["removed"]))
+        if res.get("voided"):
+            log(tr("[订单跟踪] 以前生成、还没发出的 {0} 张待登记已作废（这次重新配货取代了；「看哪些 → 已作废的待登记」能恢复）",
+                   res["voided"]))
     return res
 
 
@@ -1097,20 +1563,148 @@ def register_wholesale(settings, store_name, items, log=None):
     if log:
         from i18n import tr
         log(tr("[订单跟踪] {0}：待登记 新的 {1} 张，更新 {2} 张，删掉 {3} 张", store_name, res["new"], res["updated"], res["removed"]))
+        if res.get("voided"):
+            log(tr("[订单跟踪] 以前生成、还没发出的 {0} 张待登记已作废（这次重新配货取代了；「看哪些 → 已作废的待登记」能恢复）",
+                   res["voided"]))
     return res
 
 
-def confirm_drafts(st, ids, today=None):
-    """确认已下单：待登记 → 已下单，下单日期 = 今天（发给供应商的那天）；谁下的没填就写自己"""
+def _norm_buyer(b):
+    return re.sub(r"[\s.]+", "", str(b or "")).lower()
+
+
+def buyers(st, days=180, today=None):
+    """
+    PIANO 里「Ordine Da」写过的人（近 days 天，用得多的在前）；同一个人几种写法（Pres. / Pres / pres.）只留最常见的写法。
+    发订单时选「下单人」用（2026-11-28 用户：以后统一用程序发、自动登记 PIANO——写进去的要和同事手填的一样）
+    """
+    since = (today or date.today()) - timedelta(days=days)
+    cnt, spell = Counter(), {}
+    for o in st.orders.values():
+        b = str(o.get("buyer") or "").strip()
+        d = to_date(o.get("date"))
+        if not b or o.get("origin") != "excel" or (d and d < since):
+            continue
+        k = _norm_buyer(b)
+        cnt[k] += 1
+        spell.setdefault(k, Counter())[b] += 1
+    return [spell[k].most_common(1)[0][0] for k, _n in cnt.most_common()]
+
+
+# 不是人名、不能写进 PIANO「Ordine Da」的（2026-11-28 用户：PIANO 表里不要用「采购部」，学同事的写法）
+NOT_BUYER = {"采购部", "办公室", "ufficio", "ufficioacquisti", "acquisti", "purchasing", "amministrazione", "admin",
+             "administrator", "user", "utente", "programma", "program", "casate", "?"}
+
+
+def is_buyer_name(b):
+    """像同事在 PIANO 里写的名字：拉丁字母、不是「采购部 / 办公室 / 电脑用户名」这种（至少 3 个字母）"""
+    b = str(b or "").strip()
+    if not b or re.search(r"[\u3000-\u9fff]", b) or _norm_buyer(b) in NOT_BUYER:
+        return False
+    return len(re.sub(r"[^A-Za-zÀ-ÿ]", "", b)) >= 3
+
+
+def usual_buyer(st, o, today=None):
+    """
+    同事平时谁下这家供应商的单（PIANO 手填的）：先看这家门店近 90 天、再这家供应商近 90 天、近一年，
+    都没有看这家门店近 90 天谁下得最多；写法照同事最常用的
+    """
+    today = today or date.today()
+    names = {_norm_buyer(n): n for n in buyers(st, days=365, today=today)}
+    k = st.canon(sup_key(o.get("supplier"))) if o.get("supplier") else ""
+    sid = str(o.get("store") or "")
+    tiers = [Counter() for _ in range(4)]
+
+    def same_sup(x):
+        k2 = st.canon(sup_key(x.get("supplier")))
+        return bool(k and k2) and (k2 == k or (min(len(k), len(k2)) >= 4 and (k in k2 or k2 in k)))
+    for x in st.orders.values():
+        b = str(x.get("buyer") or "").strip()
+        if x.get("origin") != "excel" or not is_buyer_name(b) or _norm_buyer(b) not in names:
+            continue
+        d = to_date(x.get("date"))
+        age = (today - d).days if d else 999
+        if age > 365:
+            continue
+        nb = _norm_buyer(b)
+        here = str(x.get("store") or "") == sid
+        if same_sup(x):
+            if here and age <= 90:
+                tiers[0][nb] += 1
+            if age <= 90:
+                tiers[1][nb] += 1
+            tiers[2][nb] += 1
+        if here and age <= 90:
+            tiers[3][nb] += 1
+    for c in tiers:
+        if c:
+            return names[c.most_common(1)[0][0]]
+    return None
+
+
+def piano_buyer(st, name=None, o=None, today=None):
+    """
+    写进 PIANO「Ordine Da」的下单人：同事写过的人照同事最常用的写法（pamela → Pamela、Pres → Pres.）；
+    新同事的名字照写；「采购部」/ 电脑用户名这种不是人名的不写 → 改成同事平时谁下这家 / 这家门店的单（`usual_buyer`），
+    再没有就同事里下单最多的那个。都没有 None
+    """
+    names = buyers(st, days=365, today=today)
+    b = str(name or "").strip()
+    if b:
+        for n in names:
+            if _norm_buyer(n) == _norm_buyer(b):
+                return n
+        if is_buyer_name(b):
+            return b
+    return (usual_buyer(st, o or {}, today=today) if o is not None else None) or (names[0] if names else None)
+
+
+def excel_spelling(st, supplier, days=365, today=None):
+    """
+    这家供应商同事在 PIANO 里最常用的写法（只认 sup_key 一样的：PETRILLO → Petrillo）；没写过就照原样。
+    程序登记进 PIANO 时用它，免得同事还要手改名字、表里一家供应商两种写法
+    """
+    k = sup_key(supplier)
+    since = (today or date.today()) - timedelta(days=days)
+    c = Counter()
+    for o in st.orders.values():
+        if o.get("origin") != "excel" or sup_key(o.get("supplier")) != k:
+            continue
+        d = to_date(o.get("date"))
+        if d and d < since:
+            continue
+        c[str(o.get("supplier") or "").strip()] += 1
+    c.pop("", None)
+    return c.most_common(1)[0][0] if c else supplier
+
+
+def ordered_fields(st, o, buyer=None):
+    """
+    待登记 → 已下单时一起改的字段（发订单邮件 / 确认已下单都用）：下单人、供应商照 PIANO 的写法、
+    DETERSIVO 的单标 DETER（同事手填 PIANO 时确认 / 到货格写 DETER、不跟踪确认到货；程序登记时照写，不用人再改）
+    """
+    f = {}
+    b = piano_buyer(st, buyer or o.get("buyer") or st.me, o)
+    if b and b != o.get("buyer"):
+        f["buyer"] = b
+    sp = excel_spelling(st, o.get("supplier"))
+    if sp and sp != o.get("supplier"):
+        f["supplier"] = sp
+    if str(o.get("origin") or "") == "wholesale" and o.get("kind") != "deter":
+        f["kind"] = "deter"
+    return f
+
+
+def confirm_drafts(st, ids, today=None, buyer=None):
+    """确认已下单：待登记 → 已下单，下单日期 = 今天（发给供应商的那天）；下单人 = buyer（照同事在 PIANO 的写法，`piano_buyer`）"""
     day = (today or date.today()).isoformat()
     ch = []
     for oid in ids:
         o = st.orders.get(oid)
-        if not o or not o.get("draft"):
+        if not o or not o.get("draft") or (o.get("state") == "cancel" and not o.get("void")):
             continue
         f = {"draft": None, "date": day}
-        if not o.get("buyer"):
-            f["buyer"] = st.me
+        f.update(ordered_fields(st, o, buyer))
         ch.append((oid, f))
     st.set_many(ch)
     return len(ch)
@@ -1289,10 +1883,11 @@ def month_summary(rs, st, year, month, store=None):
         if store and r["store"] != store:
             continue
         w = weeks[min(_week_of(d), len(weeks) - 1)]
-        v = float(r["amount"] or 0)
-        w["n"] += 1
+        v = counted_amount(r)                      # BMS 凑单的金额算在每家店那一份上
+        c = 1 if (store or not r.get("share")) else 0   # 全部门店：BMS 凑单算一张
+        w["n"] += c
         w["amount"] += v
-        n += 1
+        n += c
         amt += v
     vals = [v for k, v in st.budgets.items() if k.startswith(ym + "|") and (not store or k.split("|", 1)[1] == store)]
     return {"budget": sum(vals) if vals else None, "amount": amt, "n": n, "weeks": weeks}

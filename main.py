@@ -63,7 +63,7 @@ def find_missing_items(*a, **k):
     return _f(*a, **k)
 
 
-from settings import load_settings, save_settings, match_rules, SETTINGS_PATH
+from settings import load_settings, save_settings, match_rules, SETTINGS_PATH, app_dir
 from i18n import tr, kind_of, set_language, get_language, LANGS
 from config import (ORDINE_FOLDER, ELIMINARE_FOLDER, DISTRIBUTUIRE_FOLDER,
                     LOG_DIR, LOG_FILE, LOG_FORMAT, LOG_DATE_FORMAT)
@@ -89,6 +89,10 @@ def _setup_file_logger():
     lg = logging.getLogger("procurement")
     lg.setLevel(logging.INFO)
     lg.handlers.clear()
+    import housekeeping
+    housekeeping.rotate_log(os.path.join(LOG_DIR, LOG_FILE))      # 超过 10 MB 换新文件（旧的留一份 .old）
+    for extra in ("hang.log", "crash.log"):
+        housekeeping.rotate_log(os.path.join(LOG_DIR, extra), 5 * 1024 * 1024)
     h = logging.FileHandler(os.path.join(LOG_DIR, LOG_FILE), encoding="utf-8")
     h.setFormatter(logging.Formatter(LOG_FORMAT, datefmt=LOG_DATE_FORMAT))
     lg.addHandler(h)
@@ -2725,37 +2729,27 @@ class ScenarioDialog(QDialog):
         path, _ = QFileDialog.getSaveFileName(self, tr("导出对比"), "方案对比.xlsx", tr("Excel 文件 (*.xlsx)"))
         if not path:
             return
-        from openpyxl import Workbook
-        from openpyxl.styles import Font
-        wb = Workbook()
-        ws = wb.active
-        ws.title = "方案对比"
-        t = self.table
-        ws.append([t.horizontalHeaderItem(c).text() for c in range(t.columnCount())])
-        for r in range(t.rowCount()):
-            ws.append([(t.item(r, c).text() if t.item(r, c) else "") for c in range(t.columnCount())])
-        for c in ws[1]:
-            c.font = Font(bold=True)
+        from erp_widgets import table_data, report_book
+        heads, data = table_data(self.table)
+        wb = report_book(tr("方案对比"), heads, data)
         diff = (self.results[0].get("diff") if self.results else None) or []
         if diff:
-            ws3 = wb.create_sheet("差异商品")
             head = ["EAN", "ARTICOLO", tr("箱数")]
             for i, r in enumerate(self.results):
                 head += [f"{scen_letter(i)} {tr(r['name'])}", f"{scen_letter(i)} €"]
-            ws3.append(head)
+            lines = []
             for m in diff:
                 line = [m.get("ean", ""), m.get("articolo", ""), m.get("qty")]
                 for s_, a in zip(m["sups"], m["amounts"]):
                     line += [s_ or tr("买不到"), None if a is None else round(a, 2)]
-                ws3.append(line)
-            for c in ws3[1]:
-                c.font = Font(bold=True)
+                lines.append(line)
+            report_book(tr("差异商品"), head, lines, wb=wb)
         for i, r in enumerate(self.results):
-            ws2 = wb.create_sheet((f"缺失-{scen_letter(i)}"))
-            ws2.append([tr("行"), "EAN", "ARTICOLO", tr("数量"), tr("原因"), tr("有报价的供应商")])
-            for m in r["missing"]:
-                ws2.append([m["row"], m.get("ean", ""), m.get("articolo", ""), m.get("qty"), tr(m["reason"]),
-                            "、".join(short(x) for x in m.get("offers") or [])])
+            report_book(tr("缺失商品 · {0} {1}", scen_letter(i), tr(r["name"])),
+                        [tr("行"), "EAN", "ARTICOLO", tr("数量"), tr("原因"), tr("有报价的供应商")],
+                        [[m["row"], m.get("ean", ""), m.get("articolo", ""), m.get("qty"), tr(m["reason"]),
+                          "、".join(short(x) for x in m.get("offers") or [])] for m in r["missing"]],
+                        wb=wb, name=f"缺失-{scen_letter(i)}")
         try:
             wb.save(path)
         except Exception as e:
@@ -2855,7 +2849,7 @@ def _preload_libs():
     在后台先读进来（2026-11-04 提速），用到时不用再等
     """
     import importlib
-    for name in ("openpyxl", "service", "matcher", "pandas"):
+    for name in ("openpyxl", "service", "matcher", "pandas", "mail_client"):
         try:
             importlib.import_module(name)
         except Exception:
@@ -2913,7 +2907,7 @@ class MainWindow(QMainWindow):
                  "order": [("order", tr("比价处理")), ("result", tr("比价结果")), ("history", tr("历史记录")),
                            ("rules", tr("起订规则")), ("search", tr("缺失查找"))],
                  # 2026-11-24 Griglia 搬进程序（第 1 步）：图标栏「订单」下面一个入口，商品目录 + 原来的统计页
-                 "grid_db": [("grid_db", tr("Griglia 商品目录")), ("grid_cats", tr("Griglia 分类")),
+                 "grid_db": [("grid_db", tr("Griglia 商品目录")), ("grid_req", tr("门店申请")), ("grid_cats", tr("Griglia 分类")),
                              ("grid_hist", tr("Griglia 改动记录")), ("griglia", tr("Griglia 统计"))]}
     SUB_PARENT = {k: parent for parent, subs in SUB_PAGES.items() for k, _ in subs}
     NAV_SIDE = [item for _, items in NAV_GROUPS for item in items]          # 侧边栏上的
@@ -2926,7 +2920,7 @@ class MainWindow(QMainWindow):
             ("buy", tr("采购"), "cart",
              ["store_orders", "store_pdv", "order", "result", "history", "rules", "search"]),
             ("tracking", tr("订单"), "truck", ["tracking"]),
-            ("grid", tr("Griglia"), "griglia", ["grid_db", "grid_cats", "grid_hist", "griglia"]),
+            ("grid", tr("Griglia"), "griglia", ["grid_db", "grid_req", "grid_cats", "grid_hist", "griglia"]),
             ("analysis", tr("分析"), "result", ["sellout", "volantino"]),
             ("data", tr("数据"), "db", ["distribution", "import"]),
             ("settings", tr("设置"), "rules", ["settings", "log"])]
@@ -3005,6 +2999,8 @@ class MainWindow(QMainWindow):
         from griglia_edit_page import HistoryPage, CategoryPage
         self.grid_hist = HistoryPage(self, settings, _UI)
         self.grid_cats = CategoryPage(self, settings, _UI)
+        from request_page import RequestPage              # 2026-11-27 门店在扫码枪上问的商品，办公室在这里回复
+        self.grid_req = RequestPage(self, settings, _UI)
         from tracking_page import TrackingPage
         self.tracking = TrackingPage(self, settings, _UI)
         from volantino_page import VolantinoPage
@@ -3025,6 +3021,7 @@ class MainWindow(QMainWindow):
             "griglia": lambda: (self.griglia_page.build(), False),
             "grid_db": lambda: (self.grid_db.build(), False),
             "grid_cats": lambda: (self.grid_cats.build(), False),
+            "grid_req": lambda: (self.grid_req.build(), False),
             "grid_hist": lambda: (self.grid_hist.build(), False),
             "tracking": lambda: (self.tracking.build(), False),
             "volantino": lambda: (self.volantino.build(), False),
@@ -3119,6 +3116,20 @@ class MainWindow(QMainWindow):
         self._finish_startup()
         self.bg_pill.set_manual(None, 0)
 
+    def _housekeeping(self):
+        """自动清理（housekeeping.py）：报价缓存 30 天没用的、商品图片超过 600 MB 的旧图、比价备份只留最近 3 份、临时文件"""
+        import housekeeping
+        import workspace as W
+        root = settings.get("wholesale_root") or ""
+        results = os.path.join(root, W.RESULTS) if root else None
+
+        def work():
+            try:
+                housekeeping.run(app_dir(), results, log=lambda m: logging.getLogger("procurement").info(m))
+            except Exception as e:                 # 清理出错不影响用程序
+                logging.getLogger("procurement").warning("自动清理出错：%s", e)
+        threading.Thread(target=work, daemon=True).start()
+
     def _log_boot_times(self, steps):
         """启动用时写进日志（只写给维护的人看，不翻译）：总共多久、窗口什么时候出来的、每页建了多久、收尾每一步"""
         total = time.perf_counter() - _BOOT_T0
@@ -3172,6 +3183,7 @@ class MainWindow(QMainWindow):
         self.apply_theme(qss=settings.get("theme", "dark") != self._qss_theme)
         mark("apply_theme")
         QTimer.singleShot(5000, lambda: threading.Thread(target=_preload_libs, daemon=True).start())
+        QTimer.singleShot(90 * 1000, self._housekeeping)      # 多余的缓存 / 备份每天清理一次（后台，2026-11-25 C 盘满了）
         __import__("erp_widgets").EXCEL_WORKER.start()      # Excel 后台线程开程序时就起好，以后不再新开
         self.log(tr("{0} {1} 启动 {2:%Y-%m-%d %H:%M:%S}", APP_NAME, APP_VERSION, datetime.now()))
         self._log_boot_times(steps)
@@ -3214,7 +3226,8 @@ class MainWindow(QMainWindow):
                 SC.publish_if_changed(settings, dict(meta, advice=ctx) if ctx else meta, rows, me, log=log, stores=stores)
                 self._scanner_pub_day = now.date()
             except Exception as e:
-                log(tr("⚠ 扫码枪目录自动发布没成功：{0}", e))
+                import reorder_service as R
+                log(tr("⚠ 扫码枪目录自动发布没成功：{0}", R.db_error_text(e)))
             finally:
                 self._scanner_pub_busy = False
         threading.Thread(target=work, name="scanner-auto", daemon=True).start()
@@ -3334,13 +3347,13 @@ class MainWindow(QMainWindow):
                 self.nav_badges[k] = badge
             v.addWidget(b, 0, Qt.AlignHCenter)
         # 最下面：头像（点开：通知 / 深浅色 / 语言）——设计稿里顶栏只放搜索、数据库状态、助手
-        name = settings.get("user_name") or tr("采购部")
+        name = (settings.get("user_name") or "").strip()
         self.avatar = QToolButton()
         self.avatar.setObjectName("RailAvatar")
-        self.avatar.setText(name[:1])
+        self.avatar.setText(name[:1].upper() if name else "C")
         self.avatar.setFixedSize(36, 36)
         self.avatar.setCursor(Qt.PointingHandCursor)
-        self.avatar.setToolTip(f"{name} · {settings.get('user_site') or tr('BMS 总仓')}")
+        self.avatar.setToolTip(" · ".join(x for x in (name, settings.get('user_site') or tr('BMS 总仓')) if x))
         self.avatar.clicked.connect(self._avatar_menu)
         v.addSpacing(6)
         v.addWidget(self.avatar, 0, Qt.AlignHCenter)
@@ -3601,7 +3614,7 @@ class MainWindow(QMainWindow):
         if tp.rows:
             return tp.rows
         import order_tracking as OT
-        return OT.rows(tp.st)
+        return OT.units(OT.rows(tp.st))
 
     def open_palette(self, text=""):
         from command_palette import CommandPalette
@@ -3863,7 +3876,7 @@ class MainWindow(QMainWindow):
     # 每一页的「页面对象」（有 restyle()）：换颜色时只马上刷新正在看的这一页，别的页第一次切过去时再刷新
     PAGE_OBJ = {"home": "dashboard", "store_orders": "store_orders", "store_pdv": "store_pdv",
                 "settings": "settings_page", "order": "order_check", "distribution": "distribution",
-                "import": "import_page", "griglia": "griglia_page", "grid_db": "grid_db", "grid_cats": "grid_cats",
+                "import": "import_page", "griglia": "griglia_page", "grid_db": "grid_db", "grid_req": "grid_req", "grid_cats": "grid_cats",
                 "grid_hist": "grid_hist", "tracking": "tracking",
                 "volantino": "volantino", "sellout": "sellout"}
 
@@ -4449,23 +4462,11 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
-            from openpyxl import Workbook
-            wb = Workbook()
-            ws = wb.active
-            ws.title = tr("改动明细")
-            from erp_widgets import header_text
-            ws.append([header_text(t, c) for c in range(t.columnCount())])
-            for r in range(t.rowCount()):
-                ws.append([tr(t.item(r, c).text()) if t.item(r, c) else "" for c in range(t.columnCount())])
-            ws2 = wb.create_sheet(tr("各供应商"))
-            st = self.sum_table
-            ws2.append([header_text(st, c) for c in range(st.columnCount())])
-            for r in range(st.rowCount()):
-                ws2.append([tr(st.item(r, c).text()) if st.item(r, c) else "" for c in range(st.columnCount())])
-            for sh in (ws, ws2):
-                for col in sh.columns:
-                    width = max((len(str(c.value)) for c in col if c.value), default=8)
-                    sh.column_dimensions[col[0].column_letter].width = min(width + 2, 60)
+            from erp_widgets import table_data, report_book
+            heads, data = table_data(t)
+            wb = report_book(tr("改动明细"), heads, [[tr(v) for v in r] for r in data])
+            heads, data = table_data(self.sum_table)
+            report_book(tr("各供应商"), heads, [[tr(v) for v in r] for r in data], wb=wb)
             wb.save(path)
             self.log(tr("✔ 已导出改动明细：{0}", path))
             from erp_widgets import open_file                  # 导出完直接打开（2026-11-07 用户）
@@ -7344,6 +7345,9 @@ def _start_hang_watchdog(app):
 
 
 def main():
+    # 后台线程在做纯 Python 的重活（读 Excel、逐格核对、算配货）时，界面线程等「轮到自己」最多 5 毫秒一次，
+    # 一个界面事件要轮好几次 → 进度窗口也会卡住几秒（2026-11-25 卡顿记录）。轮得勤一点，界面跟手、后台慢一点点。
+    sys.setswitchinterval(0.001)
     if getattr(sys, "frozen", False):
         threading.Thread(target=_cleanup_old_temp, daemon=True).start()
     if sys.platform == "win32":

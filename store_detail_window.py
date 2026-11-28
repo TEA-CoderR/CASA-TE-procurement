@@ -21,6 +21,7 @@ from erp_widgets import ToolWindow, MonthGrid
 import store_orders as S
 from reorder_page import short_decision
 import reorder_service as R
+import forecast as F
 import transfers as TR
 
 ALL = "__all__"
@@ -46,15 +47,18 @@ ALL = "__all__"
 #   条码 等级 周期 本店库存 日均 库存够卖 需求 每箱件数 | 建议 判断 订货箱数 调货 | 到货后够卖 件价 金额 原因
 # 2026-10-21 加了 36 Codice Fornitore（供应商自己的货号，SCHEDA 里有这一列才有），默认放在条码后面
 # 2026-11-03 加了 37 在途箱数（已经订了、还没到货的箱数，order_record；用户同一天定：从建议量里扣，store_orders.apply_transit），放在库存够卖后面
-_ORDER = [4, 36, 18, 19, 6, 20, 11, 37, 23, 12, 15, 2, 16, 33, 32, 13, 17, 35,
-          1, 0, 5, 3, 34, 14, 21, 7, 8, 9, 10, 22, 24, 25, 26, 27, 28, 29, 30, 31]
+# 2026-11-26（用户：订单表效果一般，还是改列表，把订单文件里平时看的列放前面）加了 38 NO. · 39 Qtà Ordine ·
+#   40 ULT. ARRIVO · 41 QTA ULT. ARR. · 42 ULT. VENDITA；前面一段照订单文件那一页的顺序、表头照文件写，后面是程序的
+_ORDER = [1, 38, 3, 36, 4, 5, 12, 16, 39, 13, 17, 6, 40, 41, 42, 22, 7, 8, 9, 10, 18,
+          15, 2, 33, 37, 32, 11, 20, 19, 35, 0, 34, 14, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31]
 TRANSIT_K = 37
-_LAYOUT_VER = 5           # 改了默认顺序就加 1：用户以前拖过的顺序作废一次，换成新的默认顺序
+NO_K, QTA_K, ARR_K, ARRQ_K, SALE_K = 38, 39, 40, 41, 42
+_LAYOUT_VER = 6           # 改了默认顺序就加 1：用户以前拖过的顺序作废一次，换成新的默认顺序
 _EXTRA = list(range(22, 32))
 TRANSFER_COL_K, CHANGE_COL_K, REASON_COL_K = 33, 34, 35
 # 默认只显示审核要看的：门店 供应商 名称 判断 | 原建议 订货箱数 调货 | 金额 本店库存 库存够卖 订后够卖
 # （原因放在「判断」的鼠标提示里；其他列在「更多 → 显示哪些列」里打开）
-_DEFAULT_HIDDEN = [1, 0, 5, 3, 34, 14, 21, 7, 8, 9, 10, 22, 24, 25, 26, 27, 28, 29, 30, 31]
+_DEFAULT_HIDDEN = [0, 34, 14, 21, 23, 20, 19, 35, 24, 25, 26, 27, 28, 29, 30, 31]
 VERDICT_TOKEN = {"transfer": "ok", "more": "accent", "less": "warn", "none": "faint", "same": "text", "nodb": "err"}
 
 
@@ -79,7 +83,8 @@ KEY_ROLE = Qt.UserRole + 2      # 排序用的值
 _TIER_RANK = {"A": 0, "B": 1, "C": 2}
 # 「看哪些」下拉框
 VIEWS = (("order", "只看要订的"), ("all", "全部商品"), ("changed", "只看有变化的"), ("transfer", "只看调货"),
-         ("edited", "只看手动改过的"), ("urgent", "只看紧急"), ("many", "只看箱数多的"))
+         ("edited", "只看手动改过的"), ("urgent", "只看紧急缺货"), ("many", "只看箱数多的"),
+         ("oldrec", "只看入库记录有误"))
 
 
 class _SortItem(QTableWidgetItem):
@@ -112,17 +117,24 @@ def pack_warning(x, it):
     return ""
 
 
-def detail_tags(x, it, transit_boxes=0, moved_in=False, edited=False, marks=(), pack_diff=False, many=False):
+def detail_tags(x, it, transit_boxes=0, moved_in=False, edited=False, marks=(), pack_diff=False, many=False,
+                old_rec=None, urgent=None):
     """订货明细详情栏「为什么」的精华：几个短标签 [(文字, 颜色 token)]，最要紧的在前；整句在鼠标提示"""
     if not x:
         return [(tr("重复编号"), "muted")] if it.get("dup_of") else [(tr("数据库没有"), "err")]
     out = []
+    # 2026-11-26 用户：红色只表示紧急缺货（库存含在途够卖不到 7 天），入库有误改成橙色
+    if urgent is not None:
+        out.append((tr("紧急缺货 · 够卖 {0} 天", S.days_text(urgent)), "err"))
+    if old_rec:                       # 2025-01-08 以前的入库记录是错的（2026-11-25 用户：订货明细也要标）
+        from order_check import old_rec_short
+        out.append((old_rec_short(old_rec), "warn"))
     if transit_boxes:
         out.append((tr("在途 {0:g} 箱", transit_boxes), "info"))
+    if (x.get("sugg") or 0) <= 0 and S.slow_restock(x, it.get("pack")) is not None:
+        out.append((tr("没货 · 补 1 箱"), "info"))
     if moved_in:
         out.append((tr("调货"), "ok"))
-    if "🔴" in (x.get("decision") or ""):
-        out.append((tr("快断货"), "err"))
     if x.get("slow_from"):
         out.append((tr("最近卖慢了"), "warn"))
     for m in marks or ():
@@ -134,6 +146,72 @@ def detail_tags(x, it, transit_boxes=0, moved_in=False, edited=False, marks=(), 
     if edited:
         out.append((tr("手动改过"), "accent"))
     return out
+
+
+class _UrgentDialog(QDialog):
+    """紧急缺货调货：先列出来（商品 · 够卖几天 · 要几件 · 从哪家调几件），确认了才改"""
+    COLS = ("商品", "够卖（天）", "要（件）", "从哪家调", "调几件", "备注")
+
+    def __init__(self, parent, rows, settings):
+        super().__init__(parent)
+        from erp_widgets import TableSortFilter, fit_to_screen, CountButton
+        self.setWindowTitle(tr("紧急缺货调货"))
+        self.rows = rows
+        ok = sum(1 for r in rows if r["frm"] is not None)
+        v = QVBoxLayout(self)
+        t1 = QLabel(tr("{0} 个紧急缺货商品，{1} 个可以从别的门店调 ⓘ", len(rows), ok))
+        f = t1.font()
+        f.setBold(True)
+        t1.setFont(f)
+        t1.setToolTip(tr("每个商品从「留够自己一个订货周期后多出来最多」的门店调，调的件数不超过这家店要的。"
+                         "确认后写进调货（调货单里会有），这家店这次订货相应少订；可以撤销，也可以再双击「调货」格单独改"))
+        v.addWidget(t1)
+        from PySide6.QtWidgets import QTableWidget
+        self.t = QTableWidget(0, len(self.COLS))
+        self.t.setHorizontalHeaderLabels([tr(h) for h in self.COLS])
+        self.t.verticalHeader().hide()
+        self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.t.setSelectionBehavior(QAbstractItemView.SelectRows)
+        hh = self.t.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.Interactive)
+        hh.setStretchLastSection(True)
+        for c, w in enumerate((300, 80, 70, 110, 70, 160)):
+            self.t.setColumnWidth(c, w)
+        self.data = []
+        for r in rows:
+            self.data.append([r["it"]["desc"], S.days_text(r["days"]), f"{r['need']:g}",
+                              S.STORE_SHEETS.get(r["frm"], "") if r["frm"] is not None else "",
+                              f"{r['pieces']:g}" if r["frm"] is not None else "", r["note"], r])
+        self.ctl = TableSortFilter(self.t, lambda: len(self.data), lambda i, c: str(self.data[i][c]), self._fill,
+                                   numeric=(1, 2, 4))
+        self.ctl.render()
+        v.addWidget(self.t, 1)
+        foot = QHBoxLayout()
+        foot.addStretch()
+        b_no = QPushButton(tr("取消") if ok else tr("关闭"))
+        b_no.clicked.connect(self.reject)
+        foot.addWidget(b_no)
+        if ok:
+            b_ok = CountButton(tr("安排调货"), ok)
+            b_ok.setObjectName("Primary")
+            b_ok.clicked.connect(self.accept)
+            foot.addWidget(b_ok)
+        v.addLayout(foot)
+        self.resize(860, min(600, 170 + 34 * len(rows)))
+        fit_to_screen(self)
+
+    def _fill(self, i, k):
+        d = self.data[i]
+        r = d[6]
+        for c in range(6):
+            it = QTableWidgetItem(str(d[c]))
+            if c in (1, 2, 4):
+                it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            if c == 1:
+                it.setForeground(QColor(T("err")))
+            if r["frm"] is None:
+                it.setForeground(QColor(T("faint")))
+            self.t.setItem(k, c, it)
 
 
 class AddItemsDialog(QDialog):
@@ -509,6 +587,7 @@ class AddItemsDialog(QDialog):
 class DetailWindow(ToolWindow):
     months_ready = Signal(object)        # 近两年每月销量读好了（后台线程 → 界面）
     transit_ready = Signal(object)       # 在途读好了（order_record）
+    oldrec_ready = Signal(object)        # 2025-01-08 以前有（错的）入库记录的商品读好了
 
     def __init__(self, page):
         super().__init__(page.win, tr("订货明细"), (1400, 860))
@@ -517,6 +596,8 @@ class DetailWindow(ToolWindow):
         self._m24, self._m24_state, self._m24_keys, self._m24_token = {}, {}, _R.month_keys(24), 0
         self.months_ready.connect(self._months_arrived)
         self.transit_ready.connect(self._transit_arrived)
+        self.oldrec_ready.connect(self._oldrec_arrived)
+        self._oldrec = {}             # (门店, 商品编号) → (最早那天, 几条, 合计件数)
         self.transit, self._tr_token = None, 0
         self.ui = page.ui
         self.detail = []
@@ -544,6 +625,18 @@ class DetailWindow(ToolWindow):
         tb = QHBoxLayout(bar)
         tb.setContentsMargins(16, 8, 16, 8)
         tb.setSpacing(8)
+        # 2026-11-26 用户：同事更喜欢在订单文件里改 → 默认「订单表」（和 SCHEDA 一样的样子），原来的列表先留着
+        from page_kit import Seg
+        if not self.page.cfg.get("detail_list_v1"):      # 2026-11-26 用户：订单表效果一般，默认回到列表（一次）
+            self.page.cfg["detail_view"] = "list"
+            self.page.cfg["detail_list_v1"] = True
+        self._view = self.page.cfg.get("detail_view", "list")
+        self.view_seg = Seg([("sheet", tr("订单表")), ("list", tr("列表"))], self._view,
+                            tip=tr("订单表 = 和订单文件一样的样子（一家供应商、一家店一页）；列表 = 全部商品一行一行"))
+        self.view_seg.changed.connect(self.set_view)
+        tb.addWidget(self.view_seg)
+        tb.addSpacing(6)
+        self._list_tools = []
         self.store_group = QButtonGroup(self)
         self.store_group.setExclusive(True)
         b = QPushButton(tr("全部门店"))
@@ -560,6 +653,7 @@ class DetailWindow(ToolWindow):
             b.setProperty("sid", sid)
             self.store_group.addButton(b)
             tb.addWidget(b)
+        self._list_tools += list(self.store_group.buttons())
         self.store_group.buttonClicked.connect(lambda _b: self._filter())
         for c in self.store_group.buttons():
             c.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)   # 文字长（英文）时不被挤掉
@@ -584,9 +678,10 @@ class DetailWindow(ToolWindow):
         self.f_view = QComboBox()
         for key, text in VIEWS:
             self.f_view.addItem(tr(text), key)
-        self.f_view.setToolTip(tr("只看要订的：要订、系统建议过、改过或有调货的商品"))
+        self.f_view.setToolTip(tr("只看要订的：订货箱数大于 0 的商品。只看紧急缺货：库存（含在途）够卖不到 7 天的商品，订不起来时可以安排调货"))
         self.f_view.currentIndexChanged.connect(self._filter)
         tb.addWidget(self.f_view)
+        self._list_tools += [self.f_sup, self.f_text, self.f_view]
         tb.addStretch()
         b_add = QPushButton(tr("加商品凑单"))
         b_add.setToolTip(tr("同一个供应商、同一家店：把没被选进来但卖得快的商品加进订单，凑够起订箱数或金额"))
@@ -596,6 +691,7 @@ class DetailWindow(ToolWindow):
         self.btn_reset.setToolTip(tr("把当前筛选出来的行恢复成系统建议的箱数"))
         self.btn_reset.clicked.connect(self.reset_shown)
         tb.addWidget(self.btn_reset)
+        self._list_tools.append(self.btn_reset)
         more = QPushButton(tr("更多") + " ▾")
         more.setToolTip(tr("显示哪些列、导出 Excel"))
         more.clicked.connect(lambda: self._more_menu(more))
@@ -621,14 +717,18 @@ class DetailWindow(ToolWindow):
         mid = QHBoxLayout()
         mid.setContentsMargins(0, 0, 0, 0)
         mid.setSpacing(0)
-        self.table = self.ui.make_table(_perm([tr("供应商"), tr("门店"), tr("判断"), tr("商品编号"), tr("条码"), tr("名称"),
-                                               tr("本店库存"), "30", "60", "90", "180", tr("库存够卖（天）"), tr("每箱件数"),
-                                               tr("件价"), tr("建议件数"), tr("建议（箱）"), tr("订货箱数"), tr("金额"),
-                                               tr("等级"), tr("周期"), tr("日均"), tr("目标库存"),
-                                               tr("月均"), tr("需求（件）")] + [f"GIA.{i}" for i in range(6)] +
+        d0 = (self.page.calc or {}).get("days") or [30, 60, 90, 180]
+        # 和订单文件一样的列用文件里的表头（同事看惯了），中文意思放在鼠标提示里
+        self.table = self.ui.make_table(_perm([tr("供应商"), tr("门店"), tr("判断"), "Cod.Art.", "Codice EAN",
+                                               "Descrizione Prodotto", "GIA"] + [f"ROT.{n}d" for n in d0[:4]] +
+                                              [tr("库存够卖（天）"), "PZ*COLLI", "PREZZO NETTO", tr("建议件数"), tr("建议（箱）"),
+                                               "Colli", "IMPORTO", "Livello", tr("周期"), tr("日均"), tr("目标库存"),
+                                               "MEDIA MENS.", tr("需求（件）")] + [f"GIA.{i}" for i in range(6)] +
                                               ["GIA-period", "period_sales", tr("到货后够卖（天）"),
-                                               tr("调货"), tr("变化（箱）"), tr("原因"), "Codice Fornitore", tr("在途箱数")]),
-                                        numeric_cols=[_col(k) for k in list(range(6, 18)) + [19, 20, 21, 32, 34, 37] + _EXTRA])
+                                               tr("调货"), tr("变化（箱）"), tr("原因"), "Codice Fornitore", tr("在途箱数"),
+                                               "NO.", "Qtà Ordine", "ULT. ARRIVO", "QTA ULT. ARR.", "ULT. VENDITA"]),
+                                        numeric_cols=[_col(k) for k in list(range(6, 18)) + [19, 20, 21, 32, 34, 37, 38, 39, 41]
+                                                      + _EXTRA])
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed |
                                    QAbstractItemView.AnyKeyPressed)
         self.table.setFocusPolicy(Qt.StrongFocus)
@@ -640,11 +740,18 @@ class DetailWindow(ToolWindow):
         import product_images as PI          # 条码那一格左边放商品小图（只下载看得见的行）
         self.table.setItemDelegateForColumn(_col(4), PI.ThumbDelegate(self.table, _col(4), None, self.page.settings))
         for c, wd in enumerate(_perm((130, 92, 84, 80, PI.thumb_size(self.page.settings) + 120, 270, 70, 50, 50, 50, 50, 70, 66, 62, 70, 66, 76, 80, 46, 46, 60, 70,
-                                      56, 56, 54, 54, 54, 54, 54, 54, 80, 86, 96, 190, 110, 380, 110, 60))):
+                                      56, 56, 54, 54, 54, 54, 54, 54, 80, 86, 96, 190, 110, 380, 110, 60,
+                                      50, 76, 92, 92, 92))):
             hdr = self.table.horizontalHeaderItem(c)
             need = hh.fontMetrics().horizontalAdvance(hdr.text() if hdr else "") + 26
             self.table.setColumnWidth(c, max(wd, need))
-        self.table.horizontalHeaderItem(EDIT_COL).setText(tr("订货箱数") + " ✎")
+        self.table.horizontalHeaderItem(EDIT_COL).setText("Colli ✎")
+        for k, tip in ((38, tr("订单文件里的编号")), (3, tr("商品编号")), (4, tr("条码")), (5, tr("名称")),
+                       (12, tr("每箱件数")), (39, tr("订几件 = 订货箱数 × 每箱件数")), (13, tr("件价")),
+                       (17, tr("金额")), (6, tr("本店库存")), (40, tr("最后一次到货的日期")),
+                       (41, tr("最后一次到货的件数")), (42, tr("最后一次卖出的日期")), (18, tr("销量等级")),
+                       (7, tr("近 30 天销量")), (8, tr("近 60 天销量")), (9, tr("近 90 天销量")), (10, tr("近 180 天销量"))):
+            self.table.horizontalHeaderItem(_col(k)).setToolTip(tip)
         self.table.horizontalHeaderItem(EDIT_COL).setToolTip(tr("点 − / ＋ 改 1 箱，双击直接输入，0 = 不订"))
         self.table.horizontalHeaderItem(_col(18)).setToolTip(tr("销量等级：A 卖得快，B 一般，C 卖得慢"))
         self.table.horizontalHeaderItem(_col(15)).setToolTip(tr("系统按销量和库存算出来的箱数（调货、手动改之前），和「订货箱数」对比"))
@@ -688,7 +795,7 @@ class DetailWindow(ToolWindow):
         hh.setToolTip(tr("点表头排序；右键表头按这一列筛选；拖动表头可以换列的位置"))
         from erp_widgets import ColumnChooser
         self.cols = ColumnChooser(self.table, self.page.cfg, "detail_cols", _ORDER, lambda: save_settings(self.page.settings),
-                                  _DEFAULT_HIDDEN, ver=4)
+                                  _DEFAULT_HIDDEN, ver=5)
         hh.setSectionsClickable(True)
         hh.setSortIndicatorShown(True)
         hh.setSortIndicator(0, Qt.AscendingOrder)
@@ -708,7 +815,13 @@ class DetailWindow(ToolWindow):
         mid.addWidget(self._build_drawer())
         mw = QWidget()
         mw.setLayout(mid)
-        v.addWidget(mw, 1)
+        from PySide6.QtWidgets import QStackedWidget
+        from order_sheet import OrderSheet
+        self.sheet = OrderSheet(self)
+        self.views = QStackedWidget()
+        self.views.addWidget(self.sheet)
+        self.views.addWidget(mw)
+        v.addWidget(self.views, 1)
 
         # ---- 状态栏 ----
         sb = QFrame()
@@ -721,7 +834,36 @@ class DetailWindow(ToolWindow):
         self.status_r.setObjectName("StatusText")
         sh.addWidget(self.status_l, 1)
         sh.addWidget(self.status_r)
+        # 紧急缺货调货（2026-11-26 用户：起订量检查红格 = 这张单订不起来、里面有紧急缺货的商品 → 点进来只给这些商品调货）
+        from erp_widgets import CountButton
+        self.b_urgent = CountButton(tr("紧急缺货调货"), 0, tone="err")
+        self.b_urgent.setToolTip(tr("给现在这家门店（和供应商）的紧急缺货商品安排调货：每个商品从多出来最多的门店调，"
+                                    "先列出来确认，可以撤销。紧急缺货 = 库存（含在途）够卖不到 7 天"))
+        self.b_urgent.clicked.connect(self.urgent_transfer)
+        self.b_urgent.hide()
+        self.b_urgent_undo = QPushButton(tr("撤销调货"))
+        self.b_urgent_undo.setObjectName("Link")
+        self.b_urgent_undo.clicked.connect(self.undo_urgent_transfer)
+        self.b_urgent_undo.hide()
+        self._urgent_undo = None
+        sh.addWidget(self.b_urgent_undo)
+        sh.addWidget(self.b_urgent)
         v.addWidget(sb)
+        self.set_view(self._view, save=False)
+
+    def set_view(self, key, save=True):
+        """订单表 / 列表（记住上次用的）"""
+        self._view = key if key in ("sheet", "list") else "list"
+        sheet = self._view == "sheet"
+        self.views.setCurrentIndex(0 if sheet else 1)
+        for w in self._list_tools:
+            w.setVisible(not sheet)
+        self.status_l.setVisible(not sheet)          # 「显示 n / 总数 行」是列表的
+        if sheet and self.page.calc and not self.sheet.sc:
+            self.sheet.reload()
+        if save:
+            self.page.cfg["detail_view"] = self._view
+            save_settings(self.page.settings)
 
     # ---------- 列顺序 / 宽度（记住） ----------
     def _restore_columns(self):
@@ -842,11 +984,16 @@ class DetailWindow(ToolWindow):
         code = it.get("db_code") or it["code"]
         x = calc["demand"].get(sid, {}).get(code)
         # 头：名称 + 一行资料（等级 · 箱规 · 件价）；门店 / 供应商 / 编号 / 条码进鼠标提示
-        short = [p for p in ((x or {}).get("tier") and tr("{0} 类", x["tier"]), f"{it['pack']:g} " + tr("件/箱"),
+        short = [p for p in ((x or {}).get("tier") and tr("{0} 类", F.tier_label(x["tier"], x.get("xyz"))),
+                             f"{it['pack']:g} " + tr("件/箱"),
                              f"€{it['price']:.2f}") if p]
         fc = f"Cod.Forn. {it['sup_code']}" if it.get("sup_code") else ""
         tip = "\n".join(p for p in (S.STORE_SHEETS[sid], sc["name"], S.item_code(it), it.get("ean") or "", fc) if p)
-        dr.show_head(it["desc"], " · ".join(short), tip, it.get("ean"), self.page.settings)
+        # 2026-11-26 用户：图片下面要看得到条码、编号这些
+        codes = " · ".join(p for p in (f"Cod.Art. {S.item_code(it)}",
+                                       f"Forn. {it['sup_code']}" if it.get("sup_code") else "") if p)
+        dr.show_head(it["desc"], "\n".join(p for p in (" · ".join(short), f"EAN {it['ean']}" if it.get("ean") else "", codes) if p),
+                     tip, it.get("ean"), self.page.settings)
         # 结论：判断 + 金额；建议 → 订货（大字）
         n = self._cur(sc, sid, it["row"])
         sug = self._sugg(sc, sid, it["row"])
@@ -869,8 +1016,16 @@ class DetailWindow(ToolWindow):
         marks = self._marks(sc, it, sid, n)
         warn = pack_warning(x, it)
         reasons = "\n".join(["· " + l for l in lines] + ["⚠ " + m[2] for m in marks] + ([warn] if warn else []))
+        orc = self._oldrec_of(it, sid)
+        if orc:
+            from order_check import old_rec_tip
+            reasons = "⚠ " + old_rec_tip(orc, float(x.get("inv_raw", x["inv"]) or 0) if x else None) + "\n" + reasons
+        ud = S.urgent_days(x)
+        if ud is not None:
+            reasons = "⚠ " + tr("紧急缺货：库存（含在途）只够卖 {0} 天，不到 {1} 天。这张单订不起来的话，可以从别的门店调货",
+                                 S.days_text(ud), S.URGENT_DAYS) + "\n" + reasons
         dr.show_tags(detail_tags(x, it, self._transit_boxes(it, sid), bool(t_in), edited, marks, bool(warn),
-                                 self._many(sug)), reasons)
+                                 self._many(sug), orc, ud), reasons)
         # 四个数（够卖含在途；订了的是订后够卖）
         if x:
             moved = (t_in["pieces"] if t_in else 0) - sum(t["pieces"] for t in mo.get(k_, []))
@@ -999,7 +1154,7 @@ class DetailWindow(ToolWindow):
         d = calc["days"]
         self._warn_n = self._warn_boxes()
         for i in range(4):
-            self.table.horizontalHeaderItem(_col(7 + i)).setText(tr("{0}天", d[i]))
+            self.table.horizontalHeaderItem(_col(7 + i)).setText(f"ROT.{d[i]}d")
             self.table.horizontalHeaderItem(_col(7 + i)).setToolTip(tr("最近 {0} 天销量", d[i]))
         self.f_sup.blockSignals(True)
         self.f_sup.clear()
@@ -1008,11 +1163,13 @@ class DetailWindow(ToolWindow):
             self.f_sup.addItem(f"{sc['name']}（{sc['day']}）", sc["path"])
         self.f_sup.blockSignals(False)
         self.setWindowTitle(tr("订货明细 — {0} 家供应商 · {1} 家门店", len(calc["schede"]), len(stores)))
+        self._di_index = None
 
         self.detail = []
         import reorder_service as _R
         self._m24, self._m24_state, self._m24_keys = {}, {}, _R.month_keys(24)     # 重新配货：每月销量重新读
         self._m24_token += 1
+        self._oldrec = {}
         self.sup_index = {sc["path"]: k for k, sc in enumerate(calc["schede"])}
         for sc in calc["schede"]:
             for it in sc["items"]:
@@ -1062,8 +1219,11 @@ class DetailWindow(ToolWindow):
 
     def _finish_load(self):
         self._loading = False
+        if self._view == "sheet":
+            self.sheet.reload()               # 订单表要 detail（商品详情）建好；数量本来就是 page.colli
         self._load_months(list(self.page.calc.get("stores") or []))      # 详情栏的近两年每月销量：后台先读好
         self._load_transit()                                               # 在途列：后台读
+        self._load_oldrec()                                                # 入库记录有误：后台查
         self.load_box.hide()
         t = self.table
         t.setUpdatesEnabled(False)
@@ -1095,16 +1255,16 @@ class DetailWindow(ToolWindow):
             f"{x.get('inv_raw', x['inv']):g}" if x else "", *([f"{v:g}" for v in x["sales"]] if x else [""] * 4),
             inv_days or "", f"{it['pack']:g}", f"{it['price']:.3f}".rstrip("0").rstrip("."),
             f"{x['sugg']:,}" if x else "", f"{sug_s:g}" if sug_s else "", "", "",
-            (x["tier"] or "") if x else "",
+            F.tier_label(x["tier"] or "", x.get("xyz")) if x else "",
             f"{x['cycle']:g}" if x and isinstance(x.get("cycle"), (int, float)) else "",
             f"{x['daily']:.2f}" if x and x.get("daily") else "",
             f"{x['target']:.0f}" if x and isinstance(x.get("target"), (int, float)) else ""] +
             self._extra_texts(x, sug_c, d) + ["", self._transfer_text(sc, it, sid), "",
                                               "；".join(self._reason_lines(sc, it, sid)), it.get("sup_code") or "",
-                                              self._transit_text(it, sid)])
+                                              self._transit_text(it, sid)] + self._file_texts(it, x))
         keys = _perm(self._sort_keys(i, x, sug_c) + self._extra_keys(x, sug_c, d) +
                      [0.0, self._transfer_key(sc, it, sid), 0.0, vals[REASON_COL].lower(),
-                      str(it.get("sup_code") or ""), self._transit_boxes(it, sid)])
+                      str(it.get("sup_code") or ""), self._transit_boxes(it, sid)] + self._file_keys(it, x))
         num_cols, nf = self._num_cols, self._num_font
         ro = Qt.ItemIsSelectable | Qt.ItemIsEnabled
         for c in range(len(vals)):
@@ -1123,11 +1283,15 @@ class DetailWindow(ToolWindow):
         if tier:
             tc = t.item(i, _col(18))
             tc.setForeground(QColor(T("ok") if tier == "A" else T("accent") if tier == "B" else T("muted")))
+            tc.setToolTip(tr(F.tier_tip(tier, x.get("xyz"))))
             f = tc.font()
             f.setBold(True)
             tc.setFont(f)
         t.item(i, 0).setData(DI_ROLE, i)
+        self._style_urgent(i, i)
         self._style_transit(i, i)
+        if self._oldrec:
+            self._style_oldrec(i, i)
         self._style_transfer(i, i)
 
     # ---------- 在途（已经订了、还没到货）----------
@@ -1185,6 +1349,112 @@ class DetailWindow(ToolWindow):
             except Exception as e:
                 self.transit_ready.emit((token, None, str(e)))
         threading.Thread(target=work, daemon=True).start()
+
+    # ---------- 入库记录有误（2025-01-08 以前的入库记录是错的，和检查清单一样标出来）----------
+    def _oldrec_of(self, it, sid):
+        return self._oldrec.get((sid, str(it.get("db_code") or it["code"])))
+
+    def _style_oldrec(self, i, r):
+        """入库有误：判断后面写「入库有误 n 件」（橙色，_flags）；名称格鼠标提示。
+        2026-11-26 用户：红色只表示紧急缺货，入库有误不再把名称标红"""
+        from order_check import old_rec_tip
+        sc, it, sid = self.detail[i]
+        orc = self._oldrec_of(it, sid)
+        if not orc:
+            return
+        cell = self.table.item(r, _col(5))
+        if cell is not None:
+            cell.setToolTip(f"{it['desc']}\n⚠ {old_rec_tip(orc)}")
+
+    def _style_urgent(self, i, r):
+        """紧急缺货（库存含在途够卖不到 7 天）：条码、名称红字加粗——全程序红色名称只表示这个"""
+        sc, it, sid = self.detail[i]
+        x = (self.page.calc or {}).get("demand", {}).get(sid, {}).get(it.get("db_code") or it["code"])
+        ud = S.urgent_days(x)
+        for c in (_col(4), _col(5)):
+            cell = self.table.item(r, c)
+            if cell is None:
+                continue
+            f = cell.font()
+            f.setBold(ud is not None)
+            cell.setFont(f)
+            if ud is not None:
+                cell.setForeground(QColor(T("err")))
+            else:
+                cell.setData(Qt.ForegroundRole, None)
+        if ud is not None:
+            cell = self.table.item(r, _col(5))
+            if cell is not None:
+                cell.setToolTip(f"{it['desc']}\n" + tr("紧急缺货：库存（含在途）只够卖 {0} 天", S.days_text(ud)))
+
+    def _flags(self, it, sid, x):
+        """判断后面最要紧的两种提醒：紧急缺货（红）、入库有误（橙）→ [(键, 短文字, 鼠标提示)]"""
+        out = []
+        ud = S.urgent_days(x)
+        if ud is not None:
+            out.append(("urgent", tr("紧急缺货"), tr("库存（含在途）只够卖 {0} 天，不到 {1} 天", S.days_text(ud), S.URGENT_DAYS)))
+        orc = self._oldrec_of(it, sid)
+        if orc:
+            from order_check import old_rec_short, old_rec_tip
+            out.append(("oldrec", old_rec_short(orc), old_rec_tip(orc)))
+        return out
+
+    def _load_oldrec(self):
+        import threading
+        import reorder_service as R
+        calc = self.page.calc or {}
+        stores = list(calc.get("stores") or [])
+        codes = {sid: [c for c in (calc.get("demand", {}).get(sid) or {}) if str(c).isdigit()] for sid in stores}
+        dbs = self.page.settings.get("db") or None
+        token = self._m24_token
+
+        def work():
+            try:
+                db = R.make_db(dbs)
+            except Exception as e:
+                self.oldrec_ready.emit((token, None, None, str(e)))
+                return
+            for sid in stores:
+                if not codes[sid]:
+                    continue
+                try:
+                    self.oldrec_ready.emit((token, sid, R.old_receipts(db, sid, codes[sid]), None))
+                except Exception as e:
+                    self.oldrec_ready.emit((token, sid, None, str(e)))
+            try:
+                db.engine.dispose()
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    def _oldrec_arrived(self, payload):
+        token, sid, data, err = payload
+        if token != self._m24_token:
+            return
+        if err:
+            self.page.win.log(tr("⚠ 旧入库记录没查到：{0}", err))
+            return
+        if not data:
+            return
+        for code, v in data.items():
+            self._oldrec[(sid, str(code))] = v
+        if self._loading:
+            return                                    # 还在分批填：填的时候会标
+        t = self.table
+        was = self._filling
+        self._filling = True
+        t.setUpdatesEnabled(False)
+        for r in range(t.rowCount()):
+            it0 = t.item(r, 0)
+            i = it0.data(DI_ROLE) if it0 is not None else None
+            if i is not None and self.detail[i][2] == sid and self._oldrec_of(self.detail[i][1], sid):
+                self._style_oldrec(i, r)
+                self._show_qty(i)                       # 判断后面加「入库有误 n 件」
+        t.setUpdatesEnabled(True)
+        self._filling = was
+        if self.cur_di is not None and self.detail[self.cur_di][2] == sid:
+            r = self.pos[self.cur_di]
+            self._select_row(r)
 
     def _transit_arrived(self, payload):
         token, res, err = payload
@@ -1399,6 +1669,10 @@ class DetailWindow(ToolWindow):
         sl = R.slow_line(x)
         if sl:
             lines.insert(0, sl)
+        sb = S.slow_restock(x, it.get("pack")) if (x.get("sugg") or 0) <= 0 else None
+        if sb is not None:
+            lines.insert(0, tr("没货、近一年卖过，一箱 {0:g} 件按平时的速度够卖约 {1} 天（不到一年）：补 1 箱",
+                               it.get("pack") or 0, S.days_text(sb)))
         tb = S.transit_boxes(x, it.get("pack"))
         if tb:
             lines.append(tr("在途 {0:g} 箱还没到货：订货箱数 = 建议 {1:g} − 在途 {0:g} = {2:g} 箱", tb,
@@ -1474,6 +1748,24 @@ class DetailWindow(ToolWindow):
         v = S.extra_fields(x, sug_c, days)
         return None if v is None else [v[5], v[8]] + v[10:16] + [v[16], v[17]]
 
+    def _file_texts(self, it, x):
+        """订单文件里有、列表以前没有的几列：NO. · Qtà Ordine（_show_qty 填）· ULT. ARRIVO · QTA ULT. ARR. · ULT. VENDITA"""
+        q = (x or {}).get("last_in_qty")
+        return [str(it.get("no", "")), "", (x or {}).get("last_in") or "", f"{q:g}" if isinstance(q, (int, float)) and q else "",
+                (x or {}).get("last_sale") or ""]
+
+    def _file_keys(self, it, x):
+        def day(v):
+            try:
+                dd, mm, yy = str(v).split("/")
+                return (int(yy), int(mm), int(dd))
+            except (ValueError, AttributeError):
+                return (0, 0, 0)
+        no = it.get("no")
+        q = (x or {}).get("last_in_qty")
+        return [(float(no) if isinstance(no, (int, float)) else float(it["row"])), 0.0, day((x or {}).get("last_in")),
+                float(q) if isinstance(q, (int, float)) else None, day((x or {}).get("last_sale"))]
+
     def _extra_texts(self, x, sug_c, days):
         v = self._extra_vals(x, sug_c, days)
         return [f"{n:g}" for n in v] if v else [""] * len(_EXTRA)
@@ -1541,6 +1833,10 @@ class DetailWindow(ToolWindow):
         edited = (sc["path"], sid, it["row"]) in self.page.edited
         c.setForeground(QColor(T("warn") if edited else T("accent") if n > 0 else T("faint")))
         c.setBackground(QColor(T("warn_soft")) if edited else QColor(0, 0, 0, 0))
+        qc = self.table.item(r, _col(QTA_K))
+        if qc is not None:
+            qc.setText(f"{n * it['pack']:g}" if n else "")
+            qc.setData(KEY_ROLE, float(n * it["pack"]))
         amt = self.table.item(r, AMOUNT_COL)
         amt.setText(f"{n * it['pack'] * it['price']:,.2f}" if n else "")
         amt.setData(KEY_ROLE, n * it["pack"] * it["price"])
@@ -1560,13 +1856,13 @@ class DetailWindow(ToolWindow):
         x_ = self.page.calc["demand"].get(sid, {}).get(it.get("db_code") or it["code"])
         orig = self._orig(sc, sid, it["row"])
         kind, vt = self._verdict(sc, it, sid, n)
-        marks = self._marks(sc, it, sid, n)
+        marks = self._flags(it, sid, x_) + self._marks(sc, it, sid, n)
         dc = self.table.item(r, DEC_COL)
         dc.setText(" · ".join([vt] + [m[1] for m in marks]))
         base = dc.data(Qt.UserRole + 3) or ""
         dc.setToolTip("\n".join([base] + ["⚠ " + m[2] for m in marks]) if marks else base)
         dc.setData(KEY_ROLE, (R.VERDICT_RANK.get(kind, 9), -abs(n - orig)) + self._k0(i))
-        urgent = bool(x_ and "🔴" in (x_["decision"] or "")) and n > 0 and kind in ("same", "more")
+        urgent = S.is_urgent(x_)
         dc.setForeground(QColor(T("err") if urgent else T("warn") if (marks and kind in ("same", "more"))
                                 else T(VERDICT_TOKEN.get(kind, "text"))))
         f = dc.font()
@@ -1649,6 +1945,8 @@ class DetailWindow(ToolWindow):
 
     def refresh_rows(self):
         """主窗口那边改了数（比如恢复建议值）→ 刷新显示"""
+        if self._view == "sheet" and self.sheet.sc:
+            self.sheet.render()
         if not self.detail or self._loading:
             return                                # 还在填表：填到的时候会用最新的箱数
         for i in range(len(self.detail)):
@@ -1683,6 +1981,10 @@ class DetailWindow(ToolWindow):
         self.flash(tr("已恢复 {0} 行", n))
 
     def set_filter(self, path=ALL, sid=ALL):
+        if self._view == "sheet" and path not in (None, ALL):
+            if not self.sheet.sc:
+                self.sheet.reload()
+            self.sheet.select(path, sid)
         if self._loading:
             self._pending_filter = (path, sid)     # 填完表再筛选
             return
@@ -1690,7 +1992,132 @@ class DetailWindow(ToolWindow):
         for b in self.store_group.buttons():
             if b.property("sid") == sid:
                 b.setChecked(True)
+        n = self._wait_urgent(path, sid)
+        if n:
+            # 这张单这次不订（起订量检查里的红格）：直接只看紧急缺货的商品，好给它们安排调货
+            k = self.f_view.findData("urgent")
+            self.f_view.blockSignals(True)
+            self.f_view.setCurrentIndex(k)
+            self.f_view.blockSignals(False)
+            self.flash(tr("这张单这次不订：只看 {0} 个紧急缺货商品，点「紧急缺货调货」从别的门店调", n))
         self._filter()
+
+    def _wait_urgent(self, path, sid):
+        """这家供应商这家店这次不订（起订量不够）时，里面有几个紧急缺货商品；订了 / 没选具体的 → 0"""
+        if path in (None, ALL) or sid in (None, ALL) or not self.page.calc:
+            return 0
+        sc = next((x for x in self.page.calc.get("schede") or [] if x["path"] == path), None)
+        if sc is None:
+            return 0
+        try:
+            plan = self.page._preview(sc)
+        except Exception:
+            return 0
+        st = ((plan or {}).get("stores") or {}).get(sid) or {}
+        if st.get("status") not in ("wait", "dropped"):
+            return 0
+        dem = self.page.calc.get("demand", {}).get(sid, {})
+        return sum(1 for it in sc["items"] if S.is_urgent(dem.get(it.get("db_code") or it["code"])))
+
+    def _urgent_plan(self):
+        """
+        现在这家门店（供应商筛选也算）的紧急缺货商品，每个从多出来最多的门店调多少：
+        [{key, it, sc, need, days, frm, pieces, note}]；frm = None 表示调不了（note 写原因）
+        """
+        import transfers as TR
+        btn = self.store_group.checkedButton()
+        sid = btn.property("sid") if btn else ALL
+        path = self.f_sup.currentData()
+        calc = self.page.calc or {}
+        if sid in (None, ALL) or not calc:
+            return []
+        cfg = self.page.transfer_cfg()
+        far = set(self.page.transfer_far())
+        moved_in = self._moves()[0]
+        out = []
+        for sc, it, s_ in self.detail:
+            if s_ != sid or (path not in (None, ALL) and sc["path"] != path):
+                continue
+            code = it.get("db_code") or it["code"]
+            x = calc["demand"].get(sid, {}).get(code)
+            ud = S.urgent_days(x)
+            if ud is None:
+                continue
+            key = (sc["path"], sid, it["row"])
+            if key in moved_in:
+                continue                                  # 已经在调了
+            need = float(x.get("need", x.get("sugg", 0)) or 0)
+            row = {"key": key, "it": it, "sc": sc, "need": need, "days": ud, "frm": None, "pieces": 0, "note": ""}
+            if not self._orig(sc, sid, it["row"]):
+                row["note"] = tr("系统没建议订货")
+            elif need <= 0:
+                row["note"] = tr("不缺")
+            elif sid in far:
+                row["note"] = tr("这家店不参与调货")
+            else:
+                best = None
+                for d_ in calc.get("stores") or []:
+                    if d_ == sid or d_ in far:
+                        continue
+                    xd = calc["demand"].get(d_, {}).get(code)
+                    sur = TR.surplus(xd, cfg.get("keep_cycles"))
+                    if sur > 0 and (best is None or sur > best[1]):
+                        best = (d_, sur)
+                if best is None:
+                    row["note"] = tr("别的门店都没有多余的")
+                else:
+                    row["frm"], row["pieces"] = best[0], int(min(math.ceil(need), best[1]))
+            out.append(row)
+        return out
+
+    def urgent_transfer(self):
+        if not self.page.transfer_cfg().get("enabled"):
+            self.flash(tr("门店间调货没启用（配货设置 ③）"))
+            return
+        rows = self._urgent_plan()
+        if not rows:
+            self.flash(tr("这家店没有要调货的紧急缺货商品"))
+            return
+        ok = [r for r in rows if r["frm"] is not None]
+        if not _UrgentDialog(self, rows, self.page.settings).exec() or not ok:
+            return
+        changes = {r["key"]: {"from": r["frm"], "pieces": r["pieces"]} for r in ok}
+        from PySide6.QtWidgets import QApplication
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            before = self.page.set_transfers(changes)
+            self.refresh_transfers(rows={(k[0], k[2]) for k in changes})
+        finally:
+            QApplication.restoreOverrideCursor()
+        moved = self._moves()[0]
+        done = sum(1 for k in changes if k in moved)
+        self._urgent_undo = before
+        self.b_urgent_undo.show()
+        self.flash(tr("已安排 {0} 个紧急缺货商品调货", done) +
+                   (tr("，{0} 个库存不够调不了", len(changes) - done) if done < len(changes) else ""))
+
+    def undo_urgent_transfer(self):
+        before, self._urgent_undo = self._urgent_undo, None
+        self.b_urgent_undo.hide()
+        if not before:
+            return
+        self.page.set_transfers(before, restore=True)
+        self.refresh_transfers(rows={(k[0], k[2]) for k in before})
+        self.flash(tr("已撤销紧急缺货调货"))
+
+    def _paint_urgent_btn(self):
+        btn = self.store_group.checkedButton()
+        sid = btn.property("sid") if btn else ALL
+        n = 0
+        if sid not in (None, ALL) and self.page.calc and self.page.transfer_cfg().get("enabled"):
+            path = self.f_sup.currentData()
+            moved_in = self._moves()[0]
+            dem = self.page.calc.get("demand", {}).get(sid, {})
+            n = sum(1 for sc, it, s_ in self.detail if s_ == sid and (path in (None, ALL) or sc["path"] == path)
+                    and (sc["path"], sid, it["row"]) not in moved_in
+                    and self._orig(sc, sid, it["row"]) and S.is_urgent(dem.get(it.get("db_code") or it["code"])))
+        self.b_urgent.set_count(n or None)
+        self.b_urgent.setVisible(bool(n))
 
     def _filter(self, *_):
         if not self.detail or self._loading:
@@ -1708,9 +2135,8 @@ class DetailWindow(ToolWindow):
         for i, (sc, it, sid) in enumerate(self.detail):
             key = (sc["path"], sid, it["row"])
             hide = (sup not in (None, ALL) and sc["path"] != sup) or (store not in (None, ALL) and sid != store)
-            if not hide and view == "order":   # 要订的、改过的、系统建议过的（全部靠调货的也在）
-                hide = self._cur(sc, sid, it["row"]) <= 0 and key not in self.page.edited and \
-                    self._orig(sc, sid, it["row"]) <= 0 and not self._transfer_key(sc, it, sid)
+            if not hide and view == "order":   # 2026-11-26 用户：只看要订的 = 订货箱数 > 0（以前 0 箱的也混进来）
+                hide = self._cur(sc, sid, it["row"]) <= 0
             elif not hide and view == "changed":   # 判断是多订 / 少订 / 建议调货的
                 hide = self._verdict(sc, it, sid)[0] not in ("transfer", "more", "less")
             elif not hide and view == "transfer":
@@ -1719,9 +2145,10 @@ class DetailWindow(ToolWindow):
                 hide = key not in self.page.edited
             elif not hide and view == "many":
                 hide = not self._many(self._sugg(sc, sid, it["row"]))
-            elif not hide and view == "urgent":
-                x = calc["demand"].get(sid, {}).get(it.get("db_code") or it["code"])
-                hide = not (x and "🔴" in (x["decision"] or ""))
+            elif not hide and view == "oldrec":
+                hide = not self._oldrec_of(it, sid)
+            elif not hide and view == "urgent":    # 紧急缺货：库存（含在途）够卖不到 7 天（和起订量检查的红格一样算）
+                hide = not S.is_urgent(calc["demand"].get(sid, {}).get(it.get("db_code") or it["code"]))
             if not hide and text:
                 hide = text not in f"{S.item_code(it)} {it['ean']} {it['desc']}".lower()
             r = self.pos[i]
@@ -1734,6 +2161,7 @@ class DetailWindow(ToolWindow):
         self.table.setUpdatesEnabled(True)
         self._shown = shown
         self._update_status()
+        self._paint_urgent_btn()
 
     def _update_status(self):
         colli = amt = 0.0
@@ -1752,25 +2180,17 @@ class DetailWindow(ToolWindow):
         if self._loading:
             self.flash(tr("还在载入，稍等一下"))
             return
-        from openpyxl import Workbook
-        from openpyxl.styles import Font
         path, _ = QFileDialog.getSaveFileName(self, tr("导出 Excel"), os.path.join(
             self.page.folder.text(), f"订货明细_{datetime.now():%Y%m%d_%H%M}.xlsx"), tr("Excel 文件 (*.xlsx)"))
         if not path:
             return
-        wb = Workbook()
-        ws = wb.active
-        ws.title = "订货明细"
         cols = [c for c in self._visual_cols() if not self.table.isColumnHidden(c)]   # 按现在看到的列导出
         heads = [self.table.horizontalHeaderItem(c).text().replace(" ✎", "").replace(" ⏷", "") for c in cols]
-        ws.append(heads)
-        for c in ws[1]:
-            c.font = Font(bold=True)
-        for r in range(self.table.rowCount()):
-            if self.table.isRowHidden(r):
-                continue
-            ws.append([self.table.item(r, c).text() for c in cols])
-        ws.freeze_panes = "A2"
+        rows = [[self.table.item(r, c).text() for c in cols] for r in range(self.table.rowCount())
+                if not self.table.isRowHidden(r)]
+        from erp_widgets import report_book
+        num = {k for k, c in enumerate(cols) if c in self._num_cols}
+        wb = report_book(tr("订货明细"), heads, rows, numeric=num or None)
         try:
             wb.save(path)
             self.flash(tr("已导出"))

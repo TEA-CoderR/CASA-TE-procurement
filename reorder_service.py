@@ -30,8 +30,8 @@ FIELD_ALIASES = {
     "qty": ["数量", "Quantità ordine", "Quantità", "Qtà ordine", "Qta ordine", "Qta", "Qtà", "Colli", "Ord.Colli"],
     "stock": ["库存", "Giacenza", "Inventario", "Stock"],
     "supplier": ["商家编号", "IDFornitore", "Fornitore"],
-    # 门店扫码枪做的清单（scanner_catalog.write_list_excel）多这两列：不在 Griglia、门店说紧急才从批发商订的
-    "urgent": ["URGENZA", "Urgente", "紧急"],
+    # 门店扫码枪做的清单（scanner_catalog.write_list_excel）多这两列：不在 Griglia、门店说明原因要从批发商订的（扫码枪 Non in Griglia；以前的文件表头是 URGENZA）
+    "urgent": ["NON IN GRIGLIA", "URGENZA", "Urgente", "紧急"],
     "reason": ["MOTIVO", "Motivo urgenza", "紧急原因"],
 }
 
@@ -238,6 +238,78 @@ def test_connection(db):
     return True
 
 
+def db_error_text(e):
+    """数据库报错只留原因（2026-11-27 用户截图：发布目录报错把几千个 %s 的 SQL 整个弹出来，看不到原因）"""
+    import re
+    t = str(e)
+    t = re.sub(r"Execution failed on sql '.*?':\s*", "", t, flags=re.S)
+    t = re.sub(r"\[SQL:.*?\]", "", t, flags=re.S)
+    t = re.sub(r"\[parameters:.*?\]", "", t, flags=re.S)
+    t = re.sub(r"\(Background on this error at:[^)]*\)", "", t)
+    t = re.sub(r"(%s,\s*){3,}%s", "…", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t[:400] or type(e).__name__
+
+
+_RETRY_CODES = (2002, 2003, 2006, 2013, 2055)     # 连不上 / 连接断了（VPN 一下断开、服务器忙）
+
+
+def _retryable(txt):
+    """连不上 / 连接断了：MySQL 错误码，或连接断了以后 SQLAlchemy 不让再用这条连接（PendingRollback）"""
+    return (any(f"({c}," in txt for c in _RETRY_CODES) or "invalid transaction" in txt
+            or "Can't reconnect" in txt or "PendingRollback" in txt or "has been invalidated" in txt)
+
+
+def read_sql_retry(q, db, params, tries=2, wait=3):
+    """
+    只读查询；连接断了丢掉旧连接、等几秒再试一次（只读，重试没有副作用）。
+    用 read_sql_query 不用 read_sql：read_sql 会先拿整条 SQL 当表名去问数据库有没有这张表，
+    这一步连接断了 pandas 不报错，接着在同一条坏掉的连接上查 → 「Can't reconnect until invalid transaction is rolled back」
+    """
+    import time
+    import pandas as pd
+    for n in range(tries):
+        try:
+            return pd.read_sql_query(q, db.engine, params=params)
+        except Exception as e:
+            if n + 1 >= tries or not _retryable(str(e)):
+                raise
+            try:
+                db.engine.dispose()          # 池里的旧连接都不要了，下次重新连
+            except Exception:
+                pass
+            time.sleep(wait)
+
+
+def big_query_blocked(db):
+    """
+    连接断了的时候看一下是不是网络（VPN）发不出大一点的查询：小查询能查、3 KB 的查询断开 → True。
+    2026-11-27 用户电脑上实测：≤ 1.2 KB 的查询都行，2 KB 以上一律 2013 Lost connection（下载大结果没问题）
+    = VPN 网卡 MTU 太大、大包被丢。查不了 / 判断不出来返回 False
+    """
+    from sqlalchemy import text
+    try:
+        with db.engine.connect() as c:
+            c.execute(text("SELECT 1")).fetchall()
+    except Exception:
+        return False                  # 小查询都不行：整个连不上，不是这个问题
+    try:
+        with db.engine.connect() as c:
+            c.execute(text("SELECT LENGTH('" + "x" * 3000 + "')")).fetchall()
+        return False
+    except Exception:
+        try:
+            db.engine.dispose()
+        except Exception:
+            pass
+        return True
+
+
+BIG_QUERY_HINT = ("电脑到数据库的网络现在只能发很小的查询：小的能查，超过约 1 KB 的就断开。"
+                  "这是 VPN 的问题，不是程序的问题，现在程序里查数据库的地方（发布目录、总仓采购计算、检查清单）都会失败。"
+                  "先断开 VPN 再重新连接；还不行就把 VPN 网卡的 MTU 改小（例如 1300），或者找管 VPN 的人")
+
+
 def codes_from_eans(db, eans):
     """
     条码 → 商品编号：先查 prodotti.CodBarre，再查 codbarre 表（一个商品多个条码）。
@@ -252,10 +324,10 @@ def codes_from_eans(db, eans):
         for k, q in enumerate((f"SELECT CodArticolo, CodBarre FROM prodotti WHERE CodBarre IN ({ph})",
                                f"SELECT CodArticolo, CodBarre FROM codbarre WHERE CodBarre IN ({ph})")):
             try:
-                df = pd.read_sql(q, db.engine, params=tuple(chunk))
+                df = read_sql_retry(q, db, tuple(chunk))
             except Exception as e:
                 if k == 0:
-                    raise RuntimeError(f"用条码查商品编号失败（数据库）：{e}") from e
+                    raise RuntimeError(f"用条码查商品编号失败（数据库）：{db_error_text(e)}") from e
                 continue              # codbarre（多条码表）没有也不要紧
             for x in records(df):
                 e = _clean_code(x["CodBarre"])
@@ -1122,7 +1194,7 @@ def apply_v2(db, store_id, result_df, algo, weekly=None, revenue=None, on_order=
     on_order = on_order or {}
     cols = {k: [] for k in ("suggested_order_qty", "decision_text", "priority", "sales_tier", "inventory_days",
                             "daily_rate", "safety_stock", "target_stock", "service_level", "season_factor",
-                            "age_weeks", "weekly_26", "long_daily", "zero_weeks", "slow_from")}
+                            "age_weeks", "weekly_26", "long_daily", "zero_weeks", "slow_from", "xyz")}
     used = []
     for i, r in enumerate(records(result_df)):
         c = int(r["CodArticolo"])
@@ -1139,6 +1211,7 @@ def apply_v2(db, store_id, result_df, algo, weekly=None, revenue=None, on_order=
         cols["decision_text"].append(a["decision"])
         cols["priority"].append(a["priority"])
         cols["sales_tier"].append(tier)
+        cols["xyz"].append(a.get("xyz") or "")            # X 卖得稳 / Y 有起伏 / Z 时有时无（"" = 看不出来）
         cols["inventory_days"].append(a["cover_days"])
         cols["daily_rate"].append(a["daily"])
         cols["slow_from"].append(a["slow_from"])          # 规则 A：明显卖慢了，原来的加权日均（没用就是 None）
@@ -1223,6 +1296,7 @@ def to_rows(result_df, file_rows=None, days_list=None):
             "sales": [_val(r, f"sales_{i}", 0) or 0 for i in range(1, 5)],
             "inv_days": _val(r, "inventory_days"),
             "tier": _val(r, "sales_tier", ""),
+            "xyz": _val(r, "xyz", "") or "",
             "decision": _val(r, "decision_text", ""),
             "priority": _val(r, "priority", 0),
             "pack": pack,
