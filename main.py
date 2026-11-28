@@ -1038,7 +1038,7 @@ class SupplierComboDelegate(QStyledItemDelegate):
         cb = QComboBox(parent)
         for s, p in r["prices"].items():
             if p is not None:
-                cb.addItem(f"{short(s)}   €{fmt_unit(_unit(r, s), _pack(r, s))}", s)
+                cb.addItem(f"{self.dlg.sup_name(s)}   €{fmt_unit(_unit(r, s), _pack(r, s))}", s)
         cb.activated.connect(lambda _: self.commitData.emit(cb))
         return cb
 
@@ -1113,6 +1113,7 @@ class FillItemsDialog(QDialog):
         self.limit = float((settings.get("store_orders") or {}).get("fill", {}).get("max_stock_days") or 60)
         self._filling = False
         self.setWindowTitle(tr("加商品凑单"))
+        self.setWindowFlags(self.windowFlags() | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
         self.resize(1320, 760)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 16, 20, 14)
@@ -1476,9 +1477,16 @@ class TransferSettingsDialog(QDialog):
 class ManualDialog(QDialog):
     """手动调整每个商品的供应商。确认后返回 self.result（{行号: 供应商}）"""
 
-    def __init__(self, parent, rows, rules, baseline, proposed, notes=None, edit_mode=False, ctx=None):
+    def __init__(self, parent, rows, rules, baseline, proposed, notes=None, edit_mode=False, ctx=None, labels=None):
         super().__init__(parent)
         self.edit_mode = edit_mode
+        # 可以最大化（用户 2026-11-28：修改分配要能放大全屏）
+        self.setWindowFlags(self.windowFlags() | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
+        # 供应商显示名称（MELONI / PETRILLO…），不显示报价文件名（formattato_059603 这种，用户 2026-11-28）
+        import supplier_names as SN
+        files = {k for r in rows for k in (r.get("prices") or {}) if k} | {v for v in (proposed or {}).values() if v}
+        self.labels = dict(SN.labels(files, settings))
+        self.labels.update({k: v for k, v in (labels or {}).items() if v})
         # ctx（修改分配）：{"ordine_file", "distribuire_path", "headers"}，加商品凑单读报价、查门店库存用
         self.ctx = ctx
         self.cand_cache = {}                      # {供应商: 报价里这次没订的商品}
@@ -1631,6 +1639,10 @@ class ManualDialog(QDialog):
         self.refresh_status()
         self.apply_filter()
 
+    def sup_name(self, f):
+        """供应商文件名 → 名称（认不出的还是显示文件名，去掉 .xlsx）"""
+        return self.labels.get(f) or short(f)
+
     def _cost(self, a):
         tot = 0.0
         for r in self.rows:
@@ -1674,8 +1686,8 @@ class ManualDialog(QDialog):
         n_offers = sum(1 for p in r["prices"].values() if p is not None)
         d0, d1 = self._cover(r, c)
         return [str(r["row"]), r.get("ean", ""), r.get("articolo", ""), f"{q:g}",
-                short(b) if b else tr("无报价"), fmt_unit(_unit(r, b), _pack(r, b)),
-                short(c) if c else tr("无报价"), fmt_unit(_unit(r, c), _pack(r, c)),
+                self.sup_name(b) if b else tr("无报价"), fmt_unit(_unit(r, b), _pack(r, b)),
+                self.sup_name(c) if c else tr("无报价"), fmt_unit(_unit(r, c), _pack(r, c)),
                 f"{extra:+,.2f}" if extra else "", d0, d1], n_offers, extra, b, c
 
     def _cover(self, r, c):
@@ -1709,7 +1721,7 @@ class ManualDialog(QDialog):
         if r["row"] not in self._orig_rows:
             self.table.item(k, 2).setForeground(QColor(T("accent")))
             self.table.item(k, 2).setToolTip(tr("加商品凑单新加的商品（原来不在订单里），确认后写进主订单和 {0} 的订单",
-                                                short(r.get("added") or "")))
+                                                self.sup_name(r.get("added") or "")))
         if self.edit_mode:
             it = self.table.item(k, 3)
             it.setFlags(it.flags() | Qt.ItemIsEditable)
@@ -1732,9 +1744,9 @@ class ManualDialog(QDialog):
             got, need = r["colli"][c] * pk, float(r.get("need") or 0)
             it = self.table.item(k, 6)
             tip = tr("门店要 {0:g} 件（{1:g} 箱 × {2:g}）→ {3} 订 {4} 箱 × {5:g} = {6:g} 件",
-                     need, float(r.get("qty") or 0), float(r["base_pack"]), short(c), r["colli"][c], pk, got)
+                     need, float(r.get("qty") or 0), float(r["base_pack"]), self.sup_name(c), r["colli"][c], pk, got)
             if r.get("unfit"):
-                tip += "\n" + tr("箱规太大、没有自动选的：{0}", "、".join(short(s_) for s_ in r["unfit"]))
+                tip += "\n" + tr("箱规太大、没有自动选的：{0}", "、".join(self.sup_name(s_) for s_ in r["unfit"]))
             it.setToolTip((it.toolTip() + "\n" if n_offers > 1 else "") + tip)
             if abs(got - need) > 1e-9:
                 it.setForeground(QColor(T("warn")))
@@ -4661,6 +4673,23 @@ class MainWindow(QMainWindow):
         self.show_summary(data)
         self.go_page("result")
 
+    def view_history_detail(self):
+        """历史记录 →「门店订货明细」：不用先打开结果页，直接看这次每个商品订了没有、在哪家订"""
+        e = self._sel_history()
+        if not e:
+            return
+        data = history.load_run(e["id"])
+        if not data:
+            QMessageBox.warning(self, tr("历史记录"), tr("这条记录读不出来，文件可能已经被删除或损坏。"))
+            self.refresh_history()
+            return
+        self.open_order_detail(data)
+
+    def open_order_detail(self, summary=None):
+        """门店订货明细（order_detail_dialog）：默认是结果页现在显示的这次"""
+        import order_detail_dialog as ODD
+        ODD.open_dialog(self, summary or self.last_summary, settings, _UI, lambda: save_settings(settings))
+
     def open_history_folder(self):
         e = self._sel_history()
         if e and e.get("folder"):
@@ -6129,7 +6158,8 @@ class MainWindow(QMainWindow):
         snap = RS.load_snapshot(st.get("ordine_file") or "") if st.get("ordine_file") else None
         ctx = {"ordine_file": st.get("ordine_file"), "distribuire_path": st.get("distribuire_path"),
                "store": (snap or {}).get("store")} if st.get("distribuire_path") else None
-        dlg = ManualDialog(self, st["rows"], st["rules"], st["baseline"], cur, edit_mode=True, ctx=ctx)
+        dlg = ManualDialog(self, st["rows"], st["rules"], st["baseline"], cur, edit_mode=True, ctx=ctx,
+                           labels=st.get("labels") or data.get("supplier_labels"))
         if not dlg.exec() or dlg.result is None:
             return
         new = dlg.result
