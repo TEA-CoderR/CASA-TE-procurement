@@ -232,7 +232,8 @@ class Store:
         一台电脑的同步盘还没收到新的 PIANO（本地 Excel 旧），把别的电脑刚读进来的单当成「Excel 里删了」删掉；
         另一台电脑之后只写了改动的那几格（确认日期 / 到货日期…）→ 单又出现了，但只剩这几格。
         这里按修改记录修回来：
-          · 这个单号是程序写进 Excel 那一行的 xid → 是那张单的重复，不要
+          · 这个单号是程序写进 Excel 那一行的 xid → 是那张单的重复，不要（xid 就是它自己的不算：2026-11-28 AMBROSIO 五家店
+            修好后同步 Excel 把自己的单号写成 xid，整组被当成重复丢掉了）
           · 删掉以后从 Excel 又写过内容 → 这一行 Excel 里还在：用全部修改记录拼回完整的单
           · 拼不出门店 / 供应商 → 不要
         """
@@ -250,7 +251,7 @@ class Store:
                     for k, v in (e.get("f") or {}).items():
                         full[k] = v
                         meta[k] = who
-            if xid.get(oid) or not dels or not redo or not (full.get("store") and full.get("supplier")):
+            if xid.get(oid) not in (None, oid) or not dels or not redo or not (full.get("store") and full.get("supplier")):
                 self.orders.pop(oid, None)
                 self.meta.pop(oid, None)
                 self.deleted.setdefault(oid, "excel")
