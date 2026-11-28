@@ -199,3 +199,60 @@ def test_bms_check_not_sure_when_store_sent_its_own_order_mail():
     res = BC.find(st, files, Idx(), mails=mails)
     assert len(res["add"]) == 1 and not res["add"][0]["sure"] and "自己发了订单信" in res["add"][0]["why"]
     assert BC.find(st, files, Idx())["add"][0]["sure"]
+
+
+def test_similar_supplier_names():
+    """AMBRISIO VETRO（PIANO 里拼错）= AMBROSIO VETRI（程序生成的单）；FHP(GIMI) ≠ FHP(VILEDA)"""
+    k = OT.sup_key
+    assert OT.similar_supplier(k("AMBRISIO VETRO"), k("AMBROSIO VETRI"))
+    assert OT.similar_supplier(k("WOLSEN"), k("WOLSEN"))
+    assert not OT.similar_supplier(k("FHP(GIMI)"), k("FHP(VILEDA)"))
+    assert not OT.similar_supplier(k("SAIS"), k("SAIT"))
+    assert BC.same_supplier("AMBRISIO VETRO", ["Ordine", "AMBROSIO", "VETRI", "BMS", "2511"])
+    assert not BC.same_supplier("SAIS", ["Ordine", "SODASTREAM", "BMS"])
+
+
+def _ambrosio(cen_removed_on=None):
+    """AMBROSIO VETRI 2026-11-28：程序发了一张 BMS 单（五家店），同事在 PIANO 每家店各记一行、名字拼成 AMBRISIO VETRO、没标 CEN"""
+    d1 = datetime(2026, 11, 26)
+    d, x, st = _store([("1", d1, "AMBRISIO VETRO", 232.0, None, None, None),
+                       ("3", d1, "AMBRISIO VETRO", 253.06, None, None, None),
+                       ("BMS", d1, "AMBROSIO VETRI", 1159.79, None, None, None)])
+    pid = next(oid for oid, o in st.orders.items() if o.get("store") == "BMS")
+    st.set(pid, {"origin": "store_orders"})                                     # 程序生成、发出后写进 PIANO 的那一行
+    if cen_removed_on:
+        oid = next(oid for oid, o in st.orders.items() if o.get("store") == cen_removed_on)
+        st.set(oid, {"cen": True})
+        st.set(oid, {"cen": None}, src="excel")                                  # 后来有人在 PIANO 里把 CEN 删了
+    files = [{"rel": "NOVEMBRE/Ordine_AMBROSIO VETRI_BMS_2511.xlsx", "path": "/x", "store": "C",
+              "date": date(2026, 11, 25), "words": ["Ordine", "AMBROSIO", "VETRI", "BMS", "2511"]}]
+    lines = {"/x": {"1": [{"colli": 1, "pack": 1, "price": 232.0}], "3": [{"colli": 1, "pack": 1, "price": 253.06}]}}
+
+    class Idx:
+        def lines(self, f, log=None):
+            return lines[f["path"]]
+    return st, pid, files, Idx()
+
+
+def test_autolink_joins_misspelled_store_rows_to_the_sent_bms_order():
+    st, pid, files, idx = _ambrosio()
+    items = BC.autolink(st, files, idx)
+    assert sorted(a["store"] for a in items) == ["1", "3"]
+    gs = OT.groups(st)
+    assert len(gs) == 1 and pid in gs and len(gs[pid]["members"]) == 2           # 一张单，不是两张门店单 + 一张 BMS 单
+    assert st.orders[pid]["amount"] is None and st.orders[pid]["plan_amount"] == 1159.79
+    us = [r for r in OT.units(OT.rows(st, today=date(2026, 11, 28))) if "VETR" in str(r["supplier"])]
+    assert len(us) == 1 and us[0]["id"] == pid and round(us[0]["amount"], 2) == 485.06
+    assert round(OT.summary(OT.rows(st), st, "2026-11")["spent"], 2) == 485.06   # 不再重复算 1159.79
+    assert BC.autolink(st, files, idx) == []                                       # 再跑一次不动
+
+
+def test_autolink_needs_two_stores_and_keeps_removed_cen():
+    st, pid, files, idx = _ambrosio(cen_removed_on="3")
+    assert BC.cen_removed(st, next(o for o, r in st.orders.items() if r.get("store") == "3"))
+    res = BC.find(st, files, idx)
+    assert {a["store"]: a["auto"] for a in res["add"]} == {"1": True, "3": False}
+    files[0]["path"] = "/y"
+    idx2 = type("I", (), {"lines": lambda self, f, log=None: {"1": [{"colli": 1, "pack": 1, "price": 232.0}]}})()
+    assert [a["auto"] for a in BC.find(st, files, idx2)["add"]] == [False]        # 只对上一家店：要人看
+    assert BC.autolink(st, files, idx2) == []

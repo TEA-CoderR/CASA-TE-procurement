@@ -21,6 +21,7 @@ import json
 import uuid
 import socket
 import getpass
+import difflib
 import hashlib
 import unicodedata
 from datetime import datetime, date, timedelta, timezone
@@ -390,6 +391,23 @@ def _ref_sheet(o):
     return str(o.get("ref") or "").split("!")[0]
 
 
+def similar_supplier(a, b):
+    """
+    两个供应商键（sup_key 以后的）是不是同一家：一样、或一个包含另一个（≥ 4 个字母）、或只差一两个字母
+    （开头 3 个字母一样、相似度 ≥ 0.8：同事手填 AMBRISIO VETRO = 程序的 AMBROSIO VETRI，2026-11-28）
+    """
+    a, b = str(a or ""), str(b or "")
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if len(a) >= 4 and len(b) >= 4 and (a in b or b in a):
+        return True
+    if min(len(a), len(b)) >= 6 and a[:3] == b[:3]:
+        return difflib.SequenceMatcher(None, a, b).ratio() >= 0.8
+    return False
+
+
 def group_key(o):
     """标了 CEN 的门店那一行 → 「表|供应商|下单日期」（同一张 BMS 单的几家店一样）；不是 → None"""
     if not o.get("cen") or str(o.get("store")) not in BMS_ABBR:
@@ -425,13 +443,21 @@ def groups(st):
         k = group_key(o)
         if not k:
             continue
-        gid = bms_rows.get(k) or group_id(k)
+        gid = bms_rows.get(k) or _similar_bms_row(bms_rows, k) or group_id(k)
         g = out.setdefault(gid, {"parent": gid if gid in st.orders else None, "members": [], "key": k})
         g["members"].append(oid)
         g["key"] = g["key"] or k
     for g in out.values():
         g["members"].sort(key=lambda m: (str(st.orders[m].get("store")), m))
     return out
+
+
+def _similar_bms_row(bms_rows, k):
+    """同一张表、同一天、BMS 那一块只有一行供应商名字像的（拼错一两个字母）→ 它的单号；没有 / 好几行 → None"""
+    sheet, sup, day = k.split("|", 2)
+    hits = {oid for k2, oid in bms_rows.items()
+            if k2.startswith(sheet + "|") and k2.endswith("|" + day) and similar_supplier(sup, k2.split("|", 2)[1])}
+    return hits.pop() if len(hits) == 1 else None
 
 
 def _parent_base(st, g):

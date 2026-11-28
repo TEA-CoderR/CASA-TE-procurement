@@ -1971,6 +1971,13 @@ class TrackingPage:
                 st.reload()
                 idx = REC.Index(REC.cache_path())
                 ch = REC.sync_files(st, settings, log=msgs.append, index=idx)
+                if time.time() - getattr(self, "_bms_t", 0) > 600:      # BMS 凑单自动合成一张：最多 10 分钟一次
+                    self._bms_t = time.time()
+                    import commands as CMD
+                    for a in CMD.bms_autolink(settings, st, index=idx, log=msgs.append, actor=me):
+                        msgs.append(tr("BMS 凑单自动合成一张：{0} · {1} · €{2:,.2f}（{3}，订单文件 {4}）",
+                                       a.get("supplier"), OT.BMS_ABBR.get(str(a.get("store")), a.get("store")),
+                                       float(a.get("amount") or 0), a.get("ref") or "", a.get("file")))
                 idx.save()
                 self.sig.files.emit((ch, msgs))
             except Exception as e:

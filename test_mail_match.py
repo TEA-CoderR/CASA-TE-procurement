@@ -431,3 +431,20 @@ def test_cen_store_rows_not_matched_by_mail_only_bms_order(tmp_path):
                     "date": datetime(2026, 11, 20, 9, 0), "mailbox": "info@bmspsrl.com"})
     res = MM.analyze([mail], st, OWN)
     assert {s["id"] for s in res["suggest"]} <= {gid}
+
+
+def test_bms_mail_not_restored_when_stores_written_by_hand_with_misspelled_name(tmp_path):
+    """AMBROSIO VETRI 2026-11-28：同事在 PIANO 每家店手填了（名字拼成 AMBRISIO VETRO），邮件核对不能再把作废的 BMS 单恢复出来"""
+    st = _st(tmp_path)
+    OT.register_drafts(st, "store_orders", [{"store": "BMS", "supplier": "AMBROSIO VETRI", "amount": 1159.79}],
+                       today=date(2026, 11, 25))
+    bms = next(iter(st.orders))
+    OT.void_drafts(st, [{"id": bms, "why": "superseded", "by": "2026-11-25"}])
+    st.set("x1", {"date": "2026-11-26", "store": "1", "supplier": "AMBRISIO VETRO", "amount": 232.0, "origin": "excel",
+                  "ref": "NOV!B75"})
+    st.set("x2", {"date": "2026-11-26", "store": "3", "supplier": "AMBRISIO VETRO", "amount": 253.06, "origin": "excel",
+                  "ref": "NOV!R53"})
+    mail = _mail(**{"from": "info@bmspsrl.com", "folder": "已发送", "subject": "Ordine AMBROSIO VETRI BMS 2511",
+                    "date": datetime(2026, 11, 25, 15, 0), "message_id": "<a1>"})
+    res = MM.analyze([mail], st, OWN)
+    assert bms not in [s["id"] for s in res["suggest"]]

@@ -5485,5 +5485,6 @@ TRANSLATIONS = {
     '但这家店自己发了订单信「{0}」，多半是直送，要看一下': ('but this store sent its own order email «{0}»: probably a direct order, please check', 'ma questo negozio ha inviato un proprio ordine via mail «{0}»: probabilmente è diretto, da controllare'),
     '下单人要写人名，和同事在 PIANO「Ordine Da」里写的一样（例如 LUCAS、Pamela），不要写「采购部」': ('The buyer must be a person\'s name, written as colleagues do in the PIANO «Ordine Da» column (e.g. LUCAS, Pamela), not «Purchasing»', 'Chi ordina deve essere il nome di una persona, scritto come fanno i colleghi nella colonna «Ordine Da» del PIANO (es. LUCAS, Pamela), non «Ufficio acquisti»'),
     # ==== A 新加的翻译写在这一行上面 ====
+    'BMS 凑单自动合成一张：{0} · {1} · €{2:,.2f}（{3}，订单文件 {4}）': ('BMS combined order merged automatically: {0} · {1} · €{2:,.2f} ({3}, order file {4})', 'Ordine BMS unito automaticamente: {0} · {1} · €{2:,.2f} ({3}, file ordine {4})'),
     # ==== B 新加的翻译写在这一行上面 ====
 }

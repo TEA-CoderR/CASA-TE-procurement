@@ -74,6 +74,21 @@ def file_marks(path):
         wb.close()
 
 
+_NOT_NAME = re.compile(r"^(ORDINE|ORDER|BMS|XLSX|XLS|PDV|\d+PDV|\d+)$", re.I)
+
+
+def file_supplier(words):
+    """文件名的词 → 供应商那一段（去掉 Ordine / BMS / nPDV / 日期）的键：「Ordine_AMBROSIO VETRI_BMS_2511」→ AMBROSIOVETRI"""
+    return OT.sup_key(" ".join(w for w in (words or []) if not _NOT_NAME.match(str(w))))
+
+
+def same_supplier(name, words):
+    """订单跟踪里的供应商名 和 订单文件名是不是同一家：照以前的相似度，再加上「只拼错一两个字母」（AMBRISIO VETRO）"""
+    if REC.supplier_score(name, words) >= 0.9:
+        return True
+    return OT.similar_supplier(OT.sup_key(name), file_supplier(words))
+
+
 def _excel_orders(st):
     """PIANO 里的门店单（不是 BMS 那一块、不是程序拆的那一份、没取消）"""
     for oid, o in st.orders.items():
@@ -128,6 +143,19 @@ def _direct_mail(o, sid, smails):
     return None
 
 
+def cen_removed(st, oid):
+    """这一行以前标过 CEN、后来有人去掉了（PIANO 里删了 / 程序里取消）→ 是人定的，自动合成不再标回去"""
+    was = False
+    for e in st.hist.get(oid) or []:
+        f = e.get("f") or {}
+        if e.get("op") == "set" and "cen" in f:
+            if f["cen"]:
+                was = True
+            elif was:
+                return True
+    return False
+
+
 def find(st, files, index, log=None, mails=None):
     """
     files = order_record.list_files 的结果（只看 06 那个文件夹的）；index = order_record.Index。
@@ -149,6 +177,7 @@ def find(st, files, index, log=None, mails=None):
         if not shares:
             unsure.append({"file": f["rel"], "file_date": f["date"], "why": "文件里没有门店页 / 没有数量"})
             continue
+        n_add, n_match = len(add), 0              # 这个文件对上了几家店（已经标了 CEN 的也算）
         for sid, amt in sorted(shares.items()):
             hits, undated = [], []
             for oid, o in orders:
@@ -156,7 +185,7 @@ def find(st, files, index, log=None, mails=None):
                     continue
                 if abs(float(o["amount"]) - amt) > AMOUNT_TOL:
                     continue
-                if REC.supplier_score(o.get("supplier"), f["words"]) < 0.9:
+                if not same_supplier(o.get("supplier"), f["words"]):
                     continue
                 d = OT.to_date(o.get("date"))
                 if d is None:
@@ -168,6 +197,7 @@ def find(st, files, index, log=None, mails=None):
             base = {"store": sid, "file": f["rel"], "file_date": f["date"], "file_amount": amt}
             if len(hits) == 1:
                 oid, o = hits[0]
+                n_match += 1
                 if o.get("cen") or oid in seen:
                     continue
                 seen.add(oid)
@@ -182,8 +212,10 @@ def find(st, files, index, log=None, mails=None):
                 if own_mail:
                     direct = True
                     why += "；但这家店自己发了订单信「{0}」，多半是直送，要看一下".format(own_mail)
+                # 自动标（2026-11-28 用户定）：文件汇总页一家店都没写 DIRETTO、这家店也没自己发订单信 → 不用人看
                 add.append(dict(base, id=oid, supplier=o.get("supplier"), date=d, amount=o.get("amount"),
                                 ref=o.get("ref"), cen_others=others, mark=marks.get(sid), sure=not direct,
+                                auto=not direct and "DIRETTO" not in marks.values() and not cen_removed(st, oid),
                                 why=why))
             elif len(hits) > 1:
                 unsure.append(dict(base, why="对上了好几行（{0}），不猜".format(
@@ -193,6 +225,9 @@ def find(st, files, index, log=None, mails=None):
                 seen.add(oid)
                 fix.append(dict(base, id=oid, supplier=o.get("supplier"), date=None, amount=o.get("amount"),
                                 ref=o.get("ref"), new_date=f["date"], why="标了 CEN、下单日期空着"))
+        if n_match < 2:                           # 只对上一家店：可能是这家店自己另下的单，金额碰巧一样 → 要人看
+            for a in add[n_add:]:
+                a["auto"] = False
     return {"add": add, "date": fix, "unsure": unsure}
 
 
@@ -212,6 +247,36 @@ def scan(settings, st, log=None, today=None):
         return find(st, files, index, log, mails=mails)
     finally:
         index.save()
+
+
+AUTO_SRC = "bmsauto"
+
+
+def autolink(st, files, index, log=None, mails=None):
+    """
+    BMS 凑单自动合成一张（2026-11-28 用户：AMBROSIO VETRI 五家店的单在看板上是五张，要自动认出来）。
+    证据 = 我们实际发出去的订单文件（06 RECORD CENTRALE ACQUISTI、文件名写 BMS / nPDV）：这家店那一页的金额和 PIANO 一行
+    一分不差、同一家供应商（名字拼错一两个字母也算）、日期前后 3 天、只对上一行；文件汇总页没有一家写 DIRETTO、门店没自己
+    发订单信。这样的行自动标 CEN（PIANO 写上 CEN）。和程序生成的 BMS 单合成一张以后，BMS 单自己的金额清空（只算各店那一份，
+    和同事 PIANO 的写法一样），配货时的金额留在 plan_amount。返回 [标了的行]
+    """
+    res = find(st, files, index, log, mails=mails)
+    items = [a for a in res["add"] if a.get("auto")]
+    if not items:
+        return []
+    st.set_many([(a["id"], {"cen": True}) for a in items], src=AUTO_SRC)
+    OT.materialize_groups(st)
+    ids = {a["id"] for a in items}
+    fix = []
+    for gid, g in OT.groups(st).items():
+        p = st.orders.get(gid)
+        if not p or not ids.intersection(g["members"]) or p.get("shares"):
+            continue
+        if p.get("origin") == "store_orders" and isinstance(p.get("amount"), (int, float)):
+            fix.append((gid, {"amount": None, "plan_amount": p["amount"]}))
+    if fix:
+        st.set_many(fix, src=AUTO_SRC)
+    return items
 
 
 def apply(st, add_ids=(), dates=None):
