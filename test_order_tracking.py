@@ -425,3 +425,16 @@ def test_healed_order_whose_xid_is_itself_is_kept():
                st._ev("set", "x1", "app", f={"cen": True}), st._ev("set", "x1", "excel", f={"xid": "x1"})])
     st.reload()
     assert st.orders["x1"]["supplier"] == "AMBRISIO VETRO" and st.orders["x1"]["cen"]
+
+
+def test_events_with_same_time_replayed_in_write_order(monkeypatch):
+    """Windows 时钟 15 毫秒一格：一次写的「写入 → 删除 → 再写入」时间一样，要按写入顺序读回来（2026-11-28 测试时好时坏）"""
+    monkeypatch.setattr(OT, "now_iso", lambda: "2026-11-28T10:00:00.000000Z")
+    for _ in range(20):
+        d = tempfile.mkdtemp()
+        st = OT.Store(d, me="A", host="PC1").reload()
+        st._write([st._ev("set", "x1", "excel", f={"date": "2026-11-26", "store": "1", "supplier": "BEPER"}),
+                   st._ev("del", "x1", "excel"),
+                   st._ev("set", "x1", "excel", f={"date": "2026-11-26", "store": "1", "supplier": "BEPER", "amount": 1.0})])
+        st.reload()
+        assert st.orders["x1"]["amount"] == 1.0
