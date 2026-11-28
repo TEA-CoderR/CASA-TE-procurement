@@ -5,7 +5,7 @@
 **2026-11-28 起两个人（A、B，两个 Claude 账号，同一台电脑）一起开发，规矩见 `docs/协作开发.md`。**
 
 ## 每次开始先做（两个账号的 Claude 都一样）
-1. 弄清楚自己是 A 还是 B、在哪个分支 / 文件夹（A = `dev-a` / `CASATE-dev-A`，B = `dev-b` / `CASATE-dev-B`）。不知道就问用户。**不要在 `main`、不要在 `procurement_system ok 2.5` 文件夹里改代码**（那里只用来发布）。
+1. 弄清楚自己是 A 还是 B、在哪个分支 / 文件夹（A = `dev-a` / `CASATE-dev-A`，B = `dev-b` / `CASATE-dev-B`）。不知道就问用户。**不要在 `main`、不要在 发布文件夹 `D:\CasaTe\CASA_TE_PROCUREMENT`里改代码**（那里只用来发布）。
 2. `git fetch origin` → `git merge origin/main`（拿到对方已经合进来的）。
 3. 看对方做了什么：`docs/开发日志/` 里新的文件（`git log --since=… -- docs/开发日志` 或按文件名日期）、GitHub 上开着的 Pull Request（`gh pr list` 或网页）。对方 Draft PR 里写着要改的文件，先别碰；要碰先问用户。
 4. 开始一件新事：提交一次推到自己的分支，开一个 Draft PR（标题 = 做什么，说明 = 要改哪些文件）。
@@ -14,7 +14,7 @@
 1. 再 `git merge origin/main`，跑 `python -m pytest -q test_*.py`（全部通过）、改了界面文字跑 `python tools/check_translations.py`。
 2. 在 `docs/开发日志/` 新建一个文件 `日期-A或B-一句话.md`（格式见那里的 `README.md`）。**不要再往本文件写「最近改动」。**
 3. 推到自己的分支，PR 改成 Ready、合并进 `main`（普通合并，不要 Squash）。要对方看的（业务规则、会改共享数据、公共组件）在 PR 里写明、等用户点头再合。
-4. 云端会话：不要再把文件复制进 `procurement_system ok 2.5`。要在电脑上试，就在自己的开发文件夹里 `git pull`。
+4. 云端会话：不要再把文件复制进 发布文件夹 `D:\CasaTe\CASA_TE_PROCUREMENT`。要在电脑上试，就在自己的开发文件夹里 `git pull`。
 
 ## 规则
 - **先读 `交接文档.md`**（代码地图、业务规则、发布流程、安全），业务细节在 `docs/`。
@@ -40,7 +40,7 @@
 - **发布时同步公司统一设置（用户 2026-10-28 定）**：`publish_update.py` 打包前调用 `company_sync.sync()`，把发布人这台电脑的 settings.json 里业务规则、算法参数、起订规则、供应商名称、各表格的列顺序 / 显示哪些列 / 列宽写进 `company_defaults.py`（内容变了版本 + 1），同事更新后第一次打开时套用一次（`settings.apply_company_defaults`，个人的文件夹 / 数据库 / 语言 / 深浅色等不动；像路径的值、带 password / token 的键一律不同步，见 `company_sync.SKIP_TOP / SKIP_IN`）。不要手改 company_defaults.py；新加的设置项如果是个人的，要加进 SKIP 名单。
 - 发布新版本用 `publish_update.bat`（会检查 git、改版本号、打包、提交、推送、建 Release），不要手动改 `theme.APP_VERSION` 后单独发布。
 - 表格里可以直接编辑的格子（QStyledItemDelegate）：`setModelData` 里不要马上重画这一行（`table_set_row` 会换掉正在编辑的格子 → Qt 回头读新格子拿不到行号 → 程序卡住闪退）。先取出值，用 `QTimer.singleShot(0, ...)` 等编辑框关掉再更新；`setEditorData` 拿到的行号是 None 时直接 return。参考 `main.py` 的 `QtyDelegate` / `SupplierComboDelegate`。
-- 发布只在 `procurement_system ok 2.5`（`main`）做、只由一个人做（默认 A）；发布前两个人要发的都已经合进 `main`。公司统一设置来自这个文件夹的 `settings.json`。
+- 发布只在 发布文件夹 `D:\CasaTe\CASA_TE_PROCUREMENT`（`main`）做、只由一个人做（默认 A）；发布前两个人要发的都已经合进 `main`。公司统一设置来自这个文件夹的 `settings.json`。
 - 开发文件夹里跑程序连的是真实的同步文件夹 / 邮箱 / 预约平台：会改共享数据的按钮点了就是真改了，试之前在 PR / 开发日志里写清楚。
 
 ## 以后一律这样（以前踩过的坑，原记录在 `docs/开发日志/00-历史记录-到2026-11-28.md`）

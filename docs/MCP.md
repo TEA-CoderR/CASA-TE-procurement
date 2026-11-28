@@ -4,7 +4,7 @@
 
 ## 安装（每台电脑一次）
 **推荐（2026-11-26 在 XH 电脑上试过能用）**：Claude 设置 → Desktop app → Extensions，把 `CASATE采购系统.mcpb` 拖进去点安装。
-mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe 和 mcp_server.py 的绝对路径）+ 占位的 server/launch.py；别的电脑路径不一样要改 manifest 重新打包。
+mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe 和 mcp_server.py 的绝对路径）+ 占位的 server/launch.py；别的电脑路径不一样要改 manifest 重新打包（2026-11-28 程序文件夹搬到 `D:\CasaTe\CASA_TE_PROCUREMENT`，重新打了 `CASATE采购系统(D盘).mcpb`：Extensions 里先删旧的再装这个）。
 改 claude_desktop_config.json 的老办法不稳：Claude 开着时写进去，退出时会被它自己的保存盖掉（要先退出 Claude 再双击 MCP_install.bat）。
 
 老办法：
