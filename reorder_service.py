@@ -33,6 +33,8 @@ FIELD_ALIASES = {
     # 门店扫码枪做的清单（scanner_catalog.write_list_excel）多这两列：不在 Griglia、门店说明原因要从批发商订的（扫码枪 Non in Griglia；以前的文件表头是 URGENZA）
     "urgent": ["NON IN GRIGLIA", "URGENZA", "Urgente", "紧急"],
     "reason": ["MOTIVO", "Motivo urgenza", "紧急原因"],
+    # 扫码枪清单：门店点箱数时看到的每箱件数（2026-11-29 起）→ 清单件数按它折，不按数据库箱规
+    "pack": ["Pz/collo"],
 }
 
 
@@ -187,6 +189,9 @@ def parse_order_file(path, legacy=False):
                 u = str(get("urgent") or "").strip().upper()
                 row["urgent"] = u in ("SI", "SÌ", "YES", "Y", "X", "1", "是", "紧急")
                 row["reason"] = str(get("reason") or "").strip()
+                pk = _num(get("pack"))
+                if pk and pk > 0:
+                    row["pack"] = pk
             rows.append(row)
         # 商品编号列里大多不是数字（比如表头对错了列）→ 改用条码
         # 只看写了编号的行（2026-11-15：清单最后加的新商品只写条码，以前一起算，写了编号的也被清掉）
@@ -1450,6 +1455,9 @@ def check_rows(file_rows, result_rows, unit="colli"):
         qty = float(f.get("qty") or 0)
         if r:
             pack = r["pack"] if r["pack"] and r["pack"] > 0 else 1
+            lp = f.get("pack") if unit == "colli" else None      # 扫码枪清单写了门店看到的箱规：按它折
+            if lp:
+                pack = lp
             file_pcs = qty * pack if unit == "colli" else qty
             sugg = r["suggested"]
             if sugg <= 0 and file_pcs > 0:
@@ -1462,6 +1470,8 @@ def check_rows(file_rows, result_rows, unit="colli"):
                 verdict = "不变"
             row = dict(r)
             row.update(file_qty=qty, file_pcs=file_pcs, final=sugg, verdict=verdict, in_db=True)
+            if lp:
+                row["list_pack"] = lp
             if not row.get("ean"):
                 row["ean"] = f.get("ean", "")
         else:
