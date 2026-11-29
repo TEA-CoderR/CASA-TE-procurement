@@ -75,3 +75,12 @@ def test_merge_and_shared_files():
         assert len(TL.shared_files(sh)) == 2
         got = TL.load_all(os.path.join(d, "nothing.json"), sh)
         assert TL.state(got["items"][A]) == "gone" and got["last"] == "2026-11-22"
+
+
+def test_groups_by_date():
+    evs = [["2026-11-27", "gone", ""], ["2026-11-27", "gone", "est"], ["2026-11-11", "gone", "est"],
+           ["2026-10-28", "gone", "before"], None, ["2026-10-28", "gone", "est"]]
+    g = TL.groups(evs)
+    assert [(k, f, n) for k, _d, f, n in g] == [("2026-11-27", "", 2), ("2026-11-11", "est", 1), ("2026-10-28", "est", 1),
+                                               ("2026-10-28|before", "before", 1), ("", "", 1)]
+    assert TL.date_key(["2026-10-28", "new", "before"]) == "2026-10-28|before" and TL.date_key(None) == ""

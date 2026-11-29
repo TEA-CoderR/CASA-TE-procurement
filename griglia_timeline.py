@@ -263,3 +263,30 @@ def events(tl, names=None):
             out.append(row)
     out.sort(key=lambda r: (r["date"], r["kind"] == BACK), reverse=True)
     return out
+
+
+# ---------- 停售 / 新品表按日期分组（2026-11-29 用户：不要单独一页，在停售 / 新品里按时间分类） ----------
+def date_key(ev):
+    """一行的日期分组键：[日期, 种类, 记号] → 「2026-11-27」/「2026-10-28|before」；没有记录 → 「」"""
+    if not ev or not ev[0]:
+        return ""
+    return ev[0] + ("|before" if (ev[2] if len(ev) > 2 else "") == "before" else "")
+
+
+def groups(evs):
+    """
+    每行的 [日期, 种类, 记号]（或 None）→ 日期列表 [(键, 日期, 记号, 个数)]，新的在前、「以前」在最后、没记录的最后。
+    同一天有推算的也有当天记的：记号用当天记的（""）
+    """
+    cnt, flag = {}, {}
+    for ev in evs:
+        k = date_key(ev)
+        cnt[k] = cnt.get(k, 0) + 1
+        if k:
+            f = "before" if k.endswith("|before") else (ev[2] if len(ev) > 2 else "")
+            flag[k] = "" if (flag.get(k, f) == "" or f == "") else f
+    keys = sorted((k for k in cnt if k), key=lambda k: (not k.endswith("|before"), k.split("|")[0]), reverse=True)
+    out = [(k, k.split("|")[0], flag[k], cnt[k]) for k in keys]
+    if "" in cnt:
+        out.append(("", "", "", cnt[""]))
+    return out
