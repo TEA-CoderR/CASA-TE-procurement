@@ -146,8 +146,6 @@ def build(summary, settings=None):
         notes = []
         for t in trans.get(ln["ean"], []):
             notes.append(tr("从 {0} 调货 {1:g} 件", _store_name(t.get("from")), _num(t.get("pieces"))))
-        if ln["want_orig"] is not None:
-            notes.append(tr("数量改过：原来 {0:g}", ln["want_orig"]))
         if f:
             pk = _num(packs.get(f), 1.0) or 1.0
             c = (r.get("colli") or {}).get(f)
@@ -168,6 +166,12 @@ def build(summary, settings=None):
             sp["items"] += 1
             sp["boxes"] += boxes
             sp["amount"] += ln["amount"]
+            if r.get("pieces") is not None and not pieces_mode:
+                # 加商品凑单加的（按件数订）：「门店清单」一样写箱数（以前写「8 件」，和别的行单位不一样，2026-11-29）
+                notes.insert(0, tr("加商品凑单加的：{0:g} 件", want))
+                ln["want"], ln["want_unit"] = boxes, tr("箱")
+                if ln["want_orig"] is not None:
+                    ln["want_orig"] = ln["want_orig"] / pk
         else:
             m = miss.get(key)
             if m:
@@ -185,6 +189,8 @@ def build(summary, settings=None):
                 ok = [x for x, p in (r.get("prices") or {}).items() if p is not None]
                 ln.update(status=MISSING, status_text=tr("没订到"),
                           reason=tr("批发商都没有报价") if not ok else tr("没分给任何一家"))
+        if ln["want_orig"] is not None:
+            notes.append(tr("数量改过：原来 {0:g} {1}", ln["want_orig"], ln["want_unit"]))
         ln["note"] = "；".join(notes)
         ln["flags"] = line_flags(ln["pieces"], ln["amount"]) if f else []
         if r.get("daily") is not None:

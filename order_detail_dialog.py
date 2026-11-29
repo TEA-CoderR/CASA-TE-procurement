@@ -337,7 +337,7 @@ class OrderDetailDialog(QDialog):
         if x["want_orig"] is not None:
             it = self.t.item(k, F["want"])
             it.setForeground(QColor(T("accent")))
-            it.setToolTip(tr("修改分配里改过：原来是 {0:g}", x["want_orig"]))
+            it.setToolTip(tr("修改分配里改过：原来是 {0:g} {1}", x["want_orig"], x["want_unit"]))
         if x["note"]:
             self.t.item(k, F["note"]).setToolTip(x["note"])
         if x["reason"]:

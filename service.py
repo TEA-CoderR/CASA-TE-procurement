@@ -1984,6 +1984,64 @@ def new_item_candidates(price_map, order_rows):
     return [dict(v, ean=e) for e, v in price_map.items() if e not in have]
 
 
+def other_order_items(rows, assign, target, price_map=None):
+    """
+    加商品凑单：主订单里已经有、但现在没在 target 订的商品（分给了别家，或者这次没订），target 也有报价的。
+    以前只列「在 target 订的」和「主订单里没有的」，这些商品两边都不列 → 搜不到（2026-11-29 BAGNO DOVE 750ML：
+    MARLIA 被自动凑单换到 MEGA、FOIANO 是之前在 MEGA 加的，NEW GRIECO 凑单就搜不到）。
+    target 的价格先用主订单里的；主订单里没有（比如之前加商品凑单只带了那一家的价格）就用报价 price_map 里的。
+    返回 [{"row", "ean", "name", "price", "pack", "cur"（现在在哪家订，没订 None）, "cur_boxes", "from_quote",
+          "daily", "inv"}]
+    """
+    out = []
+    for r in rows:
+        ean = r.get("ean")
+        if not ean:
+            continue
+        try:
+            q = float(r.get("qty") or 0)
+        except (TypeError, ValueError):
+            q = 0.0
+        cur = assign.get(r["row"]) if q > 0 else None
+        if cur == target:
+            continue
+        p = (r.get("unit") or {}).get(target)
+        pk = (r.get("packs") or {}).get(target)
+        from_quote = False
+        if p is None:
+            m = (price_map or {}).get(ean)
+            if not m or m.get("price") is None:
+                continue
+            p, pk, from_quote = m["price"], m.get("pack"), True
+        cb = _order_qty(r, cur) if cur else None
+        out.append({"row": r["row"], "ean": ean, "name": r.get("articolo") or "", "price": float(p),
+                    "pack": float(pk or 1), "cur": cur, "cur_boxes": float(cb) if cb is not None else None,
+                    "from_quote": from_quote, "daily": r.get("daily"), "inv": r.get("inv")})
+    return out
+
+
+def with_supplier_price(r, target, price, pack):
+    """主订单的一行补上 target 的报价（件价、每箱件数），各家箱数 / 金额按原来的算法重算；不改原来的行"""
+    unit = dict(r.get("unit") or {})
+    packs = dict(r.get("packs") or {})
+    unit[target] = float(price)
+    packs[target] = float(pack or 1)
+    ean, art = r.get("ean", ""), r.get("articolo", "")
+    if r.get("pieces") is not None:
+        r2 = _price_row_pieces(r["row"], r.get("qty"), unit, packs, ean, art)
+    elif r.get("base_pack"):
+        r2 = _price_row_base(r["row"], r.get("qty"), unit, packs, ean, art, float(r["base_pack"]))
+    elif "unit" in r:
+        r2 = _price_row(r["row"], r.get("qty"), unit, packs, ean, art)
+    else:                                        # 很旧的结果没有件价：直接补一箱的价格
+        r2 = dict(r, prices=dict(r.get("prices") or {}), amt=dict(r.get("amt") or r.get("prices") or {}))
+        r2["prices"][target] = r2["amt"][target] = float(price) * float(pack or 1)
+        return r2
+    for k, v in r.items():
+        r2.setdefault(k, v)
+    return r2
+
+
 def make_added_row(row_no, item, pieces, target, supplier_headers, store=None):
     """
     加商品凑单加进来的新商品 → 主订单的一行（按件数订货）：只有这家供应商有价（就是要在它那里凑单）。
@@ -2263,7 +2321,8 @@ def export_orders(dist, purchased, log=None, labels=None, settings=None, mapping
     return out
 
 
-def rewrite_assignment(data, new_assign, new_sources, log, progress=None, force=False, qty=None, new_rows=None):
+def rewrite_assignment(data, new_assign, new_sources, log, progress=None, force=False, qty=None, new_rows=None,
+                       price_added=None):
     """
     data: 上次处理的 summary（含 state）
     new_assign: {行号: 供应商}，new_sources: {行号: 来源}
@@ -2293,6 +2352,10 @@ def rewrite_assignment(data, new_assign, new_sources, log, progress=None, force=
         baseline = {**baseline, **{r["row"]: r["added"] for r in new_rows}}     # 新商品本来就是给这家的，不算「换供应商」
         new_assign = {**new_assign, **{r["row"]: new_assign.get(r["row"]) or r["added"] for r in new_rows}}
         new_sources = {**new_sources, **{r["row"]: "加商品凑单" for r in new_rows}}
+    # 加商品凑单从报价补上价格的商品（price_added = {行号: (供应商, 件价, 每箱件数)}）
+    price_added = {k: v for k, v in (price_added or {}).items() if v}
+    if price_added:
+        rows = [with_supplier_price(r, *price_added[r["row"]]) if r["row"] in price_added else r for r in rows]
     # 改了数量的商品（qty = {行号: 新数量}）
     old_q = {r["row"]: r.get("qty") for r in st["rows"]}
     if qty:
@@ -2325,6 +2388,12 @@ def rewrite_assignment(data, new_assign, new_sources, log, progress=None, force=
     ws = wb.active
     if new_rows:
         _append_added_rows(ws, new_rows, list((rows[0].get("prices") or {}).keys()) if rows else [])
+    if price_added:                              # 主订单的价格表也补上这家的件价
+        sup_col = {ws.cell(1, c).value: c for c in range(SUPPLIER_MATRIX_START_COL, ws.max_column + 1)
+                   if ws.cell(1, c).value}
+        for row, (t_, p_, _pk) in price_added.items():
+            if t_ in sup_col:
+                ws.cell(row, sup_col[t_]).value = p_
     col_colli_m, _ = find_col(ws, COL_COLLI)
     col_pezzi_m, _ = find_col(ws, "PEZZI")
     for r in changed:
