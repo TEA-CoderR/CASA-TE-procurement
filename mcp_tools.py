@@ -176,7 +176,7 @@ def _check_path(ctx, path):
     if not _inside(path, roots):
         raise PermissionError("只能看这些文件夹里的：" + " / ".join(roots))
     base = os.path.basename(path).lower()
-    if base in ("settings.json", "publish_config.json", "update_config.json", "credentials.json") or SECRET.search(base):
+    if base in ("settings.json", "settings.backup.json", "publish_config.json", "update_config.json", "credentials.json") or SECRET.search(base):
         raise PermissionError("这个文件里有密码 / 令牌，不能看（设置用 settings_view，去掉了密码）")
     return path
 

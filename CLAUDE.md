@@ -44,6 +44,7 @@
 - 开发文件夹里跑程序连的是真实的同步文件夹 / 邮箱 / 预约平台：会改共享数据的按钮点了就是真改了，试之前在 PR / 开发日志里写清楚。
 
 ## 以后一律这样（以前踩过的坑，原记录在 `docs/开发日志/00-历史记录-到2026-11-28.md`）
+- 测试绝不写真实的用户文件：`conftest.py` 自动把 settings.json / 密码保管处换成临时的（2026-11-29 有个测试把真实 settings.json 盖掉，用户重启后邮箱地址全没了）；别的真实文件（同步文件夹、logs 以外）自己用 tmp_path。
 - 新业务动作先写进 `commands.py`（带审计），界面、命令行、采购助手、MCP 都调它；不要把业务步骤写在界面的线程函数里。采购助手加功能：commands 里写好 → `agent_tools.py` 加一个工具（会改数据的 write=True + confirm_text 写清楚改什么、谁能看到）。
 - 用 Excel（win32com）的后台活一律 `erp_widgets.run_excel_job` / `excel_call`，不要 `threading.Thread(...).start()`，也别让用过 COM 的线程退出（会卡死）。
 - 用户电脑上 COM 打开的可能是 **WPS**：别用 Find 的方向 / End 这类 WPS 不一样的功能，读出值在程序里算。

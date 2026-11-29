@@ -40,6 +40,7 @@ desktop.ini
 
 # 运行时数据（不上传）
 settings.json
+settings.backup.json
 _备份/
 .cache/
 performance_logs/
