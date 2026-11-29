@@ -1036,9 +1036,17 @@ class SupplierComboDelegate(QStyledItemDelegate):
     def createEditor(self, parent, opt, idx):
         r = self.dlg.rows[idx.data(Qt.UserRole)]
         cb = QComboBox(parent)
+        cur = self.dlg.assign.get(r["row"])
         for s, p in r["prices"].items():
-            if p is not None:
-                cb.addItem(f"{self.dlg.sup_name(s)}   €{fmt_unit(_unit(r, s), _pack(r, s))}", s)
+            if p is None:
+                continue
+            if s in self.dlg.excluded and s != cur:     # 方案排除的批发商不能选（用户 2026-11-29）
+                continue
+            cb.addItem(f"{self.dlg.sup_name(s)}   €{fmt_unit(_unit(r, s), _pack(r, s))}", s)
+            if s in self.dlg.excluded:
+                k = cb.count() - 1
+                cb.setItemText(k, cb.itemText(k) + "   " + tr("（方案已排除）"))
+                cb.model().item(k).setEnabled(False)
         cb.activated.connect(lambda _: self.commitData.emit(cb))
         return cb
 
@@ -1079,7 +1087,7 @@ class QtyDelegate(QStyledItemDelegate):
         i = idx.data(Qt.UserRole)
         if i is None:                     # 这一行正在重画
             return
-        sb.setValue(self.dlg._qty(self.dlg.rows[i]))
+        sb.setValue(self.dlg._boxes(self.dlg.rows[i]))
         sb.selectAll()
 
     def setModelData(self, sb, model, idx):
@@ -1087,7 +1095,7 @@ class QtyDelegate(QStyledItemDelegate):
         sb.interpretText()
         i, q = idx.data(Qt.UserRole), sb.value()
         if i is not None:
-            QTimer.singleShot(0, lambda: self.dlg.set_qty(i, q))
+            QTimer.singleShot(0, lambda: self.dlg.set_boxes(i, q))
 
 
 class _CandSig(QObject):
@@ -1230,7 +1238,8 @@ class FillItemsDialog(QDialog):
                           "have": _ordered_pieces(r, t), "ordered": _ordered_pieces(r, t) / pk if pk else 0,
                           "pack": pk, "box": (_amt(r, t) or 0) * qty_step(r, t)})
         self.items = items
-        self.ctl.set_sort(3, True) if items else self.ctl.render()
+        self._add_moves(t, None)                 # 主订单里有、现在在别家订（或没订）的，这家也有报价
+        self.ctl.set_sort(3, True) if self.items else self.ctl.render()
         self._refresh_state()
         cached = md.cand_cache.get(t)
         if cached is not None:
@@ -1253,7 +1262,23 @@ class FillItemsDialog(QDialog):
         self._hide_note()
         self._add_new(t, res)
 
-    def _add_new(self, t, cands):
+    def _add_moves(self, t, price_map):
+        """主订单里已经有、但不在这家订的商品（分给了别家 / 这次没订）：也能在这里加，加了就整行改到这家订"""
+        import service as SV
+        have = {x["ean"] for x in self.items}
+        for m in SV.other_order_items(self.md.rows, self.md.assign, t, price_map):
+            if m["ean"] in have:
+                continue
+            have.add(m["ean"])
+            where = tr("在 {0} 订 {1:g} 箱", self.md.sup_name(m["cur"]), m["cur_boxes"] or 0) if m["cur"] else tr("没订")
+            self.items.append({"key": ("move", m["row"]), "move": m, "row": m["row"], "name": m["name"],
+                               "ean": m["ean"], "in_order": False, "where": where, "daily": m["daily"],
+                               "inv": m["inv"], "have": 0.0, "ordered": 0, "pack": m["pack"],
+                               "box": m["price"] * m["pack"]})
+
+    def _add_new(self, t, res):
+        cands, price = (res.get("new") or [], res.get("price")) if isinstance(res, dict) else (res, None)
+        self._add_moves(t, price)
         have = {x["ean"] for x in self.items}
         for c in cands:
             if c["ean"] in have:
@@ -1277,7 +1302,7 @@ class FillItemsDialog(QDialog):
         x = self.items[i]
         n = self.adds.get(x["key"], 0)
         daily = x.get("daily")
-        vals = [x["name"], x["ean"], tr("是") if x["in_order"] else "",
+        vals = [x["name"], x["ean"], tr("是") if x["in_order"] else x.get("where", ""),
                 f"{daily:.2f}" if daily else ("0" if daily is not None else ""),
                 f"{x['inv']:g}" if isinstance(x.get("inv"), (int, float)) else "",
                 SO.days_text(self._cover(x)) if daily is not None else "",
@@ -1324,6 +1349,11 @@ class FillItemsDialog(QDialog):
             else:
                 it.setFlags(it.flags() & ~Qt.ItemIsEditable)
         self.table.item(k, 0).setToolTip(f"{x['name']}\nEAN {x['ean']}")
+        if x.get("move"):
+            m = x["move"]
+            self.table.item(k, 2).setToolTip(
+                tr("主订单里有这个商品，现在在 {0} 订。在这里填箱数 = 改到这家订这么多箱（{0} 不再订）", self.md.sup_name(m["cur"]))
+                if m["cur"] else tr("主订单里有这个商品，这次没订。在这里填箱数 = 在这家订这么多箱"))
         n = self.adds.get(x["key"], 0)
         v = self._cover(x, n)
         if n and v is not None and v > self.limit:
@@ -1384,7 +1414,7 @@ class FillItemsDialog(QDialog):
         self.state.setText(txt)
         kind = "ok" if ok else "err"
         self.state.setStyleSheet(f"background:{T(kind + '_soft')}; color:{T(kind)};")
-        n_new = sum(1 for k in self.adds if k[0] == "ean")
+        n_new = sum(1 for k in self.adds if k[0] != "row")
         self.ok.setEnabled(bool(self.adds))
         self.ok.setText(tr("加进订单（{0} 个商品，其中新商品 {1} 个）", len(self.adds), n_new) if self.adds else tr("加进订单"))
 
@@ -1405,7 +1435,8 @@ class FillItemsDialog(QDialog):
         if ru is None:
             return
         c0, a0, _, _ = self._totals()
-        cands = [dict(x, key=x["key"]) for x in self.items if x.get("daily") is not None]
+        cands = [dict(x, key=x["key"]) for x in self.items if x.get("daily") is not None
+                 and not (x.get("move") or {}).get("cur")]      # 别家在订的不自动挪过来（会让那家不够起订量）
         res = suggest_items(cands, c0, a0, ru, self.limit, ignore_days)
         if not res["boxes"] and not res["ok"]:
             self._show_note(tr("加完库存都会超过 {0} 天（或者没有卖得动的商品），按销量推荐不出来。可以自己在「加（箱）」里填，或者不限天数推荐。", int(self.limit)),
@@ -1435,7 +1466,8 @@ class FillItemsDialog(QDialog):
         by = {x["key"]: x for x in self.items}
         self.result = {"target": self.rule()["target"],
                        "rows": {k[1]: n for k, n in self.adds.items() if k[0] == "row"},
-                       "new": [(by[k]["cand"], n) for k, n in self.adds.items() if k[0] == "ean" and k in by]}
+                       "new": [(by[k]["cand"], n) for k, n in self.adds.items() if k[0] == "ean" and k in by],
+                       "move": {k[1]: (n, by[k]["move"]) for k, n in self.adds.items() if k[0] == "move" and k in by}}
         self.accept()
 
 
@@ -1477,9 +1509,11 @@ class TransferSettingsDialog(QDialog):
 class ManualDialog(QDialog):
     """手动调整每个商品的供应商。确认后返回 self.result（{行号: 供应商}）"""
 
-    def __init__(self, parent, rows, rules, baseline, proposed, notes=None, edit_mode=False, ctx=None, labels=None):
+    def __init__(self, parent, rows, rules, baseline, proposed, notes=None, edit_mode=False, ctx=None, labels=None,
+                 excluded=()):
         super().__init__(parent)
         self.edit_mode = edit_mode
+        self.excluded = set(excluded or ())      # 选用的方案排除的批发商：「当前供应商」不能选它们
         # 可以最大化（用户 2026-11-28：修改分配要能放大全屏）
         self.setWindowFlags(self.windowFlags() | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
         # 供应商显示名称（MELONI / PETRILLO…），不显示报价文件名（formattato_059603 这种，用户 2026-11-28）
@@ -1498,6 +1532,8 @@ class ManualDialog(QDialog):
         self.resize(1180, 760)
         self.rows = [dict(r) for r in rows]      # 改数量时换成新的行，不动原来的
         self.qty_changed = {}                     # {行号: 新数量}（只在修改分配里能改）
+        self._start_qty = {r["row"]: self._qty(r) for r in self.rows}   # 打开窗口时的数量：和它不一样才算改了
+        self.price_added = {}                     # {行号: (供应商, 件价, 每箱件数)} 加商品凑单从报价补上的价格
         self.pieces_mode = any(r.get("pieces") is not None for r in rows)
         self.rules = rules
         self.baseline = dict(baseline)
@@ -1514,7 +1550,7 @@ class ManualDialog(QDialog):
         t.setStyleSheet("font-size:20px;")
         lay.addWidget(t)
         t.setToolTip(tr("点「当前供应商」那一格可以改成别的报价；点「{0}」那一格可以改数量（改成 0 = 这个商品不订）。上面的起订情况和采购总额会实时更新。确认后才会写入主订单和供应商文件。",
-                        tr("件数") if self.pieces_mode else tr("箱数")) if edit_mode else
+                        tr("箱数")) if edit_mode else
                      tr("点「当前供应商」那一格可以改成别的报价。上面的起订情况和采购总额会实时更新。确认后才会写入主订单和供应商文件。"))
         if notes:
             nb = Banner()
@@ -1575,12 +1611,13 @@ class ManualDialog(QDialog):
         bar.addWidget(exp)
         lay.addLayout(bar)
 
-        self.table = make_table([tr("行"), "EAN", "ARTICOLO", tr("件数") if self.pieces_mode else tr("箱数"),
+        self.table = make_table([tr("行"), "EAN", "ARTICOLO", tr("箱数"),
                                  tr("最低价供应商"), tr("件价"),
                                  tr("当前供应商"), tr("当前件价"), tr("比最低价多花 €"),
                                  tr("库存够卖（天）"), tr("订后够卖（天）"), tr("金额 €"), tr("要核对")],
                                 stretch_col=2, numeric_cols=(0, 3, 5, 7, 8, 9, 10, 11))
         self.has_stock = any(r.get("daily") is not None for r in self.rows)
+        self.table.horizontalHeaderItem(3).setToolTip(tr("在当前供应商订几箱（按这家的箱规）"))
         self.table.horizontalHeaderItem(9).setToolTip(tr("库存够卖 = 现在的库存按日均还能卖几天"))
         self.table.horizontalHeaderItem(10).setToolTip(tr("订后够卖 =（库存 + 这次从当前供应商订的件数）÷ 日均"))
         for c_ in (9, 10):
@@ -1601,8 +1638,8 @@ class ManualDialog(QDialog):
         if edit_mode:                                # 箱数：− / ＋ 点一下改 1，点中间照旧输入
             from erp_widgets import StepperDelegate
             self.qty_stepper = StepperDelegate.install(
-                self.table, 3, base=QtyDelegate(self), value=lambda idx: self._qty(self.rows[idx.data(Qt.UserRole)]),
-                on_step=lambda idx, q: idx.data(Qt.UserRole) is not None and self.set_qty(idx.data(Qt.UserRole), q))
+                self.table, 3, base=QtyDelegate(self), value=lambda idx: self._boxes(self.rows[idx.data(Qt.UserRole)]),
+                on_step=lambda idx, q: idx.data(Qt.UserRole) is not None and self.set_boxes(idx.data(Qt.UserRole), q))
         lay.addWidget(self.table, 1)
         from erp_widgets import TableSortFilter
         self.ctl = TableSortFilter(self.table, lambda: len(self.rows), self._text, self._fill_row,
@@ -1695,6 +1732,27 @@ class ManualDialog(QDialog):
         except (TypeError, ValueError):
             return 0.0
 
+    def _n_offers(self, r):
+        """能选的报价有几家（方案排除的不算）"""
+        cur = self.assign.get(r["row"])
+        return sum(1 for s, p in r["prices"].items() if p is not None and (s not in self.excluded or s == cur))
+
+    def _boxes(self, r, q=None):
+        """在当前供应商订几箱（界面上「箱数」列）：数量 q（默认这一行现在的数量）÷ 多订一箱要加的数量"""
+        from allocation_plan import qty_step
+        q = self._qty(r) if q is None else q
+        c = self.assign.get(r["row"])
+        st = qty_step(r, c) if c else 1.0
+        b = q / st if st else q
+        return round(b) if abs(b - round(b)) < 1e-6 else round(b, 2)
+
+    def set_boxes(self, i, b):
+        """界面上改「箱数」→ 换成这一行的数量（按件数订货 = 件数，数据库箱规 = 主订单的箱）"""
+        from allocation_plan import qty_step
+        r = self.rows[i]
+        c = self.assign.get(r["row"])
+        self.set_qty(i, max(0.0, float(b)) * (qty_step(r, c) if c else 1.0))
+
     def _fill_table(self):
         self.ctl.render()
 
@@ -1706,10 +1764,10 @@ class ManualDialog(QDialog):
         pb = r["prices"].get(b) if b else None
         pc = r["prices"].get(c) if c else None
         extra = (pc - pb) * q if (pb is not None and pc is not None) else None
-        n_offers = sum(1 for p in r["prices"].values() if p is not None)
+        n_offers = self._n_offers(r)
         d0, d1 = self._cover(r, c)
         _pcs, amount, flags = self._check(r, c)
-        return [str(r["row"]), r.get("ean", ""), r.get("articolo", ""), f"{q:g}",
+        return [str(r["row"]), r.get("ean", ""), r.get("articolo", ""), f"{self._boxes(r):g}",
                 self.sup_name(b) if b else tr("无报价"), fmt_unit(_unit(r, b), _pack(r, b)),
                 self.sup_name(c) if c else tr("无报价"), fmt_unit(_unit(r, c), _pack(r, c)),
                 f"{extra:+,.2f}" if extra else "", d0, d1, f"{amount:,.2f}" if c else "",
@@ -1751,12 +1809,12 @@ class ManualDialog(QDialog):
             it = self.table.item(k, 3)
             it.setFlags(it.flags() | Qt.ItemIsEditable)
             if "qty_orig" in r:
-                it.setText(f"{self._qty(r):g}  ✎")
+                it.setText(f"{self._boxes(r):g}  ✎")
                 it.setForeground(QColor(T("accent")))
                 f = it.font()
                 f.setBold(True)
                 it.setFont(f)
-                it.setToolTip(tr("改过：原来是 {0:g}。点击修改", float(r["qty_orig"] or 0)))
+                it.setToolTip(tr("改过：原来是 {0:g} 箱。点击修改", self._boxes(r, float(r["qty_orig"] or 0))))
             else:
                 it.setToolTip(tr("点击修改数量"))
         if n_offers > 1:
@@ -1816,7 +1874,8 @@ class ManualDialog(QDialog):
         if abs(q - self._qty(r)) < 1e-9:
             return
         self.rows[i] = set_row_qty(r, q)
-        if "qty_orig" in self.rows[i]:
+        # 和打开窗口时不一样就要重新写入（以前看 qty_orig：改回处理时的数量会被当成「没改」，2026-11-29）
+        if abs(q - self._start_qty.get(r["row"], q)) > 1e-9:
             self.qty_changed[r["row"]] = q
         else:
             self.qty_changed.pop(r["row"], None)
@@ -1868,6 +1927,16 @@ class ManualDialog(QDialog):
             i = idx.get(row)
             if i is not None:
                 self.set_qty(i, self._qty(self.rows[i]) + n * qty_step(self.rows[i], t))
+        for row, (n, m) in (dlg.result.get("move") or {}).items():   # 主订单里有、原来不在这家订的：整行改到这家
+            i = idx.get(row)
+            if i is None or not n:
+                continue
+            r = self.rows[i]
+            if m["from_quote"] or (r.get("unit") or {}).get(t) is None:
+                self.rows[i] = SV.with_supplier_price(r, t, m["price"], m["pack"])
+                self.price_added[row] = (t, m["price"], m["pack"])
+            self.assign[row] = t
+            self.set_boxes(i, n)
         heads = list((self.rows[0].get("prices") or {}).keys()) if self.rows else []
         nxt = max([r["row"] for r in self.rows] + [1]) + 1
         store = (self.ctx or {}).get("store")
@@ -1908,7 +1977,7 @@ class ManualDialog(QDialog):
                         out.append(dict(c, **d))
                     else:                                  # 数据库里没有（没有销量数据），也列出来，可以手动加
                         out.append(dict(c, name=c.get("desc") or "", daily=None, inv=None))
-                res = out
+                res = {"new": out, "price": price}
             except Exception as e:
                 file_logger.error(f"load candidates failed: {e}", exc_info=True)
                 res = e
@@ -1950,7 +2019,7 @@ class ManualDialog(QDialog):
     def _hidden(self, i):
         """搜索框和两个开关（表头的按列筛选另外算）"""
         r = self.rows[i]
-        n_offers = sum(1 for p in r["prices"].values() if p is not None)
+        n_offers = self._n_offers(r)
         text = self.filter.text().strip().lower()
         if self.only_check.isChecked():          # 只看要核对的：不管另外两个开关
             if not self._check(r, self.assign.get(r["row"]))[2]:
@@ -1978,6 +2047,7 @@ class ManualDialog(QDialog):
                 != QMessageBox.Yes:
             return
         self.result = dict(self.assign)
+        self.price_added = {k: v for k, v in self.price_added.items() if self.assign.get(k) == v[0]}
         # 加商品凑单新加的商品（数量改成 0 的不要了）；它们的数量跟着行走，不算「改了数量」
         self.new_rows = [r for r in self.rows if r["row"] not in self._orig_rows and self._qty(r) > 0]
         for r in self.rows:
@@ -6200,8 +6270,9 @@ class MainWindow(QMainWindow):
         snap = RS.load_snapshot(st.get("ordine_file") or "") if st.get("ordine_file") else None
         ctx = {"ordine_file": st.get("ordine_file"), "distribuire_path": st.get("distribuire_path"),
                "store": (snap or {}).get("store")} if st.get("distribuire_path") else None
+        excl = next((x.get("excluded") or [] for x in data.get("scenarios") or [] if x.get("chosen")), [])
         dlg = ManualDialog(self, st["rows"], st["rules"], st["baseline"], cur, edit_mode=True, ctx=ctx,
-                           labels=st.get("labels") or data.get("supplier_labels"))
+                           labels=st.get("labels") or data.get("supplier_labels"), excluded=excl)
         if not dlg.exec() or dlg.result is None:
             return
         new = dlg.result
@@ -6238,7 +6309,7 @@ class MainWindow(QMainWindow):
             try:
                 out, n = rewrite_assignment(data, new, sources, self.log,
                                             progress=lambda p, t: self.bridge.progress.emit(int(p), t), qty=qty,
-                                            new_rows=added)
+                                            new_rows=added, price_added=dict(dlg.price_added))
                 self.bridge.rewrite_done.emit((out, n, None))
             except Exception as e:
                 file_logger.error(f"rewrite failed: {e}", exc_info=True)

@@ -5562,5 +5562,15 @@ TRANSLATIONS = {
     '金额差很多': ('Amount far off', 'Importo molto diverso'),
     '门店入库，不是 BMS 仓库': ('Received at store, not BMS warehouse', 'Carico in negozio, non nel magazzino BMS'),
     'BMS 仓库没有这家供应商的入库，只有门店的入库（可能是分货后门店入的）：要人判断': ('No receipt from this supplier at the BMS warehouse, only at the stores (maybe loaded by the stores after splitting): needs a manual decision', 'Nessun carico di questo fornitore nel magazzino BMS, solo nei negozi (forse caricato dai negozi dopo la divisione): da valutare a mano'),
+    '在当前供应商订几箱（按这家的箱规）': ('Boxes ordered from the current supplier (its own box size)', 'Colli ordinati al fornitore attuale (suo formato collo)'),
+    '在 {0} 订 {1:g} 箱': ('{1:g} boxes at {0}', '{1:g} colli da {0}'),
+    '没订': ('Not ordered', 'Non ordinato'),
+    '主订单里有这个商品，现在在 {0} 订。在这里填箱数 = 改到这家订这么多箱（{0} 不再订）': ('This item is in the master order, currently ordered from {0}. Entering boxes here moves it to this supplier with that many boxes ({0} no longer orders it)', "Articolo già nell'ordine principale, ora ordinato da {0}. Inserendo i colli qui passa a questo fornitore con quei colli ({0} non lo ordina più)"),
+    '主订单里有这个商品，这次没订。在这里填箱数 = 在这家订这么多箱': ('This item is in the master order but not ordered this time. Entering boxes here orders that many boxes from this supplier', "Articolo già nell'ordine principale ma non ordinato questa volta. Inserendo i colli qui si ordinano da questo fornitore"),
+    '改过：原来是 {0:g} 箱。点击修改': ('Changed: was {0:g} boxes. Click to edit', 'Modificato: prima {0:g} colli. Clicca per modificare'),
+    '（方案已排除）': ('(excluded by scenario)', '(escluso dallo scenario)'),
+    '数量改过：原来 {0:g} {1}': ('Quantity changed: was {0:g} {1}', 'Quantità modificata: prima {0:g} {1}'),
+    '加商品凑单加的：{0:g} 件': ('Added to reach minimum order: {0:g} pcs', 'Aggiunto per il minimo d\'ordine: {0:g} pz'),
+    '修改分配里改过：原来是 {0:g} {1}': ('Changed in Edit allocation: was {0:g} {1}', 'Modificato in Modifica assegnazione: prima {0:g} {1}'),
     # ==== B 新加的翻译写在这一行上面 ====
 }
