@@ -1616,7 +1616,7 @@ def _reconcile_orders(ws, work, col_ord, index, order_input, want_f, manual_f, p
             desc = str(ws.cell(j, desc_col).value or "").strip() if desc_col else ""
             k = OE._key("" if isinstance(raw, str) and raw.startswith("=") else raw, desc, j)
             des = 0.0
-            if k in manual_f and k not in done_manual:
+            if k in manual_f and k not in done_manual and not OE.is_row_key(k):
                 des = float(manual_f[k] or 0)
                 done_manual.add(k)
         if abs(cur - des) < 1e-9:

@@ -211,13 +211,32 @@ def _read_boxes(path):
             want = {j: row for j, row in need}
             wsv = wv[title] if title in wv.sheetnames else wv.active
             for j, vrow in enumerate(wsv.iter_rows(min_row=min(want), max_row=max(want), values_only=True), min(want)):
-                if j in want:
+                if j in want and not _total_row(lay, want[j]):
                     n = _num(vrow[lay["box"] - 1] if lay["box"] <= len(vrow) else None) or 0.0
                     if n:
                         _add(items, lay, j, want[j], n, lambda row, c: row[c - 1] if c and 0 < c <= len(row) else None)
         finally:
             wv.close()
     return lay, items
+
+
+def _total_row(lay, row):
+    """
+    箱数格是公式、这一行又没条码也没名称 = 合计行（NEW GRIECO 报价最下面自带 =SUM(B2:B6772)）。
+    程序存的文件里公式没有结果，人在 Excel / WPS 里存过以后有了（2026-11-29 S.FILIPPO：合计 52 箱被当成一行
+    没条码的商品，同步进程序记成人手加的 50 箱，订单跟踪这张单算成 104 箱）→ 不是订货
+    """
+    def get(c):
+        return row[c - 1] if c and 0 < c <= len(row) else None
+    ean = clean_ean(get(lay["ean"]))
+    if isinstance(ean, str) and ean.startswith("="):
+        ean = ""
+    return not ean and not str(get(lay["desc"]) or "").strip()
+
+
+def is_row_key(k):
+    """没条码也没名称、只能按行号认的键（@行号）：认不出是什么商品，不当订货（见 _total_row）"""
+    return str(k).startswith("@")
 
 
 def _add(items, lay, j, row, n, get):
@@ -273,7 +292,7 @@ def expected(st, f):
             else:
                 want.pop(r["ean"], None)
     for k, v in ((st.get("manual") or {}).get(f) or {}).items():
-        if v:
+        if v and not is_row_key(k):                  # 以前把合计行记成了人手加的（@行号）：不算
             want[k] = float(v)
     return want
 
@@ -375,11 +394,14 @@ def plan(data, edits, store=None):
             item = {"ean": e["ean"], "price": e["price"], "pack": e.get("pack") or 1, "name": e["desc"]}
             new_rows.append(SV.make_added_row(nxt, item, n * float(e.get("pack") or 1), f, heads, store))
             nxt += 1
+        elif is_row_key(e["key"]):                  # 认不出是什么商品的行（合计行）：不记
+            continue
         elif n > 0:
             manual.setdefault(f, {})[e["key"]] = n
         else:
             (manual.get(f) or {}).pop(e["key"], None)
-    return qty, new_rows, {f: v for f, v in manual.items() if v}
+    return qty, new_rows, {f: {k: x for k, x in v.items() if not is_row_key(k)} for f, v in manual.items()
+                           if any(not is_row_key(k) for k in v)}
 
 
 def apply(data, edits, log, progress=None, store=None):
@@ -450,6 +472,7 @@ def _raw_state(store_dir):
 
 # ---- 订单跟踪读回 DETERSIVO 单的箱数、金额 ----
 _TOTALS = {}
+TOTALS_VER = 2      # 读法改了（2：合计行不算）→ 以前缓存的结果不用
 
 
 def _totals_cache_path():
@@ -473,7 +496,7 @@ def _load_totals():
 def file_totals(path):
     """订单文件现在一共几箱、多少钱（箱 × 每箱件数 × 件价；有一行没有价格 → 金额 None）。按文件大小 + 修改时间缓存"""
     s = os.stat(path)
-    key = f"{os.path.normcase(os.path.abspath(path))}|{s.st_size}|{s.st_mtime_ns}"
+    key = f"{os.path.normcase(os.path.abspath(path))}|{s.st_size}|{s.st_mtime_ns}|{TOTALS_VER}"
     cache = _load_totals()
     if key in cache:
         c, a = cache[key]
