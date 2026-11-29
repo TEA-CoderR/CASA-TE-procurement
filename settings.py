@@ -116,6 +116,7 @@ def app_dir():
 
 
 SETTINGS_PATH = os.path.join(app_dir(), "settings.json")
+_REAL_PATH = SETTINGS_PATH                # 程序文件夹里真实的设置（测试绝不能写它，见 save_settings）
 
 
 def load_settings():
@@ -162,12 +163,39 @@ def save_settings(data):
         out = credentials.strip_for_file(data)
     except Exception:
         out = data
+    path = SETTINGS_PATH
+    if os.environ.get("PYTEST_CURRENT_TEST") and os.path.abspath(path) == os.path.abspath(_REAL_PATH):
+        return False                      # 测试里不写真实设置（2026-11-29：测试盖掉过用户的邮箱 / 文件夹设置）
     try:
-        with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
-            json.dump(out, f, ensure_ascii=False, indent=2)
+        text = json.dumps(out, ensure_ascii=False, indent=2)
+    except (TypeError, ValueError):
+        return False
+    try:
+        _backup_if_shrinking(path, out)
+        tmp = path + ".tmp"               # 先写临时文件再换：写到一半断电 / 闪退也不会留下空文件
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        os.replace(tmp, path)
         return True
     except OSError:
         return False
+
+
+BACKUP_NAME = "settings.backup.json"
+
+
+def _backup_if_shrinking(path, out):
+    """要写的设置比文件里少了好几项（被残缺的设置盖）→ 先把原文件留一份 settings.backup.json，能找回来"""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            old = json.load(f)
+    except (OSError, ValueError):
+        return
+    if not isinstance(old, dict):
+        return
+    if len([k for k in old if k not in out]) >= 3:
+        import shutil
+        shutil.copyfile(path, os.path.join(os.path.dirname(path), BACKUP_NAME))
 
 
 def match_rules(rules, supplier_headers, labels=None):
