@@ -935,6 +935,7 @@ def feedback_for(list_lines, rows):
     rows = 检查清单的行（store / ean / fbox / repl）；清单里有、检查里找不到的写 0 箱"""
     final = {}
     row_of = {}
+    subs = {}
     for x in rows:
         e = _ean(x.get("ean"))
         got = _store_boxes(x)
@@ -946,12 +947,16 @@ def feedback_for(list_lines, rows):
         if old and old not in final:
             final[old] = got
             row_of.setdefault(old, x)
+            if e:                                   # Griglia 替代商品：门店往期页面写「Al suo posto: …」（2026-11-29）
+                subs[old] = {"subEan": e, "subName": str(x.get("name") or "")[:120]}
     lines = {}
     for e, asked in (list_lines or {}).items():
         if asked <= 0:
             continue
         got = final.get(_ean(e), 0)
         lines[e] = {"boxes": got}
+        if _ean(e) in subs:
+            lines[e].update(subs[_ean(e)])
         note = office_note(row_of.get(_ean(e)), asked, got)
         if note:
             lines[e]["note"] = note

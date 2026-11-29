@@ -1432,6 +1432,7 @@ def run_process(ordine_file, eliminare_path, distribuire_path, log, progress=Non
             log(tr("⚠ 调货单生成失败：{0}", e))
     _save_history(summary, log, settings.get("history_keep_days", 180))
     save_state(summary)
+    _publish_store_result(summary, log, settings)
     return summary
 
 
@@ -1470,6 +1471,15 @@ def _save_history(summary, log, keep_days=None, update=False):
 def _state_path(ordine_file):
     root = os.path.dirname(os.path.dirname(ordine_file))
     return os.path.join(root, "_备份", "last_allocation.json")
+
+
+def _publish_store_result(summary, log, settings=None):
+    """门店用扫码枪清单的：把这次比价的结果写回平台（门店扫码枪往期订货页面看得到，后台做，失败只记日志）"""
+    try:
+        import commands
+        commands.publish_store_result_later(summary, log=log, settings=settings)
+    except Exception as e:
+        log(tr("⚠ {0}", e))
 
 
 def save_state(summary):
@@ -2524,6 +2534,7 @@ def rewrite_assignment(data, new_assign, new_sources, log, progress=None, force=
         log(tr("⚠ 订单文件夹没生成：{0}", e))
     _save_history(out, log, update=True)
     save_state(out)
+    _publish_store_result(out, log)
     log(tr("[完成] 修改分配已写入"))
     P(100, tr("修改分配已写入"))
     return out, len(changed)

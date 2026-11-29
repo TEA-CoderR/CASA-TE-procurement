@@ -440,6 +440,37 @@ def audit(actor, via, command, detail=None, result=None):
         pass
 
 
+# ===================================================================== 门店扫码枪：往期订货反馈
+def publish_store_result(settings, summary, log=print, actor=None, via="desktop", session=None):
+    """比价 / 修改分配存好以后：把每个商品在哪家订的、订了几件、没订到的原因写回这家店的扫码枪清单
+    （门店扫码枪「Ordini passati」看得到）。写不了只记日志，不影响比价。返回写了几个商品"""
+    import store_feedback as SF
+    try:
+        n = SF.publish(settings, summary, log=log, session=session)
+    except Exception as e:
+        log(f"⚠ 扫码枪清单的比价结果没写回平台：{e}")
+        return 0
+    if n:
+        audit(actor, via, "publish_store_result", {"history_id": (summary or {}).get("history_id"),
+                                                   "main_file": (summary or {}).get("main_file")}, {"lines": n})
+    return n
+
+
+def publish_store_result_later(summary, log=print, settings=None):
+    """service 里比价存好以后调：放后台线程（连不上平台不拖慢比价）"""
+    import threading
+    if os.environ.get("PYTEST_CURRENT_TEST"):        # 跑测试时别连真的平台
+        return
+
+    def run():
+        try:
+            from settings import load_settings
+            publish_store_result(settings or load_settings(), summary, log=log)
+        except Exception as e:
+            log(f"⚠ 扫码枪清单的比价结果没写回平台：{e}")
+    threading.Thread(target=run, name="store-result", daemon=True).start()
+
+
 # ===================================================================== 订单跟踪
 def tracking_store(settings, me=None):
     """打开共享的订单跟踪（没设置文件夹抛错）"""
