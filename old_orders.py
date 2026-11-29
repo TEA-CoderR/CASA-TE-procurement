@@ -5,12 +5,26 @@
     （收货记录写「入库记录（历史补登）」+ 入库日期 / 行数 / 件数 / 金额，不冒充哪个卸货人）；
   · 查不到 → 列出来，人决定取消订单还是继续跟踪（继续跟踪的记 old_ok，以后不再列）。
 以后新的单照旧要门店的人点「确认收货」、选卸货人（用户：到货一定要人标、要有收货人），这里只清以前的旧账。不依赖界面。
+
+2026-11-29 用户「超期列表还剩这么多没处理」，补了：
+  · 这个月下的、已经超期的单也查（以前只查这个月以前的）；
+  · BMS 凑单每家店那一份按它自己的门店查（货多半直接送门店），门店查不到再查仓库；
+  · 供应商名：括号前那段也算（FHP(GIMI) → FHP DI R. FREUDENBERG）、拼错一两个字母也算（Centuty = CENTURY）；
+  · 已经登记到货的单用掉的那车货不再分给别的单；
+  · 入库金额和订单差很多（< 一半 或 > 2 倍）→ 标出来、默认不勾；
+  · 查不到的写出「这家店最后一次收到这家供应商的货」是哪天，备注写了取消 / 关门的默认勾上去取消。
 """
 from datetime import date, datetime, timedelta
+
+import difflib
+import re
 
 import order_tracking as OT
 
 MATCH_DAYS = 60                 # 下单以后多少天内的入库算这张单的
+LOOK_BACK = 180                 # 查不到时往回找「最后一次送货」最多看多少天
+AMOUNT_FAR = 2.0                # 入库金额 / 订单金额 超过 2 倍或不到一半 → 金额差很多，要人看
+CANCEL_WORDS = re.compile(r"取消|关门|不做了|不要了|annull|cancel|chius", re.I)
 BY = "入库记录（历史补登）"
 ARRIVAL_TYPES = ("CA",)         # 供应商送货（调货 CI / UI 不算到货）
 STORE_NEG = {"1": 1, "2": 2, "3": 3, "4": 4, "5": 5, "BMS": 0}
@@ -22,18 +36,23 @@ def default_before(today=None):
     return date(t.year, t.month, 1)
 
 
-def candidates(st, before, rows=None):
-    """还开着、下单日期在 before 以前、没被标过「继续跟踪」的单（DETER、待登记、作废的不算）"""
+def candidates(st, before, rows=None, overdue=True):
+    """
+    还开着、没被标过「继续跟踪」的单：下单日期在 before 以前，或者（overdue=True）已经超期的（DETER、待登记、作废的不算）。
+    BMS 凑单：看每家店那一份自己的状态（界面上它跟着 BMS 单显示，已经到了的也显示「部分到货」），BMS 单本身不列。
+    """
     rows = rows if rows is not None else OT.rows(st)
     out = []
     for r in rows:
-        if r.get("share"):                    # BMS 凑单每家店那一份：跟着 BMS 单查（货进 BMS 仓库）
+        if r.get("group"):                    # BMS 凑单那张总单：看它下面每家店那一份
             continue
-        if r["status"] not in OT.OPEN or not r["date"] or r["date"] >= before:
+        o = st.orders.get(r["id"]) or {}
+        s = OT.status(o) if r.get("share") else r["status"]
+        if s not in OT.OPEN or not r["date"] or o.get("old_ok"):
             continue
-        if (st.orders.get(r["id"]) or {}).get("old_ok"):
+        if r["date"] >= before and not (overdue and r.get("overdue")):
             continue
-        out.append(r)
+        out.append(dict(r, status=s) if s != r["status"] else r)
     return sorted(out, key=lambda r: (r["date"], r["supplier"]))
 
 
@@ -41,21 +60,73 @@ def _like(a, b):
     return a == b or (len(a) >= 4 and len(b) >= 4 and (a in b or b in a))
 
 
+def _head(raw):
+    """FHP(GIMI) / FHP (VILEDA) → FHP：括号前那段（同一家供应商不同品牌的单）"""
+    h = str(raw or "").split("(")[0]
+    return OT.sup_key(h) if h.strip() and h != str(raw or "") else ""
+
+
+def _close(a, b):
+    """拼错一两个字母：Centuty = CENTURY ITALIA（比数据库名字的第一个词）"""
+    if min(len(a), len(b)) < 5 or a[:3] != b[:3]:
+        return False
+    return difflib.SequenceMatcher(None, a, b[:len(a) + 1]).ratio() >= 0.8
+
+
 def supplier_ids(rows, db_names):
-    """订单跟踪的供应商（合并后的键）→ 数据库供应商编号 [..]（名字去掉 SRL / SPA 后一样，或一个包含另一个）"""
-    keys = {r["sup_key"] for r in rows}
-    dbk = [(int(i), OT.sup_key(n)) for i, n in (db_names or {}).items() if n]
+    """
+    订单跟踪的供应商（合并后的键）→ 数据库供应商编号 [..]：
+    名字去掉 SRL / SPA 后一样，或一个包含另一个；括号前那段是数据库名字的开头（FHP(GIMI) → FHP DI R. FREUDENBERG）；
+    只差一两个字母（Centuty → CENTURY ITALIA）。几种都对上的都算，真正对哪一家看入库记录。
+    """
+    dbk = [(int(i), OT.sup_key(n), OT.sup_key(str(n).split()[0]) if str(n).split() else "")
+           for i, n in (db_names or {}).items() if n]
+    raw = {}
+    for r in rows:
+        raw.setdefault(r["sup_key"], set()).update({r.get("raw_supplier") or "", r.get("supplier") or ""})
     out = {}
-    for k in keys:
-        exact = [i for i, n in dbk if n == k]
-        out[k] = exact or [i for i, n in dbk if _like(k, n)]
+    for k, names in raw.items():
+        exact = [i for i, n, _w in dbk if n == k]
+        got = set(exact or [i for i, n, _w in dbk if _like(k, n)])
+        for h in {_head(x) for x in names} - {""}:
+            if len(h) >= 3:
+                got.update(i for i, n, _w in dbk if n == h or n.startswith(h))
+        if not got:
+            got.update(i for i, _n, w in dbk if _close(k, w))
+        out[k] = sorted(got)
     return out
 
 
-def match(rows, receipts, sup_ids, days=MATCH_DAYS):
+def _neg_of(r):
+    return STORE_NEG.get(str(r["store"]))
+
+
+def claimed(rows, sup_ids, days=1):
+    """已经登记到货的单用掉的那几车货：{(数据库供应商, 门店号, 那天)}（到货日期前后 days 天）"""
+    out = set()
+    for r in rows:
+        if r.get("status") != "arrived" or not r.get("arrived"):
+            continue
+        neg = _neg_of(r)
+        if neg is None:
+            continue
+        for sid in sup_ids.get(r["sup_key"]) or []:
+            for d in range(-days, days + 1):
+                out.add((int(sid), neg, r["arrived"] + timedelta(days=d)))
+    return out
+
+
+def far(r, x):
+    """入库金额和订单金额差很多（订单有金额、入库有金额才比）"""
+    a, v = float(r.get("amount") or 0), float(x.get("v") or 0)
+    return bool(a > 0 and v > 0 and (v > a * AMOUNT_FAR or v < a / AMOUNT_FAR))
+
+
+def match(rows, receipts, sup_ids, days=MATCH_DAYS, used=None):
     """
     receipts = [{"sup": 数据库供应商编号, "neg": 门店号, "day": date, "n": 行数, "q": 件数, "v": 金额}]（一天一家一行）
     每张单找下单当天到 days 天内、最早那次入库；同一次入库只给一张单（按下单日期先后分，免得两张单都算到同一车货上）。
+    used：已经算给别的单（已登记到货）的那几车，不再用。BMS 凑单每家店那一份：自己门店找不到再找仓库。
     返回 {单号: 那次入库}
     """
     by = {}
@@ -63,24 +134,35 @@ def match(rows, receipts, sup_ids, days=MATCH_DAYS):
         by.setdefault((int(x["sup"]), int(x["neg"])), []).append(x)
     for v in by.values():
         v.sort(key=lambda x: x["day"])
-    used, out = set(), {}
+    used, out = set(used or ()), {}
     for r in sorted(rows, key=lambda r: r["date"]):
-        neg = STORE_NEG.get(str(r["store"]))
+        neg = _neg_of(r)
         if neg is None:
             continue
+        negs = [neg] + ([0] if r.get("share") and neg != 0 else [])
         best = None
-        for sid in sup_ids.get(r["sup_key"]) or []:
-            for x in by.get((int(sid), neg), []):
-                k = (int(sid), neg, x["day"])
-                if k in used or x["day"] < r["date"] or x["day"] > r["date"] + timedelta(days=days):
-                    continue
-                if best is None or x["day"] < best[1]["day"]:
-                    best = (k, x)
+        for g in negs:
+            for sid in sup_ids.get(r["sup_key"]) or []:
+                for x in by.get((int(sid), g), []):
+                    k = (int(sid), g, x["day"])
+                    if k in used or x["day"] < r["date"] or x["day"] > r["date"] + timedelta(days=days):
+                        continue
+                    if best is None or x["day"] < best[1]["day"]:
+                        best = (k, x)
+                    break
+            if best:
                 break
         if best:
             used.add(best[0])
             out[r["id"]] = dict(best[1], sup=best[0][0])
     return out
+
+
+def last_receipt(r, receipts, ids):
+    """这家店（BMS = 仓库）在下单以前 / 以后最后一次收到这家供应商的货：入库 或 None"""
+    neg, ids = _neg_of(r), {int(i) for i in ids or []}
+    xs = [x for x in receipts if int(x["sup"]) in ids and int(x["neg"]) == neg]
+    return max(xs, key=lambda x: x["day"]) if xs else None
 
 
 def query_receipts(db, sup_ids, since):
@@ -111,23 +193,37 @@ def query_receipts(db, sup_ids, since):
     return out
 
 
-def check(st, db, before, log=print):
-    """查一遍 → {"found": [(行, 入库)], "none": [行], "no_supplier": [行]}"""
+def check(st, db, before, log=print, today=None):
+    """
+    查一遍 → {"found": [(行, 入库)], "none": [(行, 最后一次送货 或 None)], "no_supplier": [行]}
+    found 里金额差很多的入库带 far=True；none 里备注写了取消 / 关门的带 cancel_hint=True（行里）
+    """
     import reorder_service as R
-    rows = candidates(st, before)
+    all_rows = OT.rows(st, today=today)
+    rows = candidates(st, before, all_rows)
     if not rows:
         return {"found": [], "none": [], "no_supplier": []}
     names = R.supplier_names(db)
     ids = supplier_ids(rows, names)
-    since = min(r["date"] for r in rows)
+    since = min(r["date"] for r in rows) - timedelta(days=LOOK_BACK)
     rec = query_receipts(db, ids, since)
-    got = match(rows, rec, ids)
+    arrived = [dict(r, status="arrived") for r in all_rows                 # BMS 凑单每家店那一份看它自己的状态
+               if r["sup_key"] in ids and not r.get("group")
+               and OT.status(st.orders.get(r["id"]) or {}) == "arrived"]
+    got = match(rows, rec, ids, used=claimed(arrived, ids))
     found = [(r, got[r["id"]]) for r in rows if r["id"] in got]
     no_sup = [r for r in rows if r["id"] not in got and not ids.get(r["sup_key"])]
-    none = [r for r in rows if r["id"] not in got and ids.get(r["sup_key"])]
+    none = [(dict(r, cancel_hint=bool(CANCEL_WORDS.search(r.get("note") or ""))),
+             last_receipt(r, rec, ids.get(r["sup_key"])))
+            for r in rows if r["id"] not in got and ids.get(r["sup_key"])]
     for r, x in found:
         x["sup_name"] = names.get(int(x["sup"]), "")
-    log(f"[订单跟踪] 历史未结订单 {len(rows)} 张：查得到入库 {len(found)} 张，查不到 {len(none)} 张，"
+        x["far"] = far(r, x)
+    for r, x in none:
+        if x:
+            x["sup_name"] = names.get(int(x["sup"]), "")
+    log(f"[订单跟踪] 历史未结 / 超期订单 {len(rows)} 张：查得到入库 {len(found)} 张"
+        f"（金额差很多 {sum(1 for _r, x in found if x['far'])}），查不到 {len(none)} 张，"
         f"数据库里对不上供应商 {len(no_sup)} 张")
     return {"found": found, "none": none, "no_supplier": no_sup}
 
