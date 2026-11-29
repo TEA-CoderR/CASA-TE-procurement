@@ -2,7 +2,8 @@
 批发商比价 → Griglia（2026-10-28）：我们的 DETERSIVI 总表和这周批发商报价对比（数据见 griglia.py）。
   上面：Griglia 文件 · 换 Griglia / 打开文件夹 / 刷新 / 导出 Excel
   总览（GridPanel，一个外框）：还在做的占几成 · 要看的四样（点了跳到表）· 每家批发商几个最便宜（点了价格表只看这家）
-  标签页：都不做了 / 新品（至少几家在做）/ 价格 / 价格可疑，每张表都能点表头排序、右键表头筛选、搜索
+  标签页：都不做了 / 新品（至少几家在做）/ 价格 / 价格可疑 / 时间线，每张表都能点表头排序、右键表头筛选、搜索
+  时间线（2026-11-29）：停售 / 新品 / 重新出现是哪天的（griglia_timeline.py）；停售的又有报价了 → 提醒
 """
 import os
 import shutil
@@ -276,11 +277,11 @@ class GridPanel(QWidget):
         self.k_cov.set_tone(tone)
         self.k_cov.set("—" if s is None else f"{s:.0%}", None,
                        sub=tr("{0:,} / {1:,} 个商品 · {2} 家报价", ov["covered"], ov["grid"], n_sup))
-        for k, (label, val, tone, tab, tip) in zip(self.kpis, stats):
+        for k, (label, val, tone, tab, tip, *more) in zip(self.kpis, stats):
             k.cap.setText(label + "  ⓘ")
             k.cap.setToolTip(tip)
-            k.setToolTip(tr("点一下：看「{0}」那张表", label))
-            k.set(val, self.ui.T(tone) if val not in ("0", "—") else None, sub=tr("点开看明细"))
+            k.setToolTip(tr("点一下：看「{0}」那张表", label) if not more else more[1])
+            k.set(val, self.ui.T(tone) if val not in ("0", "—") else None, sub=more[0] if more else tr("点开看明细"))
         self._tabs_of = [st[3] for st in stats]
         self.card.set_title(tr("这周各家批发商（{0}）", len(ov["sups"])))
         self.chart.set(ov["sups"], sel)
@@ -297,7 +298,7 @@ class GridPanel(QWidget):
 
 # 每列默认宽度（按列编号；批发商价格列没写 = 84）。用户拖过的宽度记在设置里，优先用
 _WIDTHS = {1: 130, 2: 330, 3: 80, 4: 120, 5: 170, 6: 170, 7: 130, 8: 210, 9: 170, 10: 84, 11: 150, 12: 72,
-           13: 84, 14: 120, 15: 76, 16: 130, 17: 84, 18: 96}
+           13: 84, 14: 120, 15: 76, 16: 130, 17: 84, 18: 96, 19: 140, 20: 140, 21: 140, 22: 90, 23: 360, 24: 220}
 # 默认藏起来的列（右键表头「显示哪些列…」可以打开）：编号、品牌、部门
 # （条码、小类以前也藏着；2026-11-02 用户：为什么没有条码列 / 要三个类 → 默认显示，见 _show_once）
 _HIDDEN = (3, 4, 11)
@@ -340,6 +341,7 @@ class GrigliaPage:
         self._loaded_once = False
         self._labels, self._price_fids = [], []
         self.panel = None
+        self.grid_cache, self._tl_names = None, {}
 
     # ---------- 界面 ----------
     def build(self):
@@ -420,14 +422,23 @@ class GrigliaPage:
         self._repl_ready = threading.Event()
         self._repl_ready.set()
         # 四张表的列跟着这周的批发商变（每家一列价格），统计完再建；列可以拖动换位置，记在设置里
-        self.t_gone = self.t_new = self.t_price = self.t_odd = None
+        self.t_gone = self.t_new = self.t_price = self.t_odd = self.t_tl = None
+        self.tl_kind = QComboBox()
+        for text, key in ((tr("全部变化"), None), (tr("停售"), "gone"), (tr("新品"), "new"), (tr("重新出现"), "back")):
+            self.tl_kind.addItem(text, key)
+        self.tl_kind.setToolTip(tr("只看一种变化"))
+        self.tl_bar = QWidget()
+        tb = QHBoxLayout(self.tl_bar)
+        tb.setContentsMargins(0, 0, 0, 0)
+        tb.addWidget(self.tl_kind)
         self.boxes = []
-        for _ in range(4):
+        for _ in range(5):
             bx = QWidget()
             QVBoxLayout(bx).setContentsMargins(0, 0, 0, 0)
             self.boxes.append(bx)
-        for bx, text in zip(self.boxes, (tr("停售"), tr("新品"), tr("价格"), tr("价格可疑"))):
+        for bx, text in zip(self.boxes, (tr("停售"), tr("新品"), tr("价格"), tr("价格可疑"), tr("时间线"))):
             self.tabs.addTab(bx, text)
+        self.tabs.setTabToolTip(4, tr("每个商品哪天停售、哪天第一次出现在报价里、停售后哪天又有批发商报价了（每次刷新统计时记一次变化）"))
         self.tabs.setTabToolTip(3, tr("报价表里明显写错的价格（低于 €0.05，或比别家中间价低 70% 以上，多半是箱价 / 件价搞混）：不拿来比最低价，请找供应商确认"))
         card.v.addWidget(self.tabs, 1)
         card.setMinimumHeight(600)
@@ -445,6 +456,8 @@ class GrigliaPage:
         return w
 
     def _go_tab(self, k):
+        if k == 4 and self.t_tl is not None:          # 从「停售」卡的红字过来：只看重新出现的
+            self.tl_kind.setCurrentIndex(self.tl_kind.findData("back"))
         self.tabs.setCurrentIndex(k)
         self.scroll.ensureWidgetVisible(self.tabs, 0, 40)
 
@@ -538,6 +551,8 @@ class GrigliaPage:
                 seen, fresh = G.track(seen, quotes, today)
                 G.save_seen_all(sp, seen, shared)
                 st = G.stats(grid, quotes, fresh if hist else None)
+                self.grid_cache = grid["items"]
+                self._timeline(st, quotes, seen, today, shared)
                 import griglia_replace as GR
                 GR.set_shared((self.settings.get("griglia") or {}).get("source") or "")
                 done = GR.done_eans(GR.load_done(os.path.dirname(grid["path"])), grid)   # 加过替代品的：不再算「都不做了」
@@ -614,9 +629,92 @@ class GrigliaPage:
         self.tabs.setTabText(1, tr("新品"))
         self.tabs.setTabText(2, tr("价格（{0:,}）", len(st["prices"])))
         self.tabs.setTabText(3, tr("价格可疑（{0}）", len(st["odd"])))
+        nb = len(st.get("back") or ())
+        self.tabs.setTabText(4, tr("时间线 · {0} 个重新出现", nb) if nb else tr("时间线"))
+        res = st.get("tl_res") or {}
+        if res.get("skipped") and hasattr(self.win, "log"):
+            self.win.log(tr("⚠ 这次没有 {0} 的报价（上次有）：这次不记新的停售，免得它的商品全部算成停售", "、".join(res["skipped"])))
+        if res.get("back"):
+            names = [self._name_of(e) for e in res["back"]]
+            msg = tr("⚠ {0} 个停售的商品又有批发商报价了：{1}（在「时间线」里看）", len(names),
+                     "、".join(n for n in names[:3] if n) + ("…" if len(names) > 3 else ""))
+            if hasattr(self.win, "log"):
+                self.win.log(msg + "\n" + "\n".join(f"  {e}  {self._name_of(e)}" for e in res["back"]))
+            self.win.show_toast(msg)
         self._build_tables(labels)
         self._show_panel()
         self.stack.setCurrentIndex(1)
+
+    # ---------- 时间线 ----------
+    def _timeline(self, st, quotes, seen, today, shared):
+        """
+        后台线程里：更新停售 / 新品时间线（griglia_timeline），结果放进 st：
+          gone 每行 gone_at（哪天停售）、new 每行 first_at（哪天第一次出现）、
+          timeline（时间线表的行）、back（最近重新出现的）、tl_res（这次新记的变化）
+        时间线出错不影响别的统计（只记日志）
+        """
+        import griglia_timeline as TL
+        from settings import app_dir
+        try:
+            path = os.path.join(app_dir(), "cache", "griglia", "timeline.json")
+            tl = TL.load_all(path, shared)
+            offered = set()
+            for qs in quotes.values():
+                offered.update(qs)
+            res = {}
+            if quotes:                                  # 一份报价都没读到：不记（否则全部算停售）
+                gone = {x["ean"]: {"name": x.get("name"), "supplier": x.get("supplier") or x.get("supplier_fill")}
+                        for x in st["gone"]}
+                tl, res = TL.update(tl, today, list(quotes), offered, gone,
+                                    {x["ean"]: list(x.get("prices") or ()) for x in st["new"]}, seen)
+                TL.save_all(path, tl, shared)
+            items = tl.get("items") or {}
+            for x in st["gone"]:
+                x["gone_at"] = TL.last_of(items.get(x["ean"]), TL.GONE)
+            for x in st["new"]:
+                x["first_at"] = TL.first_of(items.get(x["ean"]), TL.NEW)
+            names, now = {}, {}
+            for x in st["new"] + st["prices"]:
+                names[x["ean"]] = x.get("name")
+                now[x["ean"]] = "、".join(sorted(x.get("prices") or ()))
+            for e, it in (self.grid_cache or {}).items():
+                names.setdefault(e, it.get("name"))
+            rows = []
+            for r in TL.events(tl, names):
+                if r["kind"] == TL.NEW and r["flag"] == "before":
+                    continue                            # 开始记录前就有的新品不算变化（几千个），只在新品表里写「以前」
+                r["now"] = now.get(r["ean"], "")
+                r["note"] = self._tl_note(r)
+                rows.append(r)
+            st["timeline"], st["tl_res"] = rows, res
+            st["back"] = TL.recent_back(tl, today)
+            self._tl_names = names
+        except Exception as e:
+            self.sig.log.emit(tr("⚠ Griglia 时间线没更新：{0}", e))
+            st.setdefault("timeline", [])
+            st.setdefault("back", {})
+
+    def _tl_note(self, r):
+        if r["kind"] == "back" and r.get("gone_since"):
+            from datetime import date
+            d0, flag = r["gone_since"]
+            days = (date.fromisoformat(r["date"]) - date.fromisoformat(d0)).days
+            return tr("{0} 停售，停了 {1} 天", self._date_text([d0, "gone", flag]), days)
+        if r["flag"] == "before" and r["kind"] == "gone":
+            return tr("开始记录之前就停售了")
+        return ""
+
+    def _date_text(self, v):
+        """时间线的 [日期, 种类, 记号] → 「27/11/2026」「约 15/11/2026」「28/10/2026 以前」"""
+        if not v or not v[0]:
+            return ""
+        y, m, d = v[0].split("-")
+        t = f"{d}/{m}/{y}"
+        return tr("约 {0}", t) if v[2] == "est" else tr("{0} 以前", t) if v[2] == "before" else t
+
+    def _name_of(self, e):
+        it = ((self.grid or {}).get("items") or {}).get(e) or {}
+        return it.get("name") or (getattr(self, "_tl_names", None) or {}).get(e) or e
 
     def _show_panel(self):
         import griglia as G
@@ -624,7 +722,14 @@ class GrigliaPage:
         st, grid = self.st, self.grid
         nf = sum(1 for x in st["new"] if x["fresh"])
         moved = sum(1 for x in st["prices"] if x["moved"])
-        stats = [(tr("停售"), f"{len(st['gone']):,}", "err", 0, tr("Griglia 里有、这周所有批发商报价里都没有")),
+        nb = len(st.get("back") or ())
+        gone_card = (tr("停售"), f"{len(st['gone']):,}", "err", 0, tr("Griglia 里有、这周所有批发商报价里都没有"))
+        if nb:                                         # 停售的又有报价了：卡片下面红字提醒，点了看时间线里的这几个
+            gone_card = gone_card[:3] + (4, gone_card[4] + tr("；红字 = 以前停售、最近 {0} 天又有批发商报价了", 14),
+                                         f"<span style='color:{self.ui.T('err')}; font-weight:600'>"
+                                         + tr("{0} 个重新出现", nb) + "</span>",
+                                         tr("点一下：看重新出现的商品"))
+        stats = [gone_card,
                  (tr("新上架"), f"{nf:,}" if st["history"] else "—", "accent", 1,
                   tr("批发商报价里第一次出现、Griglia 里没有的商品（和以前读过的报价比，30 天内）。第一次统计只是记下现在有哪些，下次换了新报价才有")),
                  (tr("最低价换了供应商"), f"{moved:,}", "warn", 2, tr("现在最便宜的批发商不是 Griglia 里登记的那家")),
@@ -665,7 +770,7 @@ class GrigliaPage:
         import settings as ST
         import product_images as PI
         from PySide6.QtWidgets import QHeaderView
-        numeric = tuple(c for c, col in enumerate(cols) if col[2] != "txt")
+        numeric = tuple(c for c, col in enumerate(cols) if col[2] not in ("txt", "date"))
         tab = _Tab(self, [col[1] for col in cols], numeric=numeric, extra=extra)
         t = tab.t
         # 排版（用户：别挤成一团）：每列固定一个合适的默认宽度、可以拖；名称列左边画商品图（条码取第 0 列），行高跟着图
@@ -689,6 +794,9 @@ class GrigliaPage:
                 if kind == "txt":
                     r.append(str(v or ""))
                     k.append(str(v or "").lower())
+                elif kind == "date":                       # v = 时间线的 [日期, 种类, 记号]：显示日 / 月 / 年，按日期排
+                    r.append(self._date_text(v))
+                    k.append((v[0] + ("0" if v[2] == "before" else "1")) if v else "")
                 else:
                     r.append("" if v is None else _p(v) if kind == "price" else f"{v:+.1f}" if kind == "pct" else str(v))
                     k.append(v if isinstance(v, (int, float)) else 0)
@@ -735,7 +843,8 @@ class GrigliaPage:
                                     # Griglia 没写供应商的：用 Griglia 里最便宜的批发商价格推出来的那家，和别的行一样写（用户 11-20）
                                     [(9, tr("Griglia 供应商"), "txt",
                                       lambda x: x.get("supplier") or x.get("supplier_fill") or x.get("wholesaler"), None),
-                                     (10, tr("Griglia 价"), "price", lambda x: x.get("best") or x.get("price"), None)],
+                                     (10, tr("Griglia 价"), "price", lambda x: x.get("best") or x.get("price"), None),
+                                     (19, tr("停售时间"), "date", lambda x: x.get("gone_at"), None)],
                                     st["gone"], extra=self.gone_bar)
             self.b_repl.setEnabled(bool(st["gone"]) or bool((self.grid or {}).get("struck")))   # 划线的商品也能找（用户 11-11）
             self._update_log_btn()
@@ -747,7 +856,8 @@ class GrigliaPage:
                                    [(11, tr("部门"), "txt", lambda x: x.get("dept"), None),
                                     (12, tr("几家在做"), "num", lambda x: x["n"], None),
                                     (13, tr("最低价"), "price", lambda x: x["best"], None),
-                                    (14, tr("最便宜"), "txt", lambda x: x["best_sup"], None)] + sup_cols(),
+                                    (14, tr("最便宜"), "txt", lambda x: x["best_sup"], None),
+                                    (20, tr("第一次出现"), "date", lambda x: x.get("first_at"), None)] + sup_cols(),
                                    st["new"], extra=self.new_bar)
             for cb in (self.min_n, self.scope):
                 try:
@@ -792,19 +902,43 @@ class GrigliaPage:
             self.t_odd = self._tab(3, "odd", base + [(16, tr("供应商"), "txt", lambda x: x["supplier"], None),
                                                      (17, tr("报价价"), "price", lambda x: x["price"], None),
                                                      (18, tr("别家中间价"), "price", lambda x: x["others"], None)], st["odd"])
+        def s_tl():
+            # 时间线
+            if self.t_tl is not None:
+                self.tl_bar.setParent(None)
+            kinds = {"gone": (tr("停售"), "err"), "new": (tr("新品"), "accent"), "back": (tr("重新出现"), "ok")}
+            self.t_tl = self._tab(4, "timeline", base + [
+                (21, tr("日期"), "date", lambda x: [x["date"], x["kind"], x["flag"]], None),
+                (22, tr("变化"), "txt", lambda x: kinds[x["kind"]][0], lambda x: kinds[x["kind"]][1]),
+                (9, tr("Griglia 供应商"), "txt", lambda x: x.get("sup"), None),
+                (24, tr("现在谁在做"), "txt", lambda x: x.get("now"), None),
+                (23, tr("说明"), "txt", lambda x: x.get("note"), None)], st.get("timeline") or [], extra=self.tl_bar)
+            heads = [1, 2, 21, 22, 9, 24, 23]
+            self.t_tl.t.horizontalHeaderItem(heads.index(22)).setToolTip(
+                tr("停售 = Griglia 里的商品这次所有批发商报价里都没有了；新品 = 报价里第一次看到、Griglia 里没有；"
+                   "重新出现 = 以前停售的商品又有批发商报价了"))
+            self.t_tl.t.horizontalHeaderItem(heads.index(21)).setToolTip(
+                tr("这天刷新统计时发现的变化；「约」= 按以前读过的报价推算；「以前」= 开始记录之前就是这样"))
+            try:
+                self.tl_kind.currentIndexChanged.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+            self.tl_kind.currentIndexChanged.connect(lambda _: self.t_tl.ctl.render())
+            rows = st.get("timeline") or []
+            self.t_tl.hide_fn = lambda i: bool(self.tl_kind.currentData()) and rows[i]["kind"] != self.tl_kind.currentData()
         def s_draw():
-            for t in (self.t_gone, self.t_new, self.t_price, self.t_odd):
+            for t in (self.t_gone, self.t_new, self.t_price, self.t_odd, self.t_tl):
                 t.ctl.render()
         from erp_widgets import StepsDialog
         StepsDialog.run(self.win, tr("正在显示 Griglia 统计"),
                         [(tr("停售"), s_gone), (tr("新品"), s_new), (tr("价格"), s_price), (tr("价格可疑"), s_odd),
-                         (tr("画表格"), s_draw)])
+                         (tr("时间线"), s_tl), (tr("画表格"), s_draw)])
 
     def restyle(self):
         """换深色 / 浅色：表格里的彩色字重画一遍"""
         if self.panel is not None:
             self.panel.restyle()
-        for tab in (self.t_gone, self.t_new, self.t_price, self.t_odd):
+        for tab in (self.t_gone, self.t_new, self.t_price, self.t_odd, self.t_tl):
             if tab is not None and tab.rows:
                 tab.ctl.render()
 
@@ -866,7 +1000,8 @@ class GrigliaPage:
         return src
 
     def _tab_of(self, key):
-        return {"gone": self.t_gone, "new": self.t_new, "prices": self.t_price, "odd": self.t_odd}.get(key)
+        return {"gone": self.t_gone, "new": self.t_new, "prices": self.t_price, "odd": self.t_odd,
+                "timeline": self.t_tl}.get(key)
 
     def _rows_of(self, key):
         """这张表现在看得到的行（搜索 / 筛选 / 新品的几家在做之后），按表里现在的顺序"""
