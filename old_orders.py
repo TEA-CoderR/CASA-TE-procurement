@@ -8,7 +8,7 @@
 
 2026-11-29 用户「超期列表还剩这么多没处理」，补了：
   · 这个月下的、已经超期的单也查（以前只查这个月以前的）；
-  · BMS 凑单每家店那一份按它自己的门店查（货多半直接送门店），门店查不到再查仓库；
+  · BMS 凑单整张算一张、查仓库入库（下面每家店的状态各看各的，已经到了的不算没到）；
   · 供应商名：括号前那段也算（FHP(GIMI) → FHP DI R. FREUDENBERG）、拼错一两个字母也算（Centuty = CENTURY）；
   · 已经登记到货的单用掉的那车货不再分给别的单；
   · 入库金额和订单差很多（< 一半 或 > 2 倍）→ 标出来、默认不勾；
@@ -36,24 +36,52 @@ def default_before(today=None):
     return date(t.year, t.month, 1)
 
 
+def _members_open(st, r):
+    """BMS 凑单：下面每家店那一份里还没到的（看它们自己的状态）"""
+    return [m for m in r.get("members") or [] if OT.status(st.orders.get(m) or {}) in OT.OPEN]
+
+
 def candidates(st, before, rows=None, overdue=True):
     """
     还开着、没被标过「继续跟踪」的单：下单日期在 before 以前，或者（overdue=True）已经超期的（DETER、待登记、作废的不算）。
-    BMS 凑单：看每家店那一份自己的状态（界面上它跟着 BMS 单显示，已经到了的也显示「部分到货」），BMS 单本身不列。
+    BMS 凑单（用户 2026-11-29：几家店凑一张单，送到 BMS 仓库、BMS 收货，再由我们自己开车分到门店）：
+    整张 BMS 单算一张，查仓库的入库；每家店那一份不单独列。下面每家店都已经到了的不列。
     """
     rows = rows if rows is not None else OT.rows(st)
     out = []
     for r in rows:
-        if r.get("group"):                    # BMS 凑单那张总单：看它下面每家店那一份
+        if r.get("share"):                    # 跟着 BMS 单
             continue
         o = st.orders.get(r["id"]) or {}
-        s = OT.status(o) if r.get("share") else r["status"]
-        if s not in OT.OPEN or not r["date"] or o.get("old_ok"):
+        if r.get("group"):
+            if not _members_open(st, r):
+                continue
+            s = r["status"]
+        else:
+            s = r["status"]
+            if s not in OT.OPEN:
+                continue
+        if not r["date"] or o.get("old_ok"):
+            continue
+        if r.get("group") and all((st.orders.get(m) or {}).get("old_ok") for m in _members_open(st, r)):
             continue
         if r["date"] >= before and not (overdue and r.get("overdue")):
             continue
-        out.append(dict(r, status=s) if s != r["status"] else r)
+        out.append(r)
     return sorted(out, key=lambda r: (r["date"], r["supplier"]))
+
+
+def expand(st, rows_or_ids):
+    """要改的单号：BMS 凑单 → 下面还没到的每家店那一份（BMS 单本身是算出来的，状态跟着它们走）"""
+    out = []
+    for r in rows_or_ids:
+        if isinstance(r, dict) and r.get("group"):
+            out += _members_open(st, r)
+            if r["id"] in st.orders and OT.status(st.orders[r["id"]]) in OT.OPEN:
+                out.append(r["id"])
+        else:
+            out.append(r["id"] if isinstance(r, dict) else r)
+    return list(dict.fromkeys(out))
 
 
 def _like(a, b):
@@ -98,6 +126,9 @@ def supplier_ids(rows, db_names):
 
 
 def _neg_of(r):
+    """入库查哪里：BMS 单和 BMS 凑单每家店那一份 → 仓库（0）"""
+    if r.get("share") or r.get("group"):
+        return 0
     return STORE_NEG.get(str(r["store"]))
 
 
@@ -126,7 +157,7 @@ def match(rows, receipts, sup_ids, days=MATCH_DAYS, used=None):
     """
     receipts = [{"sup": 数据库供应商编号, "neg": 门店号, "day": date, "n": 行数, "q": 件数, "v": 金额}]（一天一家一行）
     每张单找下单当天到 days 天内、最早那次入库；同一次入库只给一张单（按下单日期先后分，免得两张单都算到同一车货上）。
-    used：已经算给别的单（已登记到货）的那几车，不再用。BMS 凑单每家店那一份：自己门店找不到再找仓库。
+    used：已经算给别的单（已登记到货）的那几车，不再用。BMS 单（含凑单）只找仓库。
     返回 {单号: 那次入库}
     """
     by = {}
@@ -139,23 +170,42 @@ def match(rows, receipts, sup_ids, days=MATCH_DAYS, used=None):
         neg = _neg_of(r)
         if neg is None:
             continue
-        negs = [neg] + ([0] if r.get("share") and neg != 0 else [])
         best = None
-        for g in negs:
-            for sid in sup_ids.get(r["sup_key"]) or []:
-                for x in by.get((int(sid), g), []):
-                    k = (int(sid), g, x["day"])
-                    if k in used or x["day"] < r["date"] or x["day"] > r["date"] + timedelta(days=days):
-                        continue
-                    if best is None or x["day"] < best[1]["day"]:
-                        best = (k, x)
-                    break
-            if best:
+        for sid in sup_ids.get(r["sup_key"]) or []:
+            for x in by.get((int(sid), neg), []):
+                k = (int(sid), neg, x["day"])
+                if k in used or x["day"] < r["date"] or x["day"] > r["date"] + timedelta(days=days):
+                    continue
+                if best is None or x["day"] < best[1]["day"]:
+                    best = (k, x)
                 break
+        if not best and r.get("group"):
+            best = _at_stores(r, by, sup_ids, used, days)
         if best:
-            used.add(best[0])
-            out[r["id"]] = dict(best[1], sup=best[0][0])
+            used.update(best[0] if isinstance(best[0], list) else [best[0]])
+            out[r["id"]] = dict(best[1])
     return out
+
+
+def _at_stores(r, by, sup_ids, used, days):
+    """
+    BMS 凑单仓库里查不到：看凑单那几家店自己的入库（分货后门店再入库的情况）——只当参考，at_store=True，界面标 ⚠、默认不勾。
+    同一供应商、下单后 days 天内、最早有入库的那天，把那天几家店的入库加起来。
+    """
+    negs = [STORE_NEG.get(str(s)) for s in r.get("bms_of") or []]
+    negs = [n for n in negs if n]
+    for sid in sup_ids.get(r["sup_key"]) or []:
+        xs = [x for n in negs for x in by.get((int(sid), n), [])
+              if (int(sid), n, x["day"]) not in used and r["date"] <= x["day"] <= r["date"] + timedelta(days=days)]
+        if not xs:
+            continue
+        d = min(x["day"] for x in xs)
+        day = [x for x in xs if x["day"] == d]
+        tot = {"sup": int(sid), "neg": None, "day": d, "n": sum(x["n"] for x in day), "q": sum(x["q"] for x in day),
+               "v": sum(x["v"] for x in day), "at_store": True,
+               "stores": sorted(int(x["neg"]) for x in day)}
+        return [(int(sid), int(x["neg"]), d) for x in day], tot
+    return None
 
 
 def last_receipt(r, receipts, ids):
@@ -218,7 +268,7 @@ def check(st, db, before, log=print, today=None):
             for r in rows if r["id"] not in got and ids.get(r["sup_key"])]
     for r, x in found:
         x["sup_name"] = names.get(int(x["sup"]), "")
-        x["far"] = far(r, x)
+        x["far"] = far(r, x) or bool(x.get("at_store"))
     for r, x in none:
         if x:
             x["sup_name"] = names.get(int(x["sup"]), "")
@@ -238,19 +288,21 @@ def apply_arrived(st, found, pc=""):
     import receipt as RC
     ch, undo = [], []
     for r, x in found:
-        o = st.orders.get(r["id"])
-        if not o or OT.status(o) not in OT.OPEN:
-            continue
-        f = RC.changes(o, {"at": datetime(x["day"].year, x["day"].month, x["day"].day), "by": BY, "result": "full",
-                           "note": receipt_note(x)}, pc=pc)
-        undo.append((r["id"], {k: o.get(k) for k in f}))
-        ch.append((r["id"], f))
+        for oid in expand(st, [r]):                # BMS 凑单：仓库收了 = 每家店那一份都到了
+            o = st.orders.get(oid)
+            if not o or OT.status(o) not in OT.OPEN:
+                continue
+            f = RC.changes(o, {"at": datetime(x["day"].year, x["day"].month, x["day"].day), "by": BY,
+                               "result": "full", "note": receipt_note(x)}, pc=pc)
+            undo.append((oid, {k: o.get(k) for k in f}))
+            ch.append((oid, f))
     st.set_many(ch)
     return undo
 
 
 def keep_tracking(st, ids):
-    """查不到入库、但还要跟：记下来，以后不再列（订单本身不改）"""
+    """查不到入库、但还要跟：记下来，以后不再列（订单本身不改）。ids 可以是行（BMS 凑单会展开）"""
+    ids = expand(st, ids)
     ch = [(oid, {"old_ok": date.today().isoformat()}) for oid in ids if oid in st.orders]
     st.set_many(ch)
     return [(oid, {"old_ok": None}) for oid, _f in ch]
@@ -258,7 +310,7 @@ def keep_tracking(st, ids):
 
 def cancel(st, ids, note="历史单核对：数据库查不到入库，取消"):
     ch, undo = [], []
-    for oid in ids:
+    for oid in expand(st, ids):
         o = st.orders.get(oid)
         if not o:
             continue

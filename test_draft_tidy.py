@@ -169,8 +169,9 @@ def test_old_orders_matched_to_receipts_once_and_registered_as_backfill():
     assert {r["id"] for r in left} == {a, c}
 
 
-def test_old_orders_covers_overdue_bms_shares_and_supplier_spellings():
-    """2026-11-29：超期的也查；BMS 凑单每家店那一份按门店查（再查仓库）；FHP(GIMI) / 拼错也能对上；金额差很多要标出来"""
+def test_old_orders_covers_overdue_bms_groups_and_supplier_spellings():
+    """2026-11-29：超期的也查；BMS 凑单整张算一张、查 BMS 仓库（用户：BMS 收货后自己开车分到门店）；
+    FHP(GIMI) / 拼错也能对上；金额差很多要标出来"""
     import tempfile, old_orders as OO
     st = _st(tempfile.mkdtemp())
     today = date(2026, 11, 29)
@@ -179,7 +180,7 @@ def test_old_orders_covers_overdue_bms_shares_and_supplier_spellings():
     new = st.add({"date": "2026-11-25", "store": "1", "supplier": "ROYAL", "amount": 50, "origin": "excel"})
     fhp = st.add({"date": "2026-10-15", "store": "BMS", "supplier": "FHP(VILEDA)", "amount": 850, "origin": "excel"})
     cen = st.add({"date": "2026-10-13", "store": "4", "supplier": "Centuty", "amount": 800, "origin": "excel"})
-    # BMS 凑单：两家店标 CEN，FOIANO 已到，S.FILIPPO 没登记
+    # BMS 凑单：两家店标 CEN，FOIANO 已登记到货，S.FILIPPO 没登记
     fo = st.add({"date": "2026-10-23", "store": "1", "supplier": "Monstera", "amount": 300, "origin": "excel",
                  "cen": True, "ref": "OTT!B1", "arrived": "2026-11-02"})
     sf = st.add({"date": "2026-10-23", "store": "3", "supplier": "Monstera", "amount": 400, "origin": "excel",
@@ -189,7 +190,8 @@ def test_old_orders_covers_overdue_bms_shares_and_supplier_spellings():
                    "note": "订单取消 S.F分配到MARLIA"})
     rows = OO.candidates(st, date(2026, 11, 1), OT.rows(st, today=today))
     got_ids = {r["id"] for r in rows}
-    assert {roy, fhp, cen, sf, big, note} <= got_ids and new not in got_ids and fo not in got_ids
+    grp = next(r for r in rows if r.get("group"))
+    assert {roy, fhp, cen, big, note} <= got_ids and not {new, fo, sf} & got_ids and grp["members"]
     names = {1: "ROYAL OFFICE SRL", 2: "GIMI", 3: "VILEDA", 4: "FHP DI R. FREUDENBERG S.A.S", 5: "CENTURY ITALIA SRL",
              6: "MONSTERA SRL", 7: "SAIS SRL", 8: "POLIMEX SRL"}
     ids = OO.supplier_ids(rows, names)
@@ -197,25 +199,24 @@ def test_old_orders_covers_overdue_bms_shares_and_supplier_spellings():
     assert 4 in ids[k[fhp]] and 5 in ids[k[cen]] and ids[k[roy]] == [1]
     rec = [{"sup": 1, "neg": 0, "day": date(2026, 11, 25), "n": 1, "q": 300, "v": 695.0},
            {"sup": 4, "neg": 0, "day": date(2026, 10, 19), "n": 9, "q": 66, "v": 818.0},
-           {"sup": 6, "neg": 1, "day": date(2026, 11, 2), "n": 15, "q": 90, "v": 300.0},   # FOIANO 已登记的那车
-           {"sup": 6, "neg": 3, "day": date(2026, 11, 9), "n": 15, "q": 90, "v": 350.0},
+           {"sup": 6, "neg": 3, "day": date(2026, 11, 9), "n": 15, "q": 90, "v": 350.0},    # 门店收的不算 BMS 单的
+           {"sup": 6, "neg": 0, "day": date(2026, 10, 30), "n": 30, "q": 180, "v": 700.0},  # BMS 仓库收的
            {"sup": 7, "neg": 2, "day": date(2026, 10, 5), "n": 80, "q": 900, "v": 2269.0},
            {"sup": 8, "neg": 2, "day": date(2026, 4, 25), "n": 5, "q": 50, "v": 900.0}]
-    all_rows = OT.rows(st, today=today)
-    arrived = [dict(r, status="arrived") for r in all_rows
-               if not r.get("group") and OT.status(st.orders.get(r["id"]) or {}) == "arrived"]
-    got = OO.match(rows, rec, ids, used=OO.claimed(arrived, ids))
-    assert got[roy]["day"] == date(2026, 11, 25) and got[fhp]["sup"] == 4 and got[sf]["neg"] == 3
-    assert OO.far(st.orders[big] | {"amount": 100}, got[big]) and not OO.far({"amount": 650}, got[roy])
+    got = OO.match(rows, rec, ids)
+    assert got[roy]["day"] == date(2026, 11, 25) and got[fhp]["sup"] == 4
+    assert got[grp["id"]]["neg"] == 0 and got[grp["id"]]["day"] == date(2026, 10, 30)
+    assert OO.far({"amount": 100}, got[big]) and not OO.far({"amount": 650}, got[roy])
     assert note not in got and cen not in got
     last = OO.last_receipt(next(r for r in rows if r["id"] == note), rec, ids[k[note]])
     assert last["day"] == date(2026, 4, 25)
     assert OO.CANCEL_WORDS.search(st.orders[note]["note"])
-    # 每家店那一份登记到货 → BMS 单跟着关掉
-    sf_row = next(r for r in rows if r["id"] == sf)
-    OO.apply_arrived(st, [(sf_row, got[sf])])
+    # BMS 仓库收了 → 下面没登记的那家店也登记到货，BMS 单就关掉；已到的那家不动
+    undo = OO.apply_arrived(st, [(grp, got[grp["id"]])])
+    assert [u[0] for u in undo] == [sf] and st.orders[sf]["arrived"] == "2026-10-30"
+    assert st.orders[fo]["arrived"] == "2026-11-02"
     left = {r["id"] for r in OO.candidates(st, date(2026, 11, 1), OT.rows(st, today=today))}
-    assert sf not in left
+    assert grp["id"] not in left
 
 
 def test_old_orders_receipt_already_used_by_arrived_order_is_not_reused():
@@ -227,3 +228,15 @@ def test_old_orders_receipt_already_used_by_arrived_order_is_not_reused():
            {"sup": 663, "neg": 5, "day": date(2026, 11, 24), "n": 27, "q": 491, "v": 717.0}]
     got = OO.match(rows, rec, ids, used=OO.claimed(arrived, ids))
     assert got["a"]["day"] == date(2026, 11, 24)
+
+
+def test_old_orders_bms_group_store_receipts_only_as_hint():
+    """BMS 仓库查不到、只有凑单门店自己的入库 → 只当参考（at_store，界面默认不勾）"""
+    import old_orders as OO
+    r = {"id": "g", "date": date(2026, 10, 7), "store": "BMS", "group": True, "bms_of": ["1", "3"],
+         "sup_key": "ZAMBETTI", "amount": 5000}
+    rec = [{"sup": 565, "neg": 3, "day": date(2026, 10, 17), "n": 37, "q": 377, "v": 1981.0},
+           {"sup": 565, "neg": 1, "day": date(2026, 10, 17), "n": 15, "q": 147, "v": 1004.0},
+           {"sup": 565, "neg": 2, "day": date(2026, 10, 14), "n": 32, "q": 332, "v": 1553.0}]   # 不在凑单里的店
+    got = OO.match([r], rec, {"ZAMBETTI": [565]})["g"]
+    assert got["at_store"] and got["stores"] == [1, 3] and got["v"] == 2985.0 and got["neg"] is None

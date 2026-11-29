@@ -17,13 +17,6 @@ def _d(d):
     return f"{d:%d/%m/%y}" if d else ""
 
 
-def _neg(r):
-    return OO.STORE_NEG.get(str(r["store"]))
-
-
-def _store(neg):
-    return tr("仓库") if neg == 0 else OT.STORE_NAMES.get(str(neg), str(neg))
-
 
 class _Tab(QWidget):
     def __init__(self, kind):
@@ -67,9 +60,11 @@ class _Tab(QWidget):
                 {"ordered": tr("已下单"), "confirmed": tr("已确认"), "shipped": tr("已发货"), "partial": tr("部分到货"),
                  "stuck": tr("卡住了")}.get(r["status"], r["status"])]
         if self.kind == "found":
-            vals += [_d(x["day"]) + ("" if x.get("neg") == _neg(r) else f" · {_store(x.get('neg'))}"),
+            vals += [_d(x["day"]) + (f" · {tr('仓库')}" if x.get("neg") == 0 else
+                                     " · " + ", ".join(OT.STORE_NAMES.get(str(n), str(n)) for n in x.get("stores") or [])),
                      tr("{0} 行 · {1:g} 件 · €{2:,.2f}", x["n"], x["q"], x["v"]) + (
-                         "  ⚠ " + tr("金额差很多") if x.get("far") else ""), x.get("sup_name") or ""]
+                         "  ⚠ " + (tr("门店入库，不是 BMS 仓库") if x.get("at_store") else tr("金额差很多"))
+                         if x.get("far") else ""), x.get("sup_name") or ""]
         elif self.kind == "none":
             vals += [(_d(x["day"]) + f" · €{x['v']:,.0f}") if x else tr("没收到过"), r.get("note") or ""]
         return vals[c]
@@ -99,7 +94,9 @@ class _Tab(QWidget):
             x = self.items[i][1]
             if self.kind == "found" and c == 6 and x and x.get("far"):
                 it.setForeground(QColor(T("err")))
-                it.setToolTip(tr("入库金额和订单金额差很多（不到一半或超过 2 倍）：可能不是这张单的货，先核对再登记"))
+                it.setToolTip(tr("BMS 仓库没有这家供应商的入库，只有门店的入库（可能是分货后门店入的）：先核对再登记")
+                              if x.get("at_store") else
+                              tr("入库金额和订单金额差很多（不到一半或超过 2 倍）：可能不是这张单的货，先核对再登记"))
             self.t.setItem(k, c, it)
         self.t.blockSignals(False)
 
@@ -130,7 +127,7 @@ class OldOrdersDialog(QDialog):
         h.setToolTip(tr(
             "以前下的单还开着（已下单 / 已确认 / 卡住了），多半是货早到了、没人在程序里登记收货。\n"
             "查的是：下单日期早于所选日期的，加上已经超期的。\n"
-            "按数据库入库记录查：同一家供应商、同一家门店（BMS = 仓库；BMS 凑单每家店那一份先查门店、再查仓库），"
+            "按数据库入库记录查：同一家供应商、同一家门店（BMS 单和 BMS 凑单 = BMS 仓库收货），"
             "下单以后 {0} 天内有供应商送货（CA）就算查得到；一次送货只算给一张单，已经登记到货的单用掉的那车不再算。\n"
             "· 查得到入库 → 勾选后「登记到货」：收货记录写「{1}」和入库日期 / 件数，不写卸货人；"
             "入库金额和订单差很多的标 ⚠、默认不勾；\n"
@@ -282,14 +279,14 @@ class OldOrdersDialog(QDialog):
             tr("取消后不再算在途、不算花费，备注写「历史单核对：数据库查不到入库，取消」。同事都能看到；能撤销。")
         if QMessageBox.question(self, tr("取消订单"), txt) != QMessageBox.Yes:
             return
-        undo = OO.cancel(self.st, [r["id"] for r, _x in items])
+        undo = OO.cancel(self.st, [r for r, _x in items])
         self._done(tr("✓ 已取消 {0} 张单", len(undo)), undo)
 
     def keep(self):
         items = self._tab().picked()
         if not items:
             return
-        undo = OO.keep_tracking(self.st, [r["id"] for r, _x in items])
+        undo = OO.keep_tracking(self.st, [r for r, _x in items])
         self._done(tr("✓ {0} 张继续跟踪，以后不再列在这里", len(undo)), undo)
 
 
