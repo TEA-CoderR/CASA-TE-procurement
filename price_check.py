@@ -198,6 +198,23 @@ def best_quotes(files):
 PACK_FAR = 3
 
 
+def review_pack(db_pack, q):
+    """审核用的每箱件数（检查清单、门店扫码枪都用这一条，2026-11-29 用户：扫码枪上一箱 56 个、桌面审核一箱 1 个）：
+    数据库没有箱规 → 报价的；数据库箱规 ≥ PACK_FAR 倍于每家批发商的 → 批发商的（far = True）；其余照数据库的。
+    q = best_quotes 的一行（None = 这周没有报价 → 数据库的）。→ (每箱件数, far)"""
+    try:
+        db = float(db_pack or 0)
+    except (TypeError, ValueError):
+        db = 0.0
+    if not q:
+        return (db_pack if db > 0 else None), False
+    if db <= 0:
+        return q["pack"], False
+    if db >= PACK_FAR * max(q.get("packs") or [q["pack"]]):
+        return q["pack"], True
+    return db_pack, False
+
+
 def apply_quotes(rows, quotes):
     """
     检查清单的行改用报价的件价和每箱件数（调货门槛、箱数显示、估算金额用）；报价里没有的保留数据库的。
@@ -216,11 +233,9 @@ def apply_quotes(rows, quotes):
         x["db_pack"], x["db_price"] = x.get("pack"), x.get("price")
         x["price"], x["quote_sup"], x["quote_pack"] = q["price"], q["supplier"], q["pack"]
         x.pop("pack_far", None)
-        if not (x.get("db_pack") and float(x["db_pack"]) > 0):
-            x["pack"] = q["pack"]
-        elif float(x["db_pack"]) >= PACK_FAR * max(q.get("packs") or [q["pack"]]):
+        x["pack"], far = review_pack(x.get("db_pack"), q)
+        if far:
             x["pack_far"] = float(x["db_pack"])          # 审核时标出来、一定要人看
-            x["pack"] = q["pack"]
         if not str(x.get("name") or "").strip() and q.get("desc"):
             x["name"] = q["desc"]
         n += 1

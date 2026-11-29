@@ -273,3 +273,39 @@ def test_volantino_published_with_catalog_until_it_ends(tmp_path):
     assert SC.active_volantino(date(2026, 11, 28), path) is None
     meta, out = SC.with_volantino({}, {}, stores, vol=None)
     assert meta["volantino"] is None and out is stores                                       # 扫码枪：「还没有上传」
+
+
+def test_case_size_same_as_desktop_review(tmp_path):
+    """2026-11-29：VIT BOBINA DOPPIA 数据库一箱 56、批发商一箱 1 → 扫码枪显示 1（和审核一样）；
+    扫码枪清单带上门店看到的箱规，检查清单按它折；写回结果也按门店的箱"""
+    import json
+    import price_check as PC
+    import reorder_service as R
+    import check_rules as CR
+    q = {"pack": 1.0, "packs": [1.0, 1.0], "price": 4.24, "supplier": "X"}
+    assert PC.review_pack(56, q) == (1.0, True)
+    assert PC.review_pack(12, {"pack": 6.0, "packs": [6.0]}) == (12, False)     # 差不到 3 倍：照数据库
+    assert PC.review_pack(0, q) == (1.0, False) and PC.review_pack(56, None) == (56, False)
+    # 门店数据缓存 → 门店看到的箱规
+    cache = tmp_path / "scanner_store_data.json"
+    cache.write_text(json.dumps({"data": {"1": [["8006783626507", 1, 1, 0, None, None, 7, None, "", 1.0],
+                                                ["8015100572212", 1, 1, 0, 2, None, 7, None, "", 56.0]]}}), encoding="utf-8")
+    packs = SC.shown_packs(1, str(cache))
+    assert packs == {"8006783626507": 1, "8015100572212": 56}
+    lst = {"id": 9, "entityCode": 1, "week": "2026-11-29", "lines": [
+        {"ean": "8006783626507", "name": "VIT BOBINA DOPPIA", "boxes": 2, "kind": "griglia"},
+        {"ean": "8015100572212", "name": "DIXAN", "boxes": 2, "kind": "griglia"}]}
+    p = SC.write_list_excel(lst, str(tmp_path / "l.xlsx"), packs=packs)
+    info = R.parse_order_file(p)
+    res = [{"code": "1", "ean": "8006783626507", "pack": 56, "suggested": 3},
+           {"code": "2", "ean": "8015100572212", "pack": 56, "suggested": 3}]
+    rows = {x["ean"]: x for x in R.check_rows(info["rows"], res, "colli")}
+    assert rows["8006783626507"]["file_pcs"] == 2 and rows["8006783626507"]["list_pack"] == 1   # 2 箱 × 1 = 2 个
+    assert rows["8015100572212"]["file_pcs"] == 112
+    x = dict(rows["8006783626507"], pack=1.0)                     # apply_quotes 以后审核按 1 个一箱
+    assert CR.list_boxes(x) == 2
+    old = dict(x, list_pack=56, file_pcs=112)                     # 以前的扫码枪（显示 56）点的 2 箱 = 112 个
+    assert CR.list_boxes(old) == 112
+    assert CR.list_boxes({"file_qty": 60, "file_pcs": 3360, "pack": 1.0}) == 60   # 手做的清单照旧（11-22 那次）
+    fb = SC.feedback_for({"8006783626507": 2}, [dict(old, fbox=112, store=1)])
+    assert fb["lines"]["8006783626507"]["boxes"] == 2              # 写回按门店的箱：112 个 = 2 箱 × 56

@@ -11,6 +11,17 @@ import reorder_service as R
 import volantino_plan as VP
 
 
+def list_boxes(x, pk=None):
+    """门店清单要几箱（按审核用的箱）。扫码枪清单写了门店看到的箱规（list_pack）、和审核的箱规不一样时
+    按件数换算（门店点 2 箱 × 56 = 112 件 = 112 箱 × 1）；手做的清单照旧 = 清单上的数（门店的箱就是审核的箱，
+    2026-11-22 VIT BOBINA DOPPIA 60 箱不能按数据库 56 件折成 3360 件）"""
+    pk = _pk(x) if pk is None else pk
+    lp = float(x.get("list_pack") or 0)
+    if lp > 0 and pk > 0 and abs(lp - pk) > 1e-9:
+        return int(math.ceil(float(x.get("file_pcs") or 0) / pk - 1e-9))
+    return int(math.ceil(float(x.get("file_qty") or 0) - 1e-9))
+
+
 def _pk(x):
     try:
         v = float(x.get("pack") or 0)
@@ -618,7 +629,7 @@ def init_boxes(rows, units=None, algo=None, rules=None):
         for k in ("daily0", "daily"):                  # 断货补算改过日均的：重新整理前先还原
             if k + "_orig" in x:
                 x[k] = x.pop(k + "_orig")
-        x["lbox"] = int(math.ceil(float(x.get("file_qty") or 0) - 1e-9))
+        x["lbox"] = list_boxes(x, pk)
         x.pop("protect", None)
         if not (x.get("in_db", True) and pk > 0):
             x["sbox"] = x["sys_box"] = None

@@ -679,7 +679,9 @@ def store_data(settings, rows, quotes, log=print, stores=STORE_IDS, with_ctx=Fal
                 t = REC.lookup(transit, sid, ean, code) if transit else None
                 tpcs = float(t.get("pcs") or 0) if t else 0.0
                 x = calc.get(code)
-                pack = float((x or {}).get("pack") or m.get("pack") or 0) or None
+                # 箱规和桌面审核一样：算了建议的用 apply_quotes 换好的；没算建议的（非 Griglia 商品）同一条规则
+                # （2026-11-29 VIT BOBINA DOPPIA：扫码枪按数据库一箱 56 个，审核按批发商一箱 1 个）
+                pack = float((x or {}).get("pack") or PC.review_pack(m.get("pack"), best.get(ean))[0] or 0) or None
                 tb = round(tpcs / pack, 1) if (tpcs and pack) else (float(t.get("colli") or 0) if t else 0)
                 boxes = None
                 if x is not None:
@@ -728,7 +730,7 @@ def _store_cache_path():
 
 
 _STORE_LOCK = __import__("threading").Lock()
-STORE_DATA_VER = 2      # 门店数据行的样子改了加 1（2 = 多了到货记录 / 每月销量 / 别的门店库存），旧缓存作废
+STORE_DATA_VER = 3      # 门店数据行的样子改了加 1（2 = 多了到货记录 / 每月销量 / 别的门店库存；3 = 箱规和审核一样），旧缓存作废
 
 
 def cached_store_data(settings, rows, quotes, log=print, force=False, path=None, now=None, with_ctx=False):
@@ -818,15 +820,17 @@ def list_file_name(lst):
     return f"{store} - Lista scanner {w[8:10]}{w[5:7]}.xlsx"
 
 
-def write_list_excel(lst, path):
+def write_list_excel(lst, path, packs=None):
     """扫码枪的清单 → 和门店手做的清单一样的 Excel（reorder_service.parse_order_file 读得了），只写要订的（箱数 > 0）。
-    多两列：NON IN GRIGLIA（门店要从批发商订的非 Griglia 商品写 SI，2026-11-25 以前叫 URGENZA）、MOTIVO（原因 / 替代了哪个商品），检查清单里会显示。"""
+    多两列：NON IN GRIGLIA（门店要从批发商订的非 Griglia 商品写 SI，2026-11-25 以前叫 URGENZA）、MOTIVO（原因 / 替代了哪个商品），检查清单里会显示。
+    packs = {条码: 扫码枪上给这家店显示的每箱件数}（shown_packs）→ 最后一列 Pz/collo：检查清单按它把箱数折成件数，
+    不按数据库箱规（2026-11-29：数据库一箱 56、扫码枪显示 1 时，门店点 2 箱就是 2 个）"""
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
     wb = Workbook()
     ws = wb.active
     ws.title = "GRIGLIA"
-    ws.append(["Codice EAN", "Descrizione", "Colli", "NON IN GRIGLIA", "MOTIVO", "Tipo", "Inserito da"])
+    ws.append(["Codice EAN", "Descrizione", "Colli", "NON IN GRIGLIA", "MOTIVO", "Tipo", "Inserito da", "Pz/collo"])
     for c in ws[1]:
         c.font = Font(bold=True)
     red = PatternFill("solid", fgColor="FEE4E2")
@@ -838,17 +842,37 @@ def write_list_excel(lst, path):
         if kind == "sub":
             why = f"Sostituisce {l.get('origEan') or ''} {l.get('origName') or ''}".strip()
         ws.append([str(l.get("ean") or ""), l.get("name") or "", int(l["boxes"]), "SI" if kind == "urgent" else "",
-                   why, KIND_TEXT.get(kind, ""), l.get("updatedBy") or ""])
+                   why, KIND_TEXT.get(kind, ""), l.get("updatedBy") or "", (packs or {}).get(str(l.get("ean") or ""))])
         if kind == "urgent":
             for c in ws[ws.max_row]:
                 c.fill = red
         ws.cell(ws.max_row, 1).number_format = "@"
-    for col, w in zip("ABCDEFG", (16, 46, 7, 10, 34, 13, 18)):
+    for col, w in zip("ABCDEFGH", (16, 46, 7, 10, 34, 13, 18, 9)):
         ws.column_dimensions[col].width = w
     ws.freeze_panes = "A2"
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     wb.save(path)
     return path
+
+
+def shown_packs(sid, path=None):
+    """{条码: 每箱件数}：最近一次发给这家店扫码枪的门店数据里的箱规（scanner_store_data.json，不管多久以前算的：
+    门店点箱数的时候看到的就是它）。读不到 → {}（检查清单照旧按数据库箱规折）"""
+    path = path or _store_cache_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            rows = (json.load(f).get("data") or {}).get(str(sid)) or []
+    except (OSError, ValueError, TypeError):
+        return {}
+    out = {}
+    for r in rows:
+        try:
+            pk = float(r[9] or 0)
+        except (TypeError, ValueError, IndexError):
+            continue
+        if pk > 0:
+            out[str(r[0])] = int(pk) if pk == int(pk) else pk
+    return out
 
 
 def import_lists(settings, root, lists, session=None, tmp_dir=None, log=print):
@@ -863,7 +887,7 @@ def import_lists(settings, root, lists, session=None, tmp_dir=None, log=print):
         sid = lst.get("entityCode")
         if sid not in W.STORES:
             continue
-        src = write_list_excel(lst, os.path.join(tmp_dir, list_file_name(lst)))
+        src = write_list_excel(lst, os.path.join(tmp_dir, list_file_name(lst)), packs=shown_packs(sid))
         folder = W.lists_dir(root)
         before = [os.path.join(folder, f) for f in W._excel(folder) if W.guess_store(f) == sid] if os.path.isdir(folder) else []
         dst, moved = W.place_list(root, src, sid)
@@ -913,13 +937,14 @@ def feedback_for(list_lines, rows):
     row_of = {}
     for x in rows:
         e = _ean(x.get("ean"))
+        got = _store_boxes(x)
         if e:
-            final[e] = final.get(e, 0) + int(x.get("fbox") or 0)
+            final[e] = final.get(e, 0) + got
             row_of.setdefault(e, x)
         rp = x.get("repl") or {}
         old = _ean(rp.get("old_ean") if isinstance(rp, dict) else "")
         if old and old not in final:
-            final[old] = int(x.get("fbox") or 0)
+            final[old] = got
             row_of.setdefault(old, x)
     lines = {}
     for e, asked in (list_lines or {}).items():
@@ -931,6 +956,18 @@ def feedback_for(list_lines, rows):
         if note:
             lines[e]["note"] = note
     return {"lines": lines}
+
+
+def _store_boxes(x):
+    """确定箱数按门店扫码枪上看到的箱（list_pack）写回：审核的箱规和它不一样时按件数换算（四舍五入，订了就至少 1）"""
+    b = int(x.get("fbox") or 0)
+    try:
+        lp, pk = float(x.get("list_pack") or 0), float(x.get("pack") or 0)
+    except (TypeError, ValueError):
+        return b
+    if b <= 0 or lp <= 0 or pk <= 0 or abs(lp - pk) < 1e-9:
+        return b
+    return max(1, int(round(b * pk / lp)))
 
 
 def office_note(x, asked, got):
