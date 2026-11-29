@@ -152,3 +152,33 @@ def test_send_blocked_when_order_file_has_leftover_quantities(tmp_path, monkeypa
     out, _n = OE.apply(data, [x for x in OE.find(data, check_all=True) if x["kind"] == "stale"], lambda *a: None)
     _edit(order, {2: 5})                                         # 人手改的：照样能发
     CMD._check_attachments([(str(order), "Ordine.xlsx")])
+
+
+def test_total_row_formula_is_not_an_order_line(tmp_path, monkeypatch):
+    """2026-11-29 S.FILIPPO：NEW GRIECO 报价最下面自带 =SUM 合计行，Excel 存过以后有结果 → 不能当成一行 52 箱的商品"""
+    data, root, order = _setup(tmp_path, monkeypatch)
+    wb = load_workbook(order)
+    ws = wb.active
+    ws.cell(7, 5).value = "=SUM(E2:E6)"
+    wb.save(order)
+    # 模拟 Excel 存过：公式结果也存进文件（openpyxl 不算公式，直接把 data_only 读到的值改掉）
+    import zipfile
+    import shutil
+    tmp = str(order) + ".tmp"
+    with zipfile.ZipFile(order) as zi, zipfile.ZipFile(tmp, "w") as zo:
+        for it in zi.infolist():
+            b = zi.read(it.filename)
+            if it.filename.startswith("xl/worksheets/"):
+                b = b.replace(b"<f>SUM(E2:E6)</f><v></v>", b"<f>SUM(E2:E6)</f><v>3</v>").replace(
+                    b"<f>SUM(E2:E6)</f></c>", b"<f>SUM(E2:E6)</f><v>3</v></c>")
+            zo.writestr(it, b)
+    shutil.move(tmp, order)
+    assert load_workbook(order, data_only=True).active.cell(7, 5).value == 3
+    _lay, items = OE._read_boxes(str(order))
+    assert not any(OE.is_row_key(k) for k in items)
+    assert OE.file_totals(str(order))[0] == 3.0                      # SAPONE 2 + VECCHIO 1，合计行不算
+    # 以前同步时记成人手加的（@行号）：不算程序要的，也不记
+    data["state"]["manual"] = {"MEGA.xlsx": {"@7": 3.0}}
+    assert "@7" not in OE.expected(data["state"], "MEGA.xlsx")
+    e = {"kind": "manual", "file": "MEGA.xlsx", "key": "@7", "ean": "", "new": 3, "row": None}
+    assert OE.plan(data, [e])[2] == {}
