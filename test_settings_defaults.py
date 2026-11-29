@@ -14,11 +14,17 @@ def _load_from(content):
         with open(p, "w", encoding="utf-8") as f:
             json.dump(content, f, ensure_ascii=False)
     old = S.SETTINGS_PATH
+    old_cred = os.environ.get("CASATE_CRED_DIR")
     S.SETTINGS_PATH = p
+    os.environ["CASATE_CRED_DIR"] = os.path.join(d, "cred")   # 不读这台电脑真的密码保管处（不然会带上本机的数据库密码）
     try:
         return S.load_settings(), p
     finally:
         S.SETTINGS_PATH = old
+        if old_cred is None:
+            os.environ.pop("CASATE_CRED_DIR", None)
+        else:
+            os.environ["CASATE_CRED_DIR"] = old_cred
 
 
 def test_new_install_gets_company_defaults():
