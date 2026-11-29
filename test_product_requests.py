@@ -181,3 +181,11 @@ def test_big_query_blocked_detects_vpn_dropping_large_queries():
     assert R.big_query_blocked(type("DB", (), {"engine": Eng(1200)})()) is True
     assert R.big_query_blocked(type("DB", (), {"engine": Eng(10 ** 6)})()) is False
     assert R.big_query_blocked(type("DB", (), {"engine": Eng(0)})()) is False      # 什么都查不了：不是这个问题
+
+
+def test_request_page_stops_on_db_connection_error():
+    """2026-11-29：数据库连不上时门店申请一直转圈：连接错误要认出来（后面的条码 / 门店不再试）"""
+    import request_page as RP
+    assert RP._conn_error(Exception('(MySQLdb.OperationalError) (2002, "Can\'t connect to server on \'10.8.0.69\' (138)")'))
+    assert RP._conn_error(Exception("(2013, 'Lost connection to MySQL server during query')"))
+    assert not RP._conn_error(Exception("(1054, \"Unknown column 'x'\")"))
