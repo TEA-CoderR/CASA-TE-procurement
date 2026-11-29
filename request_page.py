@@ -22,6 +22,12 @@ FILTERS = (("open", "待回复"), ("info", "等门店补充"), ("answered", "已
 HEADS = ("状态", "商品", "条码", "门店", "想订", "门店说的", "等了", "程序建议")
 
 
+
+def _conn_error(e):
+    """连不上数据库的错误（MySQL 2002 / 2003 / 2005 / 2013、超时）：不是这一条查询的问题，后面的也不用试了"""
+    t = str(e)
+    return any(k in t for k in ("(2002", "(2003", "(2005", "(2013", "Can't connect", "timed out", "Lost connection"))
+
 class _Sig(QObject):
     loaded = Signal(object)
     count = Signal(int)
@@ -236,6 +242,10 @@ class RequestPage:
         import reorder_service as R
         import scanner_catalog as SC
         out = {}
+        # 2026-11-29 用户：数据库连不上（VPN 断了）时「正在读门店申请和这周报价」一直转、取消不了：
+        # 每个条码、每家店都要等一次连接超时（几十秒 × 十几次）。程序已经知道没连上就不查；查的时候第一次连不上就停
+        if getattr(self.win, "_db_ok", None) is False:
+            return out
         try:
             db = R.make_db(self.settings.get("db") or None)
         except Exception:
@@ -243,14 +253,18 @@ class RequestPage:
         for e in eans:
             try:
                 out[e] = D.db_lookup(db, e) or {}
-            except Exception:
+            except Exception as ex:
+                if _conn_error(ex):
+                    return {}                         # 连不上：别的条码 / 门店也不用试了
                 out[e] = {}
         codes = [x["code"] for x in out.values() if x.get("code")]
         if codes:
             for sid in (1, 2, 3, 4, 5):
                 try:
                     nums = SC.light_numbers(db, sid, codes)
-                except Exception:
+                except Exception as ex:
+                    if _conn_error(ex):
+                        break
                     continue
                 for x in out.values():
                     n = nums.get(str(x.get("code")))
