@@ -17,6 +17,8 @@ from test_booking_api import FakeSession
 @pytest.fixture(autouse=True)
 def _cred(monkeypatch, tmp_path):
     monkeypatch.setenv("CASATE_CRED_DIR", str(tmp_path / "cred"))
+    # 不读这台电脑真的「正在发布的 VOLANTINO」（cache\scanner_volantino.json）：发布文件夹里有 DIC 26 时会多发促销那几段
+    monkeypatch.setattr(SC, "_vol_path", lambda: str(tmp_path / "no_volantino.json"))
 
 
 GRID = {"path": "/x/ELENCO_DETERSIVI.xlsx",
