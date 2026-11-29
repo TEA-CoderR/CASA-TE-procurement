@@ -5561,6 +5561,6 @@ TRANSLATIONS = {
     '没收到过': ('Never received', 'Mai ricevuto'),
     '金额差很多': ('Amount far off', 'Importo molto diverso'),
     '门店入库，不是 BMS 仓库': ('Received at store, not BMS warehouse', 'Carico in negozio, non nel magazzino BMS'),
-    'BMS 仓库没有这家供应商的入库，只有门店的入库（可能是分货后门店入的）：先核对再登记': ('No receipt from this supplier at the BMS warehouse, only at the stores (maybe loaded by the stores after splitting): check before registering', 'Nessun carico di questo fornitore nel magazzino BMS, solo nei negozi (forse caricato dai negozi dopo la divisione): verifica prima di registrare'),
+    'BMS 仓库没有这家供应商的入库，只有门店的入库（可能是分货后门店入的）：要人判断': ('No receipt from this supplier at the BMS warehouse, only at the stores (maybe loaded by the stores after splitting): needs a manual decision', 'Nessun carico di questo fornitore nel magazzino BMS, solo nei negozi (forse caricato dai negozi dopo la divisione): da valutare a mano'),
     # ==== B 新加的翻译写在这一行上面 ====
 }

@@ -189,7 +189,8 @@ def match(rows, receipts, sup_ids, days=MATCH_DAYS, used=None):
 
 def _at_stores(r, by, sup_ids, used, days):
     """
-    BMS 凑单仓库里查不到：看凑单那几家店自己的入库（分货后门店再入库的情况）——只当参考，at_store=True，界面标 ⚠、默认不勾。
+    BMS 凑单仓库里查不到：看凑单那几家店自己的入库（分货后门店再入库的情况）——只当参考（at_store=True），
+    check() 把它放进「查不到入库」让人判断，不能直接登记到货。
     同一供应商、下单后 days 天内、最早有入库的那天，把那天几家店的入库加起来。
     """
     negs = [STORE_NEG.get(str(s)) for s in r.get("bms_of") or []]
@@ -261,14 +262,18 @@ def check(st, db, before, log=print, today=None):
                if r["sup_key"] in ids and not r.get("group")
                and OT.status(st.orders.get(r["id"]) or {}) == "arrived"]
     got = match(rows, rec, ids, used=claimed(arrived, ids))
+    # BMS 单仓库查不到、只有凑单门店的入库：用户 2026-11-29「这种特殊情况就留到待处理里面，让人工判断」
+    # → 放进「查不到入库」，门店那次入库写在「上次到货」里当参考
+    hint = {oid: x for oid, x in got.items() if x.get("at_store")}
+    got = {oid: x for oid, x in got.items() if oid not in hint}
     found = [(r, got[r["id"]]) for r in rows if r["id"] in got]
     no_sup = [r for r in rows if r["id"] not in got and not ids.get(r["sup_key"])]
     none = [(dict(r, cancel_hint=bool(CANCEL_WORDS.search(r.get("note") or ""))),
-             last_receipt(r, rec, ids.get(r["sup_key"])))
+             hint.get(r["id"]) or last_receipt(r, rec, ids.get(r["sup_key"])))
             for r in rows if r["id"] not in got and ids.get(r["sup_key"])]
     for r, x in found:
         x["sup_name"] = names.get(int(x["sup"]), "")
-        x["far"] = far(r, x) or bool(x.get("at_store"))
+        x["far"] = far(r, x)
     for r, x in none:
         if x:
             x["sup_name"] = names.get(int(x["sup"]), "")

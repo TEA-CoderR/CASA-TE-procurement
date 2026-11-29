@@ -240,3 +240,23 @@ def test_old_orders_bms_group_store_receipts_only_as_hint():
            {"sup": 565, "neg": 2, "day": date(2026, 10, 14), "n": 32, "q": 332, "v": 1553.0}]   # 不在凑单里的店
     got = OO.match([r], rec, {"ZAMBETTI": [565]})["g"]
     assert got["at_store"] and got["stores"] == [1, 3] and got["v"] == 2985.0 and got["neg"] is None
+
+
+def test_old_orders_check_puts_store_only_bms_receipts_in_pending():
+    """用户 2026-11-29：BMS 单只有门店入库的「留到待处理里面，让人工判断」"""
+    import tempfile, old_orders as OO, reorder_service as R
+    st = _st(tempfile.mkdtemp())
+    st.add({"date": "2026-10-07", "store": "1", "supplier": "ZAMBETTI", "amount": 2000, "origin": "excel",
+            "cen": True, "ref": "OTT!B17"})
+    st.add({"date": "2026-10-07", "store": "3", "supplier": "ZAMBETTI", "amount": 3800, "origin": "excel",
+            "cen": True, "ref": "OTT!R14"})
+    rec = [{"sup": 565, "neg": 3, "day": date(2026, 10, 17), "n": 37, "q": 377, "v": 1981.0}]
+    old_names, old_q = R.supplier_names, OO.query_receipts
+    R.supplier_names, OO.query_receipts = (lambda db: {565: "F.LLI ZAMBETTI SRL"}), (lambda db, ids, since: rec)
+    try:
+        res = OO.check(st, None, date(2026, 11, 1), log=lambda *_a: None, today=date(2026, 11, 29))
+    finally:
+        R.supplier_names, OO.query_receipts = old_names, old_q
+    assert not res["found"] and len(res["none"]) == 1
+    r, x = res["none"][0]
+    assert r.get("group") and x["at_store"] and x["stores"] == [3]

@@ -60,13 +60,16 @@ class _Tab(QWidget):
                 {"ordered": tr("已下单"), "confirmed": tr("已确认"), "shipped": tr("已发货"), "partial": tr("部分到货"),
                  "stuck": tr("卡住了")}.get(r["status"], r["status"])]
         if self.kind == "found":
-            vals += [_d(x["day"]) + (f" · {tr('仓库')}" if x.get("neg") == 0 else
-                                     " · " + ", ".join(OT.STORE_NAMES.get(str(n), str(n)) for n in x.get("stores") or [])),
+            vals += [_d(x["day"]) + (f" · {tr('仓库')}" if x.get("neg") == 0 else ""),
                      tr("{0} 行 · {1:g} 件 · €{2:,.2f}", x["n"], x["q"], x["v"]) + (
-                         "  ⚠ " + (tr("门店入库，不是 BMS 仓库") if x.get("at_store") else tr("金额差很多"))
-                         if x.get("far") else ""), x.get("sup_name") or ""]
+                         "  ⚠ " + tr("金额差很多") if x.get("far") else ""), x.get("sup_name") or ""]
         elif self.kind == "none":
-            vals += [(_d(x["day"]) + f" · €{x['v']:,.0f}") if x else tr("没收到过"), r.get("note") or ""]
+            if x and x.get("at_store"):            # BMS 单：仓库没入库，只有凑单门店的入库（参考）
+                shown = "⚠ " + tr("门店入库，不是 BMS 仓库") + f" {_d(x['day'])} · " + ", ".join(
+                    OT.STORE_NAMES.get(str(n), str(n)) for n in x.get("stores") or []) + f" · €{x['v']:,.0f}"
+            else:
+                shown = (_d(x["day"]) + f" · €{x['v']:,.0f}") if x else tr("没收到过")
+            vals += [shown, r.get("note") or ""]
         return vals[c]
 
     def _key(self, i, c):
@@ -94,9 +97,9 @@ class _Tab(QWidget):
             x = self.items[i][1]
             if self.kind == "found" and c == 6 and x and x.get("far"):
                 it.setForeground(QColor(T("err")))
-                it.setToolTip(tr("BMS 仓库没有这家供应商的入库，只有门店的入库（可能是分货后门店入的）：先核对再登记")
-                              if x.get("at_store") else
-                              tr("入库金额和订单金额差很多（不到一半或超过 2 倍）：可能不是这张单的货，先核对再登记"))
+                it.setToolTip(tr("入库金额和订单金额差很多（不到一半或超过 2 倍）：可能不是这张单的货，先核对再登记"))
+            if self.kind == "none" and c == 5 and x and x.get("at_store"):
+                it.setToolTip(tr("BMS 仓库没有这家供应商的入库，只有门店的入库（可能是分货后门店入的）：要人判断"))
             self.t.setItem(k, c, it)
         self.t.blockSignals(False)
 
