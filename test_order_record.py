@@ -367,3 +367,31 @@ def test_deter_order_reads_code_and_pack():
         _deter_file(p, [("08001", "A", 3, 337792, 6)])
         assert R.read_deter_order(p) == [{"ean": "8001", "desc": "A", "colli": 3.0, "supplier": "PET", "code": "337792",
                                           "pack": 6.0}]
+
+
+def test_rest_of_batch_arrived_means_wholesaler_out_of_stock():
+    """2026-11-30 用户：同一家批发商同一批订的货，其他都到了就个别没到 = 批发商缺货 → 不算在途，标出来实际没到"""
+    d = date(2026, 11, 22)
+    lines = [{"ean": e, "code": c, "colli": 1, "pack": 6, "supplier": sup, "desc": e}
+             for e, c, sup in (("1", "10", "MELONI"), ("2", "20", "MELONI"), ("3", "30", "MELONI"),
+                               ("4", "40", "PETRILLO"), ("5", "50", "PETRILLO"), ("6", "60", "MEGA"))]
+    rec = {("4", "10"): date(2026, 11, 24), ("4", "20"): date(2026, 11, 24),       # MELONI 两个到了
+           ("4", "40"): date(2026, 11, 20)}                                         # PETRILLO：下单以前的货
+    miss = []
+    out = R.pending_lines([{"sid": "4", "date": d, "lines": lines}], rec, miss)
+    assert [x["ean"] for x in miss] == ["3"]                                        # MELONI 那批到了它没到 → 缺货
+    assert sorted(x["ean"] for x in out) == ["4", "5", "6"]                         # PETRILLO 一个都没到、MEGA 只订了一个 → 还在途
+    m = R.missing_by_item(miss)
+    assert R.missing_text(m[("4", "3")]) == "22/11 MELONI"
+    # 只到了少数（可能是别的单的货）不算整批到了
+    rec2 = {("4", "10"): date(2026, 11, 24)}
+    lines4 = lines[:3] + [dict(lines[0], ean="7", code="70")]
+    miss2 = []
+    R.pending_lines([{"sid": "4", "date": d, "lines": lines4}], rec2, miss2)
+    assert miss2 == []
+
+
+def test_missing_tag_in_check_list():
+    OC = __import__("pytest").importorskip("order_check")
+    tags = [t for t, _ in OC.key_tags({"deter_missing": "22/11 MELONI", "in_db": True})]
+    assert "上次缺货没到 · 22/11 MELONI" in tags

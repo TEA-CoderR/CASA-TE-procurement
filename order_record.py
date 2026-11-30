@@ -476,13 +476,15 @@ def compute(settings, rows=None, today=None, log=None, cache=True, deter=True):
     idx.save(keep={f["rel"] for f in files} | {v["file"] for v in res["orders"].values() if v.get("file")})
     res.update(root=root, files=len(files), ok=os.path.isdir(root))
     if deter:
+        miss = []
         try:
-            lines = deter_transit(settings, today, log=log)
+            lines = deter_transit(settings, today, log=log, missing=miss)
         except Exception as e:
             lines = []
             res["deter_error"] = str(e)
             (log or print)(f"⚠ 在途：DETERSIVO 订单没算进去（{e}）")
         res["deter"] = lines
+        res["deter_missing"] = miss
         res["base_by_ean"], res["base_by_code"] = dict(res["by_ean"]), dict(res["by_code"])
         add_lines(res, lines)
     return res
@@ -846,22 +848,61 @@ def query_last_receipts(db, sids, codes, since):
     return out
 
 
-def pending_lines(orders, receipts):
-    """确认订单的每个商品里还没入库的 → [{sid, date, ean, code, colli, pcs, supplier, desc}]"""
+def batch_delivered(lines, receipts, sid, day):
+    """
+    同一家批发商同一张单（同一家店、同一天、同一家批发商）算不算已经送过货：一半以上（至少 1 个）的商品下单以后入库了。
+    只到了一两个的不算（可能是别的单的货），免得把真的还在路上的整张单当成缺货
+    """
+    coded = [x for x in lines if x.get("code")]
+    if len(coded) < 2:
+        return False
+    got = sum(1 for x in coded if arrived_after(receipts, sid, x["code"], day))
+    return got >= 1 and got * 2 >= len(coded)
+
+
+def pending_lines(orders, receipts, missing=None):
+    """
+    确认订单的每个商品里还没入库的 → [{sid, date, ean, code, colli, pcs, supplier, desc}]（在途）。
+    2026-11-30 用户：同一家批发商同一批订的货，其他都到了就个别没到 = 批发商缺货，不会来了 → 不算在途，
+    放进 missing（同样的格式），程序里标出来「实际没到」
+    """
     out = []
     for o in orders:
+        by_sup = {}
         for x in o["lines"]:
-            if not x.get("code"):
-                continue                       # 数据库认不出的商品查不了入库，也扣不了
-            if arrived_after(receipts, o["sid"], x["code"], o["date"]):
-                continue
-            pk = x.get("pack") or 1
-            out.append({"sid": o["sid"], "date": o["date"], "ean": x["ean"], "code": x["code"], "colli": x["colli"],
-                        "pcs": x["colli"] * pk, "supplier": x.get("supplier") or "", "desc": x.get("desc") or ""})
+            by_sup.setdefault(x.get("supplier") or "", []).append(x)
+        for sup, xs in by_sup.items():
+            done = bool(sup) and batch_delivered(xs, receipts, o["sid"], o["date"])
+            for x in xs:
+                if not x.get("code"):
+                    continue                       # 数据库认不出的商品查不了入库，也扣不了
+                if arrived_after(receipts, o["sid"], x["code"], o["date"]):
+                    continue
+                pk = x.get("pack") or 1
+                ln = {"sid": o["sid"], "date": o["date"], "ean": x["ean"], "code": x["code"], "colli": x["colli"],
+                      "pcs": x["colli"] * pk, "supplier": sup, "desc": x.get("desc") or ""}
+                if done:
+                    if missing is not None:
+                        missing.append(ln)
+                    continue
+                out.append(ln)
     return out
 
 
-def deter_transit(settings, today=None, log=None, db=None):
+def missing_text(x):
+    """「实际没到」的说明：11/22 MELONI 那批货到了，这个没到（批发商缺货）"""
+    return f"{x['date']:%d/%m} {x['supplier'] or 'DETERSIVO'}"
+
+
+def missing_by_item(missing):
+    """{(门店号, 条码): 最近一次没到的那条}，检查清单 / 详情栏标「实际没到」用"""
+    out = {}
+    for x in sorted(missing or [], key=lambda x: x["date"]):
+        out[(x["sid"], x["ean"])] = x
+    return out
+
+
+def deter_transit(settings, today=None, log=None, db=None, missing=None):
     """
     DETERSIVO 比价下的单里还没入库的商品（在途）。下单日 = 比价结果文件夹的日期；到没到看这家店数据库入库：
     下单以后有这个商品的供应商送货（CA）就算到了。查不了数据库 → 报错（调用的地方记日志，不能当成都到了）
@@ -890,9 +931,11 @@ def deter_transit(settings, today=None, log=None, db=None):
                 db.engine.dispose()
             except Exception:
                 pass
-    lines = pending_lines(orders, rec)
+    miss = [] if missing is None else missing
+    lines = pending_lines(orders, rec, miss)
     if log:
-        log(f"在途：DETERSIVO {len(orders)} 张确认订单，还没入库的 {len(lines)} 个商品")
+        log(f"在途：DETERSIVO {len(orders)} 张确认订单，还没入库的 {len(lines)} 个商品"
+            f"（另有 {len(miss)} 个同一批货到了它没到 = 批发商缺货，不算在途）")
     return lines
 
 
