@@ -4,7 +4,7 @@
 """
 import json
 
-COMPANY_DEFAULTS_VER = 29          # v3.3.33 发布时同步
+COMPANY_DEFAULTS_VER = 30          # v3.3.34 发布时同步
 
 COMPANY_DEFAULTS = json.loads(r'''
 {
@@ -66,7 +66,9 @@ COMPANY_DEFAULTS = json.loads(r'''
    7,
    8,
    9,
-   10
+   10,
+   19,
+   25
   ],
   "gone_columns_ver": 2,
   "gone_shown_1": true,
@@ -74,7 +76,9 @@ COMPANY_DEFAULTS = json.loads(r'''
   "gone_widths": {
    "1": 130,
    "10": 84,
+   "19": 140,
    "2": 326,
+   "25": 130,
    "3": 0,
    "4": 0,
    "5": 194,
@@ -101,7 +105,8 @@ COMPANY_DEFAULTS = json.loads(r'''
    473160,
    354034,
    498903,
-   443332
+   443332,
+   20
   ],
   "new_columns_ver": 2,
   "new_shown_1": true,
@@ -113,6 +118,7 @@ COMPANY_DEFAULTS = json.loads(r'''
    "13": 63,
    "14": 132,
    "2": 427,
+   "20": 140,
    "354034": 118,
    "443332": 121,
    "473160": 84,
@@ -1099,7 +1105,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "list_columns_ver": 1,
   "list_widths": {
    "0": 120,
-   "1": 1286,
+   "1": 1360,
    "2": 134,
    "3": 130,
    "4": 56,
