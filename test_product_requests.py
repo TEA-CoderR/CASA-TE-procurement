@@ -189,3 +189,31 @@ def test_request_page_stops_on_db_connection_error():
     assert RP._conn_error(Exception('(MySQLdb.OperationalError) (2002, "Can\'t connect to server on \'10.8.0.69\' (138)")'))
     assert RP._conn_error(Exception("(2013, 'Lost connection to MySQL server during query')"))
     assert not RP._conn_error(Exception("(1054, \"Unknown column 'x'\")"))
+
+
+def test_finder_looks_in_griglia_and_this_weeks_quotes():
+    """2026-11-30：最像的商品除了 Griglia 里的，四家批发商报价里的也要有（标「不在 Griglia」、带最低价）"""
+    grid = {"8001090213465": {"name": "SVELTO PIATTI LIMONE 1000 ML"},
+            "8000000000001": {"name": "DIXAN LAVATRICE 40 MISURINI"}}
+    quotes = {"MELONI": {"8720181782640": {"desc": "SUNSILK BALSAMO RICCI ML.200 NEW", "price": 0.95, "pack": 12},
+                         "8001090213465": {"desc": "SVELTO PIATTI LIMONE 1 LT", "price": 1.1, "pack": 12}},
+              "PETRILLO": {"8720181782640": {"desc": "SUNSILK BALS.RICCI 200ML", "price": "0.89", "pack": 12},
+                           "8000000000999": {"desc": "SUNSILK BALSAMO RICCI 200 ML VECCHIO", "price": 0.5}}}
+    f = PR.Finder(grid, quotes, skip={"8000000000999"})          # Griglia 已停用的不当候选
+    sim = f.similar("SUNSILK BALSAMO RICCI ML.200", "8720182540614")
+    assert sim[0]["ean"] == "8720181782640" and not sim[0]["in_grid"]
+    assert sim[0]["best"] == 0.89 and sim[0]["best_sup"] == "PETRILLO" and sim[0]["n"] == 2
+    assert all(s["ean"] != "8000000000999" for s in sim)
+    # Griglia 里有、报价里也有：用 Griglia 的名字，标在 Griglia
+    s2 = f.similar("SVELTO PIATTI LIMONE 1000 ML", "8001090999999")[0]
+    assert s2["ean"] == "8001090213465" and s2["in_grid"] and s2["name"] == "SVELTO PIATTI LIMONE 1000 ML"
+    # 搜：按词 / 条码开头；空着 = 最像的
+    assert [c["ean"] for c in f.search("dixan", "SUNSILK BALSAMO", "1")] == ["8000000000001"]
+    assert [c["ean"] for c in f.search("87201817", "SUNSILK", "1")] == ["8720181782640"]
+    assert f.search("", "SUNSILK BALSAMO RICCI ML.200", "8720182540614")[0]["ean"] == "8720181782640"
+    # 门店申请：报价里的像到这个程度也建议「换成别的商品」
+    g = PR.group([_r(1, 1, "8720182540614", name="SUNSILK BALSAMO RICCI ML.200")], NOW)[0]
+    ch = PR.checks(g, {"items": grid, "struck": {}}, {"_offers": {}}, {}, {}, finder=f)
+    assert ch["similar"][0]["ean"] == "8720181782640"
+    if ch["similar"][0]["score"] >= PR.SURE:
+        assert ch["suggest"] == "use" and "PETRILLO 报价里" in ch["why"]

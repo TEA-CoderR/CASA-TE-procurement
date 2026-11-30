@@ -172,32 +172,111 @@ def aliases(reqs):
 
 
 # ------------------------------------------------------------------ 程序先查好
+class Finder:
+    """
+    找替代商品的候选（门店申请右边「最像的商品」和「找替代商品」窗口）：Griglia 里的 + 这周四家批发商报价里的，
+    同一个条码合成一个（2026-11-30 用户：除了 Griglia 里有的，四家 DETERSIVO 供应商有的也要能找）。
+    读完 Griglia / 报价以后建一次；每个申请只细算和它有共同词的（相似度和 Griglia 找替代商品同一套算法）。
+    候选：{ean, name, names, n（几家有货）, best（最低件价）, best_sup, pack, prices, in_grid, score}
+    """
+
+    def __init__(self, grid_items=None, quotes=None, skip=()):
+        """skip = 不当候选的条码（Griglia 已停用的）"""
+        import griglia_replace as GR
+        gi = {_ean(k): v for k, v in (grid_items or {}).items()}
+        skip = {_ean(k) for k in skip or ()}
+        offer = {}
+        for sup, qs in (quotes or {}).items():
+            for k, q in (qs or {}).items():
+                try:
+                    p = float((q or {}).get("price") or 0)
+                except (TypeError, ValueError):
+                    p = 0
+                if p > 0 and _ean(k) not in skip:
+                    offer.setdefault(_ean(k), {})[sup] = dict(q, price=p)
+        cands = {}
+        for e, o in offer.items():
+            ns = GR._descs(o)
+            gname = str((gi.get(e) or {}).get("name") or "").strip()
+            if gname:
+                ns = [gname] + [n for n in ns if n != gname]       # Griglia 里有：显示 Griglia 的名字（大家看惯的）
+            if not ns or not e:
+                continue
+            c = GR._cand(e, ns[0], o, names=ns)
+            c["in_grid"] = e in gi
+            cands[e] = c
+        for e, x in gi.items():
+            n = str((x or {}).get("name") or "").strip()
+            if e and n and e not in cands:
+                cands[e] = {"ean": e, "name": n, "names": [n], "score": 0.0, "n": 0, "best": None, "best_sup": "",
+                            "pack": (x or {}).get("pack"), "prices": {}, "in_grid": True}
+        self.by_ean = cands
+        self.cands = list(cands.values())
+        self.idf = GR._Idf([n for c in self.cands for n in c["names"]])
+        self.by_word = {}
+        for i, c in enumerate(self.cands):
+            for w in {w for n in c["names"] for w in GR._words(n)}:
+                self.by_word.setdefault(w, []).append(i)
+
+    def _rate(self, name, ean, c):
+        import griglia_replace as GR
+        return max((GR.score(name, n, ean, c["ean"], self.idf)[0] for n in c["names"]), default=0.0)
+
+    def similar(self, name, ean="", top=5, among=None):
+        """和 name 最像的候选（不含 ean 自己）。among = 只在这些候选里排（搜出来的），这时分低的也留着"""
+        import griglia_replace as GR
+        name, e0 = str(name or "").strip(), _ean(ean)
+        if not name:
+            return list(among or [])[:top] if top else list(among or [])
+        if among is None:
+            # 先按共同的词粗排（少见的词分量重），只细算前 PRE_TOP 个（几千个商品每个都细算太慢）
+            rough = {}
+            for w in set(GR.words(name)):
+                wt = self.idf(w)
+                for i in self.by_word.get(w, ()):
+                    rough[i] = rough.get(i, 0.0) + wt
+            ix = sorted(rough, key=lambda i: -rough[i])[:GR.PRE_TOP]
+            pool = [self.cands[i] for i in ix]
+        else:
+            pool, rest = list(among), []
+            if len(pool) > 3 * GR.PRE_TOP:          # 搜的词太宽（DETERSIVO）：只细算最有可能的，其余照样列出来、排后面
+                mine = set(GR.words(name))
+                rk = lambda c: -sum(self.idf(w) for w in mine & {w for n in c["names"] for w in GR._words(n)})
+                pool.sort(key=rk)
+                pool, rest = pool[:3 * GR.PRE_TOP], pool[3 * GR.PRE_TOP:]
+        out = []
+        for c in pool:
+            if c["ean"] == e0:
+                continue
+            sc = self._rate(name, e0, c)
+            if among is None and sc < GR.MIN_SCORE:
+                continue
+            out.append(dict(c, score=round(min(sc, 1.0), 3)))
+        out.sort(key=lambda c: (-c["score"], not c["in_grid"], c["name"]))
+        if among is not None:
+            out += sorted((dict(c, score=0.0) for c in rest if c["ean"] != e0), key=lambda c: c["name"])
+        return out[:top] if top else out
+
+    def search(self, q, name="", ean=""):
+        """「找替代商品」窗口的搜索：条码开头 / 每个词都要有（「-词」= 不要带这个词）；按和门店问的商品像不像排"""
+        import griglia_replace as GR
+        if not str(q or "").strip():
+            return self.similar(name, ean, top=60)
+        return self.similar(name, ean, top=None, among=GR.search(self.cands, q))
+
+
 def similar(name, ean, grid_items, top=3):
-    """Griglia 里最像的几个商品 [{ean, name, score}]（名字 + 规格 + 厂家条码前缀，和找替代商品同一套算法）"""
-    import griglia_replace as GR
-    name = str(name or "").strip()
-    if not name or not grid_items:
+    """Griglia 里最像的几个商品 [{ean, name, score, …}]（名字 + 规格 + 厂家条码前缀，和找替代商品同一套算法）"""
+    if not str(name or "").strip() or not grid_items:
         return []
-    names = [str((x or {}).get("name") or "") for x in grid_items.values()]
-    idf = GR._Idf(names)
-    mine = set(GR._words(name))
-    out = []
-    for e, x in grid_items.items():
-        n = str((x or {}).get("name") or "")
-        if not n or not mine & set(GR._words(n)):
-            continue
-        sc = GR.score(name, n, _ean(ean), _ean(e), idf)[0]
-        if sc >= GR.MIN_SCORE:
-            out.append({"ean": _ean(e), "name": n, "score": round(min(sc, 1.0), 3)})
-    out.sort(key=lambda c: -c["score"])
-    return out[:top]
+    return Finder(grid_items).similar(name, ean, top)
 
 
-def checks(g, grid=None, best=None, scheda=None, db=None):
+def checks(g, grid=None, best=None, scheda=None, db=None, finder=None):
     """
     一行申请程序查到的：grid = griglia.load 的结果，best = price_check.best_quotes 的格式（{条码: {price, pack, supplier}}，
     报价每家 offers = {条码: [(批发商, 件价, 每箱)]} 可以放在 best["_offers"]），scheda = 直厂索引，
-    db = {条码: {code, name, pack, direct, sales: {门店: 30 天销量}}}。
+    db = {条码: {code, name, pack, direct, sales: {门店: 30 天销量}}}，finder = Finder（Griglia + 这周报价，不给就只找 Griglia）。
     → {grid, offers, direct, db, name, similar, suggest, why}
     """
     e = g["ean"]
@@ -212,9 +291,10 @@ def checks(g, grid=None, best=None, scheda=None, db=None):
     direct = ((scheda or {}).get("ean") or {}).get(e) or d.get("direct") or ""
     name = g.get("name") or d.get("name") or (offers and (best or {}).get(e, {}).get("desc")) or ""
     note = " ".join(str(r.get("note") or "") for r in g["reqs"])
-    sim = [s for s in similar(name or note, e, gi) if s["ean"] != e]
+    sim = (finder or Finder(gi)).similar(name or note, e, top=5)
     if sim and sim[0]["score"] >= SURE:
-        sug, why = "use", f"和 Griglia 里「{sim[0]['name']}」相似度 {sim[0]['score']:.0%}：多半是换了新条码"
+        where = "Griglia 里" if sim[0].get("in_grid") else f"{sim[0].get('best_sup') or '批发商'} 报价里"
+        sug, why = "use", f"和 {where}「{sim[0]['name']}」相似度 {sim[0]['score']:.0%}：多半是换了新条码"
     elif st == "griglia" and offers:
         sug, why = "once", "Griglia 里有、这周批发商也有了"
     elif offers and st != "griglia":
