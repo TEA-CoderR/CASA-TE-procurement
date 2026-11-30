@@ -23,6 +23,18 @@ HEADS = ("状态", "商品", "条码", "门店", "想订", "门店说的", "等�
 
 
 
+def cand_where(s):
+    """候选商品第二行：条码 · 在不在 Griglia · 这周最低价（哪家）· 几家有货"""
+    parts = [s["ean"], tr("在 Griglia") if s.get("in_grid") else tr("不在 Griglia")]
+    if s.get("best"):
+        parts.append(f"{s.get('best_sup') or ''} €{s['best']:.2f}".strip())
+        if (s.get("n") or 0) > 1:
+            parts.append(tr("{0} 家有货", s["n"]))
+    else:
+        parts.append(tr("这周批发商都没有"))
+    return " · ".join(parts)
+
+
 def _conn_error(e):
     """连不上数据库的错误（MySQL 2002 / 2003 / 2005 / 2013、超时）：不是这一条查询的问题，后面的也不用试了"""
     t = str(e)
@@ -201,7 +213,13 @@ class RequestPage:
         new = [e for e in eans if e and e not in self.db]
         if new:
             self.db.update(self._db_info(new))
-        return reqs, ctx
+        # 相似度要和 Griglia + 四家报价的几千个商品比：放后台算，界面不卡
+        groups = PR.group(reqs, split=True)
+        c = ctx or {}
+        checks = {g.get("key") or g["ean"]: PR.checks(g, c.get("grid"), c.get("best"), c.get("scheda"), self.db,
+                                                      finder=c.get("finder"))
+                  for g in groups if g["status"] != "answered"}
+        return reqs, ctx, groups, checks
 
     def _load_ctx(self):
         import commands as CMD
@@ -233,8 +251,9 @@ class RequestPage:
         for e, b in best.items():
             b["desc"] = names.get(e, "")
         best["_offers"] = offers
+        finder = PR.Finder((grid or {}).get("items"), quotes, skip=(grid or {}).get("struck") or ())
         self.ctx_t = time.time()
-        return {"grid": grid, "best": best, "scheda": scheda}
+        return {"grid": grid, "best": best, "scheda": scheda, "finder": finder}
 
     def _db_info(self, eans):
         """数据库（只读）：名称 / 编号 / 箱规 / 直厂 + 每家店 30 天销量"""
@@ -273,13 +292,7 @@ class RequestPage:
         return out
 
     def _apply(self, res):
-        self.reqs, self.ctx = res
-        self.groups = PR.group(self.reqs, split=True)
-        self.checks = {}
-        c = self.ctx or {}
-        for g in self.groups:
-            if g["status"] != "answered":
-                self.checks[g.get("key") or g["ean"]] = PR.checks(g, c.get("grid"), c.get("best"), c.get("scheda"), self.db)
+        self.reqs, self.ctx, self.groups, self.checks = res
         n = {k: 0 for k, _l in FILTERS}
         for g in self.groups:
             n[g["status"]] += 1
@@ -554,11 +567,24 @@ class RequestPage:
             else:
                 v.addWidget(self._lbl(tr("这周批发商：都没有"), 13, "warn"))
             v.addWidget(self._lbl(tr("直厂：{0}", ch["direct"]) if ch["direct"] else tr("直厂：没有"), 13))
-            if ch["similar"]:
-                v.addWidget(self._lbl(tr("Griglia 里最像的："), 12, "faint"))
-                for s in ch["similar"]:
-                    v.addWidget(self._lbl(f"{s['score']:.0%} · {s['name']} · {s['ean']}", 12,
-                                          "ok" if s["score"] >= PR.SURE else None))
+            # 最像的商品：Griglia 里的 + 这周四家批发商报价里的；选一个直接回复「换成别的商品」（2026-11-30 用户）
+            hb = QHBoxLayout()
+            cap = self._lbl(tr("最像的商品") + "  ⓘ", 12, "faint", wrap=False)
+            cap.setToolTip(tr("Griglia 里的和这周四家批发商报价里的。点「换成这个」直接回复门店换成它；"
+                              "都不对就点「找替代商品」按名字 / 条码搜"))
+            hb.addWidget(cap)
+            hb.addStretch()
+            if g["open"] and (self.ctx or {}).get("finder") is not None:
+                bf = QPushButton(tr("找替代商品"))
+                bf.setObjectName("Link")
+                bf.setToolTip(tr("在 Griglia 和这周四家批发商的报价里搜，选一个回复门店换成它"))
+                bf.clicked.connect(lambda: self._find(g))
+                hb.addWidget(bf)
+            v.addLayout(hb)
+            if not ch["similar"]:
+                v.addWidget(self._lbl(tr("没有相似的商品"), 12, "faint"))
+            for s in ch["similar"]:
+                v.addWidget(self._cand_row(s, bool(g["open"])))
 
         answered = [r for r in g["reqs"] if r.get("status") in ("answered", "info") and r.get("answerKind")]
         if answered:
@@ -568,6 +594,47 @@ class RequestPage:
             self.dv.addWidget(b, 0, Qt.AlignLeft)
         self.dv.addStretch()
         QTimer.singleShot(0, lambda: self.side.verticalScrollBar().setValue(0))
+
+    def _cand_row(self, s, can_pick):
+        """「最像的商品」一行：小图 · 相似度 名称 / 条码 · 在不在 Griglia · 最低价 ·「换成这个」"""
+        import product_images as PI
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 2, 0, 2)
+        h.setSpacing(8)
+        img = QLabel()
+        img.setFixedSize(40, 40)
+        img.setAlignment(Qt.AlignCenter)
+        PI.set_label_image(img, s["ean"], 40, self.settings)
+        h.addWidget(img, 0, Qt.AlignTop)
+        tv = QVBoxLayout()
+        tv.setSpacing(1)
+        tv.addWidget(self._lbl(f"{s['score']:.0%} · {s['name']}", 12, "ok" if s["score"] >= PR.SURE else None))
+        tv.addWidget(self._lbl(cand_where(s), 11, "faint"))
+        h.addLayout(tv, 1)
+        if can_pick:
+            b = QPushButton(tr("换成这个"))
+            b.setObjectName("Link")
+            b.setToolTip(tr("回复门店：以后扫这个条码显示该订的是它"))
+            b.clicked.connect(lambda _=False, c=s: self._answer("use", target=c))
+            h.addWidget(b, 0, Qt.AlignVCenter)
+        return w
+
+    def _find(self, g):
+        dlg = FindDialog(self, g)
+        if dlg.exec() == QDialog.Accepted and dlg.picked:
+            self._answer("use", target=dlg.picked)
+
+    def _in_griglia(self, ean):
+        """程序的 Griglia（商品目录）里有、没停用；还没导入目录就看 Griglia 原件"""
+        e = PR._ean(ean)
+        cp = getattr(self.win, "grid_db", None)
+        cat = getattr(cp, "cat", None) if cp is not None else None
+        if cat is not None:
+            x = cat.by_ean.get(e)
+            return x is not None and x.get("status") not in ("off", "replaced")
+        items = ((self.ctx or {}).get("grid") or {}).get("items") or {}
+        return any(PR._ean(k) == e for k in items)
 
     def _photo(self, rid, store):
         from erp_widgets import BusyDialog
@@ -586,33 +653,42 @@ class RequestPage:
         dlg.exec()
 
     # ------------------------------------------------------------------ 回复
-    def _answer(self, kind):
+    def _answer(self, kind, target=None):
+        """target = 从「最像的商品」/「找替代商品」选好的替代商品（换成别的商品）"""
         g = self.cur
         if not g or not g["open"]:
             return
         ch = self.checks.get(g.get("key") or g["ean"]) or {}
-        if kind == "griglia" and not self._add_to_griglia(g, ch):
-            return
-        dlg = AnswerDialog(self, g, kind, ch)
+        if kind == "griglia":
+            d = dict(ch.get("db") or {})
+            d.pop("sales", None)
+            if not d.get("name"):
+                d["name"] = ch.get("name") or g["name"]
+            if not self._add_to_griglia(g["ean"], d):
+                return
+        dlg = AnswerDialog(self, g, kind, ch, target=target)
         if dlg.exec() != QDialog.Accepted:
             return
-        self._send(g, kind, dlg.result_data())
+        data = dlg.result_data()
+        if data.get("add_grid"):             # 替代商品还不在 Griglia：先加进去（取消就不回复）
+            c = ((self.ctx or {}).get("finder") or PR.Finder()).by_ean.get(PR._ean(data["ean"])) or {}
+            pk = c.get("pack")
+            if not self._add_to_griglia(data["ean"], {"name": data.get("name") or c.get("name") or "",
+                                                      "pack": int(pk) if pk and float(pk).is_integer() else pk}):
+                return
+        self._send(g, kind, data)
 
-    def _add_to_griglia(self, g, ch):
+    def _add_to_griglia(self, ean, prefill):
         cp = getattr(self.win, "grid_db", None)
         if cp is None or getattr(cp, "cat", None) is None:
             QMessageBox.information(self.win, tr("加进 Griglia"),
                                     tr("程序里还没有 Griglia：先在「Griglia 商品目录」导入一次"))
             return False
-        x = cp.cat.by_ean.get(g["ean"])
-        if x is not None and x.get("status") not in ("off", "replaced"):
+        if self._in_griglia(ean):
             return True                      # 已经在程序的 Griglia 里了（别的店先问过）：直接回复
         from griglia_edit_page import ProductDialog
-        d = dict(ch.get("db") or {})
-        d.pop("sales", None)
-        if not d.get("name"):
-            d["name"] = ch.get("name") or g["name"]
-        d["ean"] = g["ean"]
+        d = {k: v for k, v in (prefill or {}).items() if v not in (None, "")}
+        d["ean"] = PR._ean(ean)
         return ProductDialog(cp, None, prefill=d).exec() == QDialog.Accepted
 
     def _send(self, g, kind, data):
@@ -672,7 +748,7 @@ class RequestPage:
 class AnswerDialog(QDialog):
     """一种回复的细节：换成哪个商品 / 不做的原因 / 要问什么 · 放进清单几箱（每家店）· 发给门店的话（意大利文，可以改）"""
 
-    def __init__(self, page, g, kind, ch):
+    def __init__(self, page, g, kind, ch, target=None):
         from erp_widgets import fit_to_screen
         super().__init__(page.win)
         self.page, self.g, self.kind, self.ch = page, g, kind, ch
@@ -685,16 +761,29 @@ class AnswerDialog(QDialog):
         form.setHorizontalSpacing(10)
         form.setVerticalSpacing(8)
         row = 0
-        self.target = self.direct = self.reason = None
+        self.target = self.direct = self.reason = self.add_grid = None
         if kind == "use":
             self.target = QComboBox()
             self.target.setEditable(True)
-            for s in ch.get("similar") or []:
+            cands = list(ch.get("similar") or [])
+            if target and all(s["ean"] != target["ean"] for s in cands):
+                cands.insert(0, target)
+            for s in cands:
                 self.target.addItem(f"{s['name']} · {s['ean']} · {s['score']:.0%}", (s["ean"], s["name"]))
-            self.target.lineEdit().setPlaceholderText(tr("Griglia 商品的条码"))
+            if target:
+                self.target.setCurrentIndex(next(i for i, s in enumerate(cands) if s["ean"] == target["ean"]))
+            self.target.lineEdit().setPlaceholderText(tr("替代商品的条码"))
             self.target.currentTextChanged.connect(lambda _t: self._regen())
             form.addWidget(QLabel(tr("该订的商品")), row, 0)
             form.addWidget(self.target, row, 1)
+            row += 1
+            # 选的是批发商报价里、还不在 Griglia 的：可以同时加进 Griglia（不加 = 只这次换成它，算非 Griglia 商品）
+            self.add_grid = QCheckBox(tr("同时加进 Griglia"))
+            self.add_grid.setChecked(True)
+            self.add_grid.setToolTip(tr("这个替代商品还不在 Griglia：勾上先填商品资料加进去，以后门店照常订它；"
+                                        "不勾 = 只这次换成它，算非 Griglia 商品"))
+            self.add_grid.toggled.connect(lambda _b: self._regen())
+            form.addWidget(self.add_grid, row, 1)
             row += 1
         elif kind == "direct":
             self.direct = QLineEdit(ch.get("direct") or "")
@@ -760,8 +849,11 @@ class AnswerDialog(QDialog):
         if d and txt == self.target.itemText(self.target.currentIndex()):
             return d
         e = PR._ean(txt.split("·")[0] if not txt.replace(" ", "").isdigit() else txt)
-        grid = ((self.page.ctx or {}).get("grid") or {}).get("items") or {}
-        x = next((v for k, v in grid.items() if PR._ean(k) == e), None)
+        f = (self.page.ctx or {}).get("finder")
+        x = f.by_ean.get(e) if f is not None else None
+        if x is None:
+            grid = ((self.page.ctx or {}).get("grid") or {}).get("items") or {}
+            x = next((v for k, v in grid.items() if PR._ean(k) == e), None)
         return (e, (x or {}).get("name") or "") if e.isdigit() and len(e) >= 6 else (None, None)
 
     def _price(self):
@@ -778,6 +870,9 @@ class AnswerDialog(QDialog):
         return {rid: sp.value() for rid, sp in self.spins.items() if sp.value() > 0}
 
     def _regen(self):
+        if self.add_grid is not None:
+            e = self._target()[0]
+            self.add_grid.setVisible(bool(e) and not self.page._in_griglia(e))
         pack, price = self._price()
         self.block = []
         for rid, sp in self.spins.items():
@@ -805,7 +900,8 @@ class AnswerDialog(QDialog):
     def result_data(self):
         e, n = self._target()
         return {"text": self.text.toPlainText().strip(), "ean": e, "name": n or (self.direct.text().strip() if self.direct else None),
-                "boxes": self.boxes()}
+                "boxes": self.boxes(),
+                "add_grid": bool(self.add_grid is not None and e and not self.add_grid.isHidden() and self.add_grid.isChecked())}
 
     def _accept(self):
         if not self.text.toPlainText().strip():
@@ -819,6 +915,11 @@ class AnswerDialog(QDialog):
             return
         bx = self.boxes()
         msg = tr("回复 {0} 家门店：{1}", len(self.g["open"]), tr(PR.ANSWER_ZH[self.kind]))
+        if self.kind == "use":
+            e, n = self._target()
+            msg += "\n" + tr("该订的商品：{0} · {1}", n or "?", e)
+            if self.result_data()["add_grid"]:
+                msg += "\n" + tr("它还不在 Griglia：下一步先填商品资料加进 Griglia，再发回复")
         if bx:
             msg += "\n\n" + tr("放进这周的扫码枪清单：") + "\n" + "\n".join(
                 f"• {PR.store_name(r.get('entityCode'))}：{bx[r['id']]} " + tr("箱") for r in self.g["open"] if r["id"] in bx)
@@ -829,3 +930,153 @@ class AnswerDialog(QDialog):
         msg += "\n\n" + tr("门店扫码枪上马上看得到这句话；做完右下角能撤销。")
         if QMessageBox.question(self, self.windowTitle(), msg) == QMessageBox.Yes:
             self.accept()
+
+
+class FindDialog(QDialog):
+    """
+    门店申请的「找替代商品」：在 Griglia 和这周四家批发商的报价里搜（和 Griglia 找替代商品同一套搜索：条码开头 / 每个词都要有，
+    「-词」= 不要带这个词），按和门店问的商品像不像排。选一个 →「换成别的商品」的回复窗口（该订的商品已经填好）。
+    """
+    HEADS = ("商品", "条码", "相似度", "Griglia", "最低价 €", "批发商", "几家有货", "每箱")
+
+    def __init__(self, page, g):
+        from erp_widgets import TableSortFilter, fit_to_screen
+        import product_images as PI
+        import settings as ST
+        super().__init__(page.win)
+        self.page, self.g = page, g
+        self.finder = (page.ctx or {}).get("finder") or PR.Finder()
+        ch = page.checks.get(g.get("key") or g["ean"]) or {}
+        self.name = g["name"] or ch.get("name") or " ".join(str(r.get("note") or "") for r in g["reqs"])
+        self.rows, self.picked = [], None
+        self.setWindowTitle(tr("找替代商品") + " · " + page._name(g)[:40])
+        self.resize(1000, 620)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(10)
+        top = QHBoxLayout()
+        head = QLabel(f"{page._name(g)} · {g['ean']}")
+        head.setStyleSheet("font-size:14px;font-weight:600;")
+        head.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        top.addWidget(head, 1)
+        self.count = QLabel("")
+        self.count.setObjectName("Faint")
+        top.addWidget(self.count)
+        lay.addLayout(top)
+        self.q = QLineEdit()
+        self.q.setPlaceholderText(tr("搜商品名 / 条码（空着 = 最像的）"))
+        self.q.setToolTip(tr("每个词都要有；「-词」= 不要带这个词（-RICARICA）；输数字 = 按条码开头找。"
+                             "范围：Griglia 里的 + 这周四家批发商报价里的"))
+        self.q.setClearButtonEnabled(True)
+        self._timer = QTimer(self, singleShot=True, interval=250, timeout=self._search)
+        self.q.textChanged.connect(lambda _t: self._timer.start())
+        lay.addWidget(self.q)
+        heads = [tr(h) for h in self.HEADS]
+        self.t = page.ui.make_table(heads, stretch_col=None)
+        self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        for c, wd in enumerate((330, 120, 70, 80, 76, 110, 72, 60)):
+            self.t.setColumnWidth(c, wd)
+        self.ctl = TableSortFilter(self.t, lambda: len(self.rows), self._text, self._fill, key=self._key, lazy=True)
+        self.ctl.rendered.connect(lambda n, tot: self.count.setText(tr("{0:,} / {1:,}", n, tot)))
+        self.ctl.remember(page.settings.setdefault("request_cols", {}), "find",
+                          lambda: ST.save_settings(page.settings), list(range(len(heads))))
+        PI.add_thumbs(self.t, 0, 1, page.settings)
+        self.t.itemSelectionChanged.connect(self._sel)
+        self.t.cellDoubleClicked.connect(lambda *_: self._ok())
+        lay.addWidget(self.t, 1)
+        bb = QDialogButtonBox()
+        self.b_ok = bb.addButton(tr("换成这个"), QDialogButtonBox.AcceptRole)
+        self.b_ok.setObjectName("Primary")
+        self.b_ok.setToolTip(tr("下一步写回复（该订的商品已经填好），发之前还会确认"))
+        bb.addButton(tr("取消"), QDialogButtonBox.RejectRole)
+        bb.accepted.connect(self._ok)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        b = _brand_hint(self.name)
+        if b:
+            self.q.setPlaceholderText(tr("搜商品名 / 条码（空着 = 最像的；例如 {0}）", b))
+        self._search()
+        fit_to_screen(self)
+
+    def _search(self):
+        self.rows = self.finder.search(self.q.text(), self.name, self.g["ean"])
+        self.ctl.render()
+        if self.ctl.visible:
+            self.t.selectRow(0)
+        self._sel()
+
+    def _text(self, i, c):
+        s = self.rows[i]
+        if c == 0:
+            return s["name"]
+        if c == 1:
+            return s["ean"]
+        if c == 2:
+            return f"{s['score']:.0%}"
+        if c == 3:
+            return tr("在") if s.get("in_grid") else tr("不在")
+        if c == 4:
+            return f"{s['best']:.2f}" if s.get("best") else ""
+        if c == 5:
+            return s.get("best_sup") or ""
+        if c == 6:
+            return str(s.get("n") or "") if s.get("n") else ""
+        if c == 7:
+            pk = s.get("pack")
+            try:
+                return f"{float(pk):g}" if pk else ""
+            except (TypeError, ValueError):
+                return str(pk)
+        return ""
+
+    def _key(self, i, c):
+        s = self.rows[i]
+        if c == 2:
+            return s["score"]
+        if c == 4:
+            return s.get("best") or 0
+        if c == 6:
+            return s.get("n") or 0
+        return self._text(i, c)
+
+    def _fill(self, i, k):
+        from main import table_set_row
+        s = self.rows[i]
+        table_set_row(self.t, k, [self._text(i, c) for c in range(len(self.HEADS))])
+        for c in (2, 4, 6, 7):
+            x = self.t.item(k, c)
+            if x is not None:
+                x.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        x = self.t.item(k, 2)
+        if x is not None and s["score"] >= PR.SURE:
+            x.setForeground(QColor(_T("ok")))
+        x = self.t.item(k, 3)
+        if x is not None and not s.get("in_grid"):
+            x.setForeground(QColor(_T("warn")))
+            x.setToolTip(tr("还不在 Griglia：回复时可以同时加进去"))
+        x = self.t.item(k, 0)
+        if x is not None and len(s.get("names") or []) > 1:
+            x.setToolTip("\n".join(s["names"]))
+
+    def _cur(self):
+        rows = self.t.selectionModel().selectedRows() if self.t.selectionModel() else []
+        if not rows:
+            return None
+        k = rows[0].row()
+        return self.rows[self.ctl.visible[k]] if 0 <= k < len(self.ctl.visible) else None
+
+    def _sel(self):
+        self.b_ok.setEnabled(self._cur() is not None)
+
+    def _ok(self):
+        c = self._cur()
+        if c is None:
+            return
+        self.picked = c
+        self.accept()
+
+
+def _brand_hint(name):
+    """搜索框里举的例子：门店问的商品名第一个词（品牌）"""
+    import griglia_replace as GR
+    b = GR.brand_of({"name": name})
+    return b[0] if b else ""
