@@ -7,7 +7,12 @@
 平台把两次的合在一起（同一张清单的 feedback），扫码枪往期页面就能一行一行看到。
 
 只在这家店这周的扫码枪清单确实用在了这次检查里（平台上已经有检查时写回的结果、而且比价在那之后）才写，
-打开旧的历史记录改分配不会写到别的星期的清单上。不依赖界面，测试在 test_store_feedback.py。
+打开旧的历史记录改分配不会写到别的星期的清单上。
+
+没用扫码枪清单的门店（还在发旧的 Excel 清单，2026-11-30 用户：「慢慢让他们全部过渡到用扫码枪订货」）：照实际主订单
+写一份（office_lines → 平台 /store-lists/office，按比价时间归到最近的截止日那一周）。扫码枪往期页面只显示实际订单，
+扫码枪里存着、没用上的那些扫描不拿来对比（不会显示成「没订成」）。平台那周已经有扫码枪清单的结果就不写。
+不依赖界面，测试在 test_store_feedback.py。
 """
 from datetime import datetime, timezone
 
@@ -143,6 +148,46 @@ def merge(feedback, asked, results, ordered_at, run_id=""):
     return fb
 
 
+def office_lines(summary, labels=None):
+    """
+    没用扫码枪清单的门店：这次比价的主订单每个商品 → {条码: {name, boxes, status, supplier?, pieces?, why?}}。
+    boxes = 门店要的箱数（按件数订的行 = 订的箱数）；不订的（0 箱）不写。
+    """
+    res = results_by_ean(summary, labels)
+    st = (summary or {}).get("state") or {}
+    assign = st.get("assignment") or {}
+    lines = {}
+    for r in st.get("rows") or []:
+        e = _e(r.get("ean"))
+        x = res.get(e)
+        if not e or not x or x["status"] == SKIPPED:
+            continue
+        want = _num(r.get("qty"))
+        if r.get("pieces") is None:
+            boxes = want
+        else:
+            f = _get(assign, r.get("row"))
+            c = (r.get("colli") or {}).get(f) if f else None
+            pk = _num((r.get("packs") or {}).get(f), 0) if f else 0
+            boxes = _num(c) if c is not None else (want / pk if pk > 0 else 1)
+        boxes = max(1, int(round(boxes))) if want > 0 else 0
+        if boxes <= 0:
+            continue
+        ln = lines.get(e)
+        if ln:
+            ln["boxes"] += boxes
+            continue
+        ln = {"name": str(r.get("articolo") or r.get("name") or "")[:120], "boxes": boxes, "status": x["status"]}
+        if x["supplier"]:
+            ln["supplier"] = x["supplier"]
+        if x["pieces"]:
+            ln["pieces"] = round(float(x["pieces"]), 2)
+        if x["why"]:
+            ln["why"] = x["why"][:160]
+        lines[e] = ln
+    return lines
+
+
 def _run_time(summary):
     """历史记录编号 20261123_101500 → 那次比价的时间（本地）"""
     hid = str((summary or {}).get("history_id") or "")[:15]
@@ -200,18 +245,36 @@ def publish(settings, summary, log=print, session=None, now=None):
     run_id = str(summary.get("history_id") or "")
     data = SC.store_lists(settings, session=session)
     lst = pick_list((data or {}).get("lists"), store, run_at, run_id)
-    if not lst:
-        return 0
     try:
         import order_detail as OD
         labels = OD.label_map(summary, settings)
     except Exception:
         labels = None
+    stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")
+    if not lst:
+        return _publish_office(settings, summary, store, run_at, run_id, labels, stamp, log, session)
     asked = {str(l.get("ean")): int(l.get("boxes") or 0) for l in lst.get("lines") or []}
-    fb = merge(lst.get("feedback"), asked, results_by_ean(summary, labels),
-               (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds"), run_id)
+    fb = merge(lst.get("feedback"), asked, results_by_ean(summary, labels), stamp, run_id)
     SC.send_feedback(settings, lst["id"], fb, session=session)
     n = len(fb["lines"])
     miss = sum(1 for v in fb["lines"].values() if v.get("status") == MISSING)
     log(f"扫码枪：{_store_name(store)} 的清单结果已写回（{n} 个商品，没订到 {miss} 个）")
     return n
+
+
+def _publish_office(settings, summary, store, run_at, run_id, labels, stamp, log, session):
+    """这家店这周没用扫码枪清单：把实际订单写到扫码枪往期页面（平台按比价时间放进那一周）"""
+    import scanner_catalog as SC
+    lines = office_lines(summary, labels)
+    if not lines:
+        return 0
+    fb = {"lines": lines, "orderedAt": stamp, "source": "office"}
+    if run_id:
+        fb["run"] = run_id
+    at = run_at.astimezone(timezone.utc).isoformat(timespec="seconds")
+    r = SC.send_office_order(settings, store, at, fb, session=session) or {}
+    if r.get("skipped"):
+        return 0
+    miss = sum(1 for v in lines.values() if v.get("status") == MISSING)
+    log(f"扫码枪：{_store_name(store)} 这次没用扫码枪清单，实际订单已推到门店扫码枪（{len(lines)} 个商品，没订到 {miss} 个）")
+    return len(lines)

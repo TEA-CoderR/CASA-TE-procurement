@@ -811,6 +811,13 @@ def send_feedback(settings, list_id, feedback, session=None):
                     session=session)
 
 
+def send_office_order(settings, store, at, feedback, session=None):
+    """没用扫码枪清单的门店：实际订单写到它扫码枪的往期页面（at = 比价时间，平台按它放进那一周）。
+    → {"skipped": None | "list"（那周用了扫码枪清单）| "older"（已经有更新的一次比价）, "week", "id"}"""
+    return BA._call(settings, "POST", "/api/erp/store-lists/office",
+                    body={"entityCode": int(store), "at": at, "feedback": feedback}, session=session)
+
+
 def list_file_name(lst):
     """「FOIANO - Lista scanner 2211.xlsx」：文件名里有门店名（workspace.guess_store 认得出）"""
     import workspace as W
