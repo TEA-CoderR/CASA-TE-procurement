@@ -258,7 +258,7 @@ def test_volantino_published_with_catalog_until_it_ends(tmp_path):
          "periods": [("OTT 26", "2026-10-15", "2026-11-01", 2.5, 1.0)], "warn": []},
         {"store": 2, "ean": "8009", "price": 4.99, "expected": 14.0, "basis": "est", "periods": [], "warn": ["金额 €1,200"]}]}
     v = SC.volantino_rows(res)
-    assert v[1] == [["8001", 1.49, 54.0, 0, "OTT 26", 45, 0]] and v[2][0][3] == 1 and v[2][0][6] == 1
+    assert v[1] == [["8001", 1.49, 54.0, 0, "OTT 26", 45, 0, ""]] and v[2][0][3] == 1 and v[2][0][6] == 1
     path = str(tmp_path / "vol.json")
     SC.save_volantino({"on": True, "name": "DIC 26", "start": "2026-12-03", "end": "2026-12-20", "days": 18,
                        "stores": {str(k): x for k, x in v.items()}}, path)
@@ -266,13 +266,24 @@ def test_volantino_published_with_catalog_until_it_ends(tmp_path):
     stores = {1: [["8001", 6.0, 20.0]]}
     meta, out = SC.with_volantino({}, {"week": "x"}, stores, vol=vol)
     assert meta["volantino"]["items"] == 2 and meta["volantino"]["name"] == "DIC 26"
-    assert out[1][0][15] == [1.49, 54.0, 0, "OTT 26", 45, 0] and len(stores[1][0]) == 3     # 缓存里的行不改
+    assert out[1][0][15] == [1.49, 54.0, 0, "OTT 26", 45, 0, ""] and len(stores[1][0]) == 3     # 缓存里的行不改
     assert out[2][0][0] == "8009" and out[2][0][15][0] == 4.99                              # 这家店没有门店数据行：新加一行
     assert SC.active_volantino(date(2026, 12, 21), path) is None                            # 结束了不再发
     SC.set_volantino_on(False, path)
     assert SC.active_volantino(date(2026, 11, 28), path) is None
     meta, out = SC.with_volantino({}, {}, stores, vol=None)
     assert meta["volantino"] is None and out is stores                                       # 扫码枪：「还没有上传」
+
+
+def test_volantino_department_for_scanner_groups():
+    """2026-11-30：扫码枪 VOLANTINO 页面按部门分组：小类「中类 - 小类」取中类，没有小类用大类"""
+    assert SC.dept_name("CURA PERSONE", "CAPELLI -  SHAMPOO") == "CAPELLI"
+    assert SC.dept_name("DETERSIVI E CURACASA", "BUCATO") == "BUCATO"
+    assert SC.dept_name("CURA PERSONE", None) == "CURA PERSONE"
+    assert SC.dept_name(None, "  ") == ""
+    res = {"rows": [{"store": 1, "code": "345674", "ean": "8001", "price": 1.49, "expected": 5.0, "basis": "est",
+                     "periods": [], "warn": []}]}
+    assert SC.volantino_rows(res, {"345674": "CAPELLI"})[1][0][7] == "CAPELLI"
 
 
 def test_case_size_same_as_desktop_review(tmp_path):

@@ -1145,9 +1145,43 @@ def _vol_path():
         return None
 
 
-def volantino_rows(res):
-    """volantino_plan.compute 的结果 → {门店号: [[条码, 促销价, 预计卖几件, 0 以前上过 / 1 估算 / 2 没销量, 上一期名称, 上一期卖了几件, 要看 0/1]]}"""
+def dept_name(cat, sub):
+    """扫码枪 VOLANTINO 页面按部门分组用的名字（2026-11-30 用户：一整个列表翻起来麻烦）：
+    数据库小类写成「中类 - 小类」的取中类（「CAPELLI -  SHAMPOO」→ CAPELLI），没有小类用大类（CURA PERSONE），都没有就空着"""
+    sub = re.sub(r"\s+", " ", str(sub or "")).strip()
+    if sub:
+        return sub.split(" - ")[0].strip() or sub
+    return re.sub(r"\s+", " ", str(cat or "")).strip()
+
+
+def vol_departments(db, codes, log=print):
+    """{商品编号: 部门}（dept_name）；查不了返回 {}（扫码枪就不分组，照样能用）"""
+    import reorder_service as R
+    out = {}
+    codes = sorted({str(c).strip() for c in codes if str(c or "").strip().isdigit()}, key=int)
+    try:
+        for chunk in _chunks(codes, 1000):
+            ph = ",".join(["%s"] * len(chunk))
+            df = R.read_sql_retry(
+                "SELECT p.CodArticolo AS c, c1.Descrizione AS cat, c2.Descrizione AS sub FROM prodotti p "
+                "LEFT JOIN categorie c1 ON p.Categoria = c1.Categorie AND (c1.SottoCategorie IS NULL OR c1.SottoCategorie = 0) "
+                "LEFT JOIN categorie c2 ON p.Sottocategoria = c2.SottoCategorie AND p.Categoria = c2.Categorie "
+                f"WHERE p.CodArticolo IN ({ph})", db, tuple(int(c) for c in chunk))
+            for r in df.to_dict("records"):
+                d = dept_name(r.get("cat"), r.get("sub"))
+                if d:
+                    out[str(int(r["c"]))] = d
+    except Exception as e:
+        log(f"⚠ 商品部门没读到（扫码枪 VOLANTINO 页面不分组）：{R.db_error_text(e)}")
+        return {}
+    return out
+
+
+def volantino_rows(res, depts=None):
+    """volantino_plan.compute 的结果 → {门店号: [[条码, 促销价, 预计卖几件, 0 以前上过 / 1 估算 / 2 没销量, 上一期名称, 上一期卖了几件, 要看 0/1,
+    部门]]}；depts = {商品编号: 部门}（vol_departments，没有写 ""）"""
     from datetime import date
+    depts = depts or {}
     out = {}
     for r in res.get("rows") or []:
         last_name, last_sold = "", None
@@ -1160,7 +1194,7 @@ def volantino_rows(res):
                 last_sold = None
         out.setdefault(int(r["store"]), []).append([
             _ean(r["ean"]), _r2(r.get("price")), _r2(r.get("expected")), VOL_BASIS.get(r.get("basis"), 2),
-            last_name, last_sold, 1 if r.get("warn") else 0])
+            last_name, last_sold, 1 if r.get("warn") else 0, depts.get(str(r.get("code") or "").strip(), "")])
     return out
 
 
@@ -1184,6 +1218,7 @@ def compute_volantino(settings, path, log=print, today=None):
         if not files:
             raise ValueError("DETERSIVO 工作文件夹里没有这周的批发商报价（只发批发商能订到的商品，要先有报价）")
         res = VP.compute(db, new, hist, PC.best_quotes(files), {}, None, log=log, today=today, deduct_transit=False)
+        depts = vol_departments(db, [r.get("code") for r in res.get("rows") or []], log=log)
     finally:
         try:
             db.engine.dispose()
@@ -1191,7 +1226,7 @@ def compute_volantino(settings, path, log=print, today=None):
             pass
     data = {"on": True, "file": path, "name": res.get("name") or os.path.splitext(os.path.basename(path))[0],
             "start": res["start"], "end": res["end"], "days": res["days"], "periods": len(res.get("periods") or []),
-            "skipped": len(res.get("skipped") or []), "stores": {str(k): v for k, v in volantino_rows(res).items()}}
+            "skipped": len(res.get("skipped") or []), "stores": {str(k): v for k, v in volantino_rows(res, depts).items()}}
     save_volantino(data)
     n = len({r["ean"] for r in res.get("rows") or []})
     log(f"扫码枪 VOLANTINO：{data['name']} {data['start']} – {data['end']}，批发商能订的 {n} 个商品"
@@ -1246,7 +1281,7 @@ def active_volantino(today=None, path=None):
 
 def with_volantino(settings, meta, stores, vol=None, today=None):
     """发布前把 VOLANTINO 带上：meta["volantino"] = {name, start, end, days, items} 或 None（扫码枪显示「还没有上传」）；
-    每家店的门店数据行补到第 16 项 = [促销价, 预计卖几件, 依据, 上一期, 上一期卖了几件, 要看]。不改传进来的行（缓存里的）"""
+    每家店的门店数据行补到第 16 项 = [促销价, 预计卖几件, 依据, 上一期, 上一期卖了几件, 要看, 部门]。不改传进来的行（缓存里的）"""
     vol = vol if vol is not None else active_volantino(today)
     meta = dict(meta or {})
     if not vol:
