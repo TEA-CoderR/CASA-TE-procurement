@@ -581,6 +581,8 @@ class ScannerDialog(QDialog):
         def work():
             if vol_file:                # 这一期名单：先算好存起来（每家店要备多少），下面发布时带上
                 excel_call(lambda: SC.compute_volantino(self.settings, vol_file, log=logs.append))
+            else:                       # 2026-11-30 用户：发布目录时把正在发布的这一期重新算一次（库存 / 部门都是最新的）
+                excel_call(lambda: SC.recompute_active_volantino(self.settings, log=logs.append))
             meta, rows, quotes = excel_call(lambda: SC.build_from_workspace(self.settings, log=lambda *_: None, with_quotes=True))
             stores, ctx = SC.cached_store_data(self.settings, rows, quotes, log=logs.append, force=True, with_ctx=True)
             if ctx:
@@ -602,8 +604,10 @@ class ScannerDialog(QDialog):
         self._vol_file = None
         self._vol_paint()
         vol = SC.active_volantino()
+        n_dep = SC.volantino_departments(vol) if vol else 0
         self.win.show_toast(tr("✓ 扫码枪目录已发布：{0} 个商品，{1} 家门店的数据", res[1], res[2])
-                            + (tr("，VOLANTINO {0}", vol.get("name") or "") if vol else ""))
+                            + (tr("，VOLANTINO {0}", vol.get("name") or "") if vol else "")
+                            + (tr("（{0} 个部门）", n_dep) if n_dep else (tr("（部门没读到，见日志）") if vol else "")))
         self.load()
 
     # ------------------------------------------------------------------ 门店清单

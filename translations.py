@@ -5594,5 +5594,7 @@ TRANSLATIONS = {
     '下一步写回复（该订的商品已经填好），发之前还会确认': ('Next: write the reply (item to order already filled in); you confirm before sending', 'Poi scrivi la risposta (articolo da ordinare già inserito); si conferma prima di inviare'),
     '还不在 Griglia：回复时可以同时加进去': ('Not in Griglia yet: can be added when replying', 'Non ancora in Griglia: si può aggiungere rispondendo'),
     '{0} 记成被替换 → {1}：按「换成别的商品」回复门店，以后订新条码。': ('{0} recorded as replaced → {1}: replying to the store with "Order another item"; from now on order the new barcode.', '{0} registrato come sostituito → {1}: si risponde al negozio con «Ordina un altro articolo»; d\'ora in poi si ordina il nuovo codice.'),
+    '（{0} 个部门）': (' ({0} departments)', ' ({0} reparti)'),
+    '（部门没读到，见日志）': (' (departments not read, see the log)', ' (reparti non letti, vedi il registro)'),
     # ==== B 新加的翻译写在这一行上面 ====
 }
