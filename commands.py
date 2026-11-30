@@ -312,6 +312,8 @@ def run_check(settings, lists, *, price_dir, log=print, progress=None, days=None
         transit = None
         try:
             transit = tr_fut.result()
+            # DETERSIVO 没入库的也算在途，但这几天刚比完价的（就是这次要重新检查的单）和「上周没到的」勾过的不扣两次
+            transit = REC.for_check(transit, settings.get("wholesale_root") or None)
         except Exception as e:
             log(tr("⚠ 在途（RECORD ORDINE）读不了：{0}", e))
         n_tr = 0
