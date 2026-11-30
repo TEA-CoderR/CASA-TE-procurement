@@ -1156,10 +1156,14 @@ def _vol_path():
 def dept_name(cat, sub):
     """扫码枪 VOLANTINO 页面按部门分组用的名字（2026-11-30 用户：一整个列表翻起来麻烦）：
     数据库小类写成「中类 - 小类」的取中类（「CAPELLI -  SHAMPOO」→ CAPELLI），没有小类用大类（CURA PERSONE），都没有就空着"""
-    sub = re.sub(r"\s+", " ", str(sub or "")).strip()
+    def clean(v):
+        if v is None or (isinstance(v, float) and v != v):      # 数据库空值（pandas 读出来可能是 NaN）
+            return ""
+        return re.sub(r"\s+", " ", str(v)).strip()
+    sub = clean(sub)
     if sub:
         return sub.split(" - ")[0].strip() or sub
-    return re.sub(r"\s+", " ", str(cat or "")).strip()
+    return clean(cat)
 
 
 def vol_departments(db, codes, log=print):
@@ -1291,7 +1295,7 @@ def fill_departments(settings, vol, path=None, log=print, db=None):
     """2026-11-30：部门是新加的（第 8 项），之前算好的那一期没有 → 发布时补一次（按条码查数据库分类）、存回去，
     以后发布不用再查。查不了就照旧发（扫码枪不分组）。返回 vol（补好的或原样）"""
     rows = [r for v in (vol or {}).get("stores", {}).values() for r in v]
-    if not rows or all(len(r) >= 8 for r in rows):
+    if not rows or any(len(r) >= 8 and r[7] for r in rows):         # 已经有部门（全空 = 上次没查到，再查一次）
         return vol
     import reorder_service as R
     own = db is None
@@ -1311,11 +1315,33 @@ def fill_departments(settings, vol, path=None, log=print, db=None):
     if not depts:
         return vol
     vol = dict(vol)
-    vol["stores"] = {sid: [list(r[:7]) + [None] * (7 - len(r[:7])) + [depts.get(codes.get(r[0], ""), "")] if len(r) < 8 else r
+    vol["stores"] = {sid: [list(r[:7]) + [None] * (7 - len(r[:7])) + [depts.get(codes.get(r[0], ""), "")]
                            for r in v] for sid, v in vol["stores"].items()}
     save_volantino(vol, path)
     log(f"VOLANTINO：补上商品部门（{len(set(depts.values()))} 个部门），扫码枪按部门分组")
     return vol
+
+
+def volantino_departments(vol):
+    """这一期发给扫码枪的部门有几个（0 = 没有部门，扫码枪不分组）"""
+    return len({r[7] for v in (vol or {}).get("stores", {}).values() for r in v if len(r) >= 8 and r[7]})
+
+
+def recompute_active_volantino(settings, log=print, today=None):
+    """发布目录前把正在发布的这一期按原来的名单重新算一次（2026-11-30 用户：发布目录时直接算这一期 VOLANTINO）：
+    库存 / 在途 / 部门都是最新的。没有这一期、名单文件找不到或算不了 → 照旧用存着的（发布时 fill_departments 还会补部门），只记日志"""
+    vol = active_volantino(today)
+    if not vol:
+        return None
+    path = vol.get("file") or ""
+    if not path or not os.path.exists(path):
+        log(f"VOLANTINO {vol.get('name') or ''}：名单文件找不到（{path or '没记下'}），用上次算好的")
+        return None
+    try:
+        return compute_volantino(settings, path, log=log, today=today)
+    except Exception as e:
+        log(f"⚠ VOLANTINO {vol.get('name') or ''} 没能重新算，用上次算好的：{e}")
+        return None
 
 
 def with_volantino(settings, meta, stores, vol=None, today=None):

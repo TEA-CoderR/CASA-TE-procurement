@@ -300,6 +300,28 @@ def test_volantino_computed_before_departments_gets_them_on_publish(tmp_path, mo
     assert len(vol["stores"]["1"][0]) == 7                                  # 传进来的不改
     assert SC.load_volantino(path)["stores"]["1"][0][7] == "BUCATO"          # 存回去了
     assert SC.fill_departments({}, out, path=path, db=object()) is out and len(calls) == 1   # 有了不再查
+    assert SC.volantino_departments(out) == 1
+    empty = dict(vol, stores={"1": [r + [""] for r in vol["stores"]["1"]]})              # 上次查过但全空 → 再查
+    assert SC.fill_departments({}, empty, path=path, db=object())["stores"]["1"][0][7] == "BUCATO" and len(calls) == 2
+    assert SC.dept_name(float("nan"), float("nan")) == "" and SC.dept_name("CURA PERSONE", float("nan")) == "CURA PERSONE"
+
+
+def test_publish_recomputes_the_active_volantino(tmp_path, monkeypatch):
+    """2026-11-30 用户：发布目录时直接把这一期 VOLANTINO 重新算一次；名单文件不在 / 算不了 → 用上次的"""
+    f = tmp_path / "ELENCO.xlsx"
+    f.write_text("x")
+    vol = {"on": True, "file": str(f), "name": "DIC", "start": "2026-12-03", "end": "2026-12-20", "stores": {}}
+    monkeypatch.setattr(SC, "active_volantino", lambda today=None, path=None: vol)
+    got = []
+    monkeypatch.setattr(SC, "compute_volantino", lambda settings, path, log=print, today=None: got.append(path) or {"ok": 1})
+    assert SC.recompute_active_volantino({}, log=lambda *_: None) == {"ok": 1} and got == [str(f)]
+    def boom(*a, **k):
+        raise ValueError("没有报价")
+    monkeypatch.setattr(SC, "compute_volantino", boom)
+    logs = []
+    assert SC.recompute_active_volantino({}, log=logs.append) is None and "没有报价" in logs[0]
+    vol["file"] = str(tmp_path / "gone.xlsx")
+    assert SC.recompute_active_volantino({}, log=logs.append) is None and "找不到" in logs[1]
 
 
 def test_case_size_same_as_desktop_review(tmp_path):
