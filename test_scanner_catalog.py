@@ -286,6 +286,22 @@ def test_volantino_department_for_scanner_groups():
     assert SC.volantino_rows(res, {"345674": "CAPELLI"})[1][0][7] == "CAPELLI"
 
 
+def test_volantino_computed_before_departments_gets_them_on_publish(tmp_path, monkeypatch):
+    """2026-11-30：这一期是加部门以前算的（每行 7 项）→ 发布时按条码补部门、存回去；已经有的不再查"""
+    import reorder_service as R
+    path = str(tmp_path / "vol.json")
+    vol = {"on": True, "name": "DIC", "start": "2026-12-03", "end": "2026-12-20", "days": 18,
+           "stores": {"1": [["8001", 1.49, 54.0, 0, "OTT 26", 45, 0], ["8002", 2.0, 5.0, 2, "", None, 0]]}}
+    calls = []
+    monkeypatch.setattr(R, "codes_from_eans", lambda db, eans: calls.append(eans) or {"8001": "11", "8002": "12"})
+    monkeypatch.setattr(SC, "vol_departments", lambda db, codes, log=print: {"11": "BUCATO"})
+    out = SC.fill_departments({}, vol, path=path, db=object(), log=lambda *_: None)
+    assert out["stores"]["1"][0][7] == "BUCATO" and out["stores"]["1"][1][7] == ""
+    assert len(vol["stores"]["1"][0]) == 7                                  # 传进来的不改
+    assert SC.load_volantino(path)["stores"]["1"][0][7] == "BUCATO"          # 存回去了
+    assert SC.fill_departments({}, out, path=path, db=object()) is out and len(calls) == 1   # 有了不再查
+
+
 def test_case_size_same_as_desktop_review(tmp_path):
     """2026-11-29：VIT BOBINA DOPPIA 数据库一箱 56、批发商一箱 1 → 扫码枪显示 1（和审核一样）；
     扫码枪清单带上门店看到的箱规，检查清单按它折；写回结果也按门店的箱"""
