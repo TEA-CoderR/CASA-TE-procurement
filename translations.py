@@ -5596,5 +5596,7 @@ TRANSLATIONS = {
     '{0} 记成被替换 → {1}：按「换成别的商品」回复门店，以后订新条码。': ('{0} recorded as replaced → {1}: replying to the store with "Order another item"; from now on order the new barcode.', '{0} registrato come sostituito → {1}: si risponde al negozio con «Ordina un altro articolo»; d\'ora in poi si ordina il nuovo codice.'),
     '（{0} 个部门）': (' ({0} departments)', ' ({0} reparti)'),
     '（部门没读到，见日志）': (' (departments not read, see the log)', ' (reparti non letti, vedi il registro)'),
+    '上次缺货没到 · {0}': ('Out of stock last time · {0}', 'Mancante l\'ultima volta · {0}'),
+    '在途：{0} 个商品上次 DETERSIVO 那批货到了它没到（批发商缺货），不算在途': ('In transit: {0} items did not come with last DETERSIVO delivery (wholesaler out of stock), not counted as in transit', 'In arrivo: {0} articoli non arrivati con l\'ultima consegna DETERSIVO (mancanti dal grossista), non contati in arrivo'),
     # ==== B 新加的翻译写在这一行上面 ====
 }

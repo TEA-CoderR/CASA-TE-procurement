@@ -163,7 +163,7 @@ def test_deter_last_order_to_elim_file():
         assert c == [(date(2026, 10, 25), p)]
         assert R.deter_candidates([res], "MARLIA", date(2026, 11, 1)) == []
         lines = R.read_deter_order(p)
-        assert lines == [{"ean": "8001", "desc": "A", "colli": 2.0, "supplier": "MELONI"}]
+        assert lines == [{"ean": "8001", "desc": "A", "colli": 2.0, "supplier": "MELONI", "code": "", "pack": None}]
         out = R.write_elim(lines, os.path.join(root, "3 扣减文件", "FOIANO", "x.xlsx"))
         ws2 = load_workbook(out).active
         assert [c.value for c in ws2[1]][:3] == ["CODICE EAN", "ARTICOLO", "COLLI"]
@@ -295,3 +295,103 @@ def test_list_far_more_than_needed_is_flagged_for_review():
     ok = dict(row, file_qty=1)
     OC.init_boxes([ok])
     assert OC.OrderCheck._too_much(fake, ok) is None           # 清单正常：不标
+
+
+def _deter_file(path, rows):
+    """新格式的 DETERSIVO 确认订单：CODICE EAN / ARTICOLO / COLLI / CodArticolo / CASSA_DB … 供应商调整 + 分给哪家"""
+    from openpyxl import Workbook
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "ORDINE"
+    ws.append(["CODICE EAN", "ARTICOLO", "COLLI", "CodArticolo", "CASSA_DB", "NEGOZIO"] + [None] * 22
+              + ["供应商调整", None, "PET.xlsx"])
+    for ean, desc, colli, code, pack in rows:
+        ws.append([ean, desc, colli, code, pack, "S.MARCO"] + [None] * 22 + [None, "PET.xlsx", 1.0])
+    wb.save(path)
+
+
+def test_deter_orders_not_received_are_in_transit(monkeypatch):
+    """2026-11-30 用户：没入库的全都算在途，没有 DETERSIVO 和非 DETERSIVO 的说法"""
+    import reorder_service as RS
+    with tempfile.TemporaryDirectory() as root:
+        res = os.path.join(root, "4 比价结果")
+        _deter_file(os.path.join(res, "2026-11-29", "S.MARCO", "ORDINE", "确认订单_S.MARCO_20261129_1251.xlsx"),
+                    [("5010123729127", "LISTERINE", 1, 100, 12), ("8008260104140", "FOXY", 2, 200, 25),
+                     ("4006000002521", "LABELLO", 1, None, 12)])
+        _deter_file(os.path.join(res, "2026-08-01", "S.MARCO", "ORDINE", "确认订单_S.MARCO_20260801_1000.xlsx"),
+                    [("5010123729127", "LISTERINE", 9, 100, 12)])          # 太旧（超过 MAX_DAYS）不算
+        settings = {"wholesale_root": root, "tracking": {"record": os.path.join(root, "nope")}}
+        today = date(2026, 11, 30)
+        assert [o["date"] for o in R.deter_orders(settings, today)] == [date(2026, 11, 29)]
+        seen = {}
+
+        def last(db, sids, codes, since):
+            seen.update(sids=set(sids), codes=set(codes), since=since)
+            return {("4", "200"): date(2026, 11, 30), ("4", "100"): date(2026, 11, 29)}   # FOXY 到了；LISTERINE 是下单那天以前的货
+        monkeypatch.setattr(R, "query_last_receipts", last)
+        monkeypatch.setattr(RS, "codes_from_eans", lambda db, eans: {"4006000002521": "300"})
+
+        class DB:
+            class engine:
+                @staticmethod
+                def dispose():
+                    pass
+        lines = R.deter_transit(settings, today, db=DB())
+        assert seen["sids"] == {"4"} and seen["codes"] == {"100", "200", "300"} and seen["since"] == date(2026, 11, 29)
+        assert sorted((x["code"], x["colli"], x["pcs"]) for x in lines) == [("100", 1, 12), ("300", 1, 12)]
+
+        base = {"by_ean": {("4", "5010123729127"): {"colli": 2.0, "pcs": 24.0, "orders": [("2026-11-20", "SAIS", 2.0, "o1")],
+                                                      "desc": ""}}, "by_code": {}, "orders": {}}
+        t = dict(base, deter=lines, base_by_ean=dict(base["by_ean"]), base_by_code={})
+        R.add_lines(t, lines)
+        assert R.lookup(t, 4, "5010123729127")["pcs"] == 36            # 总仓的单 + DETERSIVO 的单
+        assert R.lookup(t, 4, None, "300")["colli"] == 1
+        assert t["base_by_ean"][("4", "5010123729127")]["pcs"] == 24   # 原来的不改
+        assert R.order_ids(R.lookup(t, 4, "5010123729127")) == ["o1", None]
+
+        # 检查清单：刚比完价的单（重新检查）不扣；过了几天照扣；「上周没到的」勾过的不扣两次
+        assert R.lookup(R.for_check(t, root, today), 4, "5010123729127")["pcs"] == 24
+        later = date(2026, 12, 3)
+        assert R.lookup(R.for_check(t, root, later), 4, "5010123729127")["pcs"] == 36
+        R.write_elim([{"ean": "5010123729127", "desc": "LISTERINE", "colli": 1}],
+                     os.path.join(root, "3 扣减文件", "S.MARCO", R.elim_name(date(2026, 11, 29))))
+        chk = R.for_check(t, root, later)
+        assert R.lookup(chk, 4, "5010123729127")["pcs"] == 24 and R.lookup(chk, 4, None, "300")["colli"] == 1
+        assert R.lookup(t, 4, "5010123729127")["pcs"] == 36            # 扫码枪用的那份不变
+
+
+def test_deter_order_reads_code_and_pack():
+    with tempfile.TemporaryDirectory() as root:
+        p = os.path.join(root, "x", "ORDINE", "a.xlsx")
+        _deter_file(p, [("08001", "A", 3, 337792, 6)])
+        assert R.read_deter_order(p) == [{"ean": "8001", "desc": "A", "colli": 3.0, "supplier": "PET", "code": "337792",
+                                          "pack": 6.0}]
+
+
+def test_rest_of_batch_arrived_means_wholesaler_out_of_stock():
+    """2026-11-30 用户：同一家批发商同一批订的货，其他都到了就个别没到 = 批发商缺货 → 不算在途，标出来实际没到"""
+    d = date(2026, 11, 22)
+    lines = [{"ean": e, "code": c, "colli": 1, "pack": 6, "supplier": sup, "desc": e}
+             for e, c, sup in (("1", "10", "MELONI"), ("2", "20", "MELONI"), ("3", "30", "MELONI"),
+                               ("4", "40", "PETRILLO"), ("5", "50", "PETRILLO"), ("6", "60", "MEGA"))]
+    rec = {("4", "10"): date(2026, 11, 24), ("4", "20"): date(2026, 11, 24),       # MELONI 两个到了
+           ("4", "40"): date(2026, 11, 20)}                                         # PETRILLO：下单以前的货
+    miss = []
+    out = R.pending_lines([{"sid": "4", "date": d, "lines": lines}], rec, miss)
+    assert [x["ean"] for x in miss] == ["3"]                                        # MELONI 那批到了它没到 → 缺货
+    assert sorted(x["ean"] for x in out) == ["4", "5", "6"]                         # PETRILLO 一个都没到、MEGA 只订了一个 → 还在途
+    m = R.missing_by_item(miss)
+    assert R.missing_text(m[("4", "3")]) == "22/11 MELONI"
+    # 只到了少数（可能是别的单的货）不算整批到了
+    rec2 = {("4", "10"): date(2026, 11, 24)}
+    lines4 = lines[:3] + [dict(lines[0], ean="7", code="70")]
+    miss2 = []
+    R.pending_lines([{"sid": "4", "date": d, "lines": lines4}], rec2, miss2)
+    assert miss2 == []
+
+
+def test_missing_tag_in_check_list():
+    OC = __import__("pytest").importorskip("order_check")
+    tags = [t for t, _ in OC.key_tags({"deter_missing": "22/11 MELONI", "in_db": True})]
+    assert "上次缺货没到 · 22/11 MELONI" in tags

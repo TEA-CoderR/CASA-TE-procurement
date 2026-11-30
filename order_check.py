@@ -150,6 +150,8 @@ def key_tags(x, transit_boxes=0, edited=False):
         if edited:
             out.append((tr("手动改过"), "accent"))
         return out
+    if x.get("deter_missing"):
+        out.append((tr("上次缺货没到 · {0}", x["deter_missing"]), "warn"))    # 同一批货到了它没到（2026-11-30 用户）
     if cut:
         out.append((tr("在途 {0:g} 箱 · 少订 {1} 箱", transit_boxes or cut, cut), "info"))
     elif transit_boxes and x.get("transit_kept_a"):

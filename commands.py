@@ -312,6 +312,8 @@ def run_check(settings, lists, *, price_dir, log=print, progress=None, days=None
         transit = None
         try:
             transit = tr_fut.result()
+            # DETERSIVO 没入库的也算在途，但这几天刚比完价的（就是这次要重新检查的单）和「上周没到的」勾过的不扣两次
+            transit = REC.for_check(transit, settings.get("wholesale_root") or None)
         except Exception as e:
             log(tr("⚠ 在途（RECORD ORDINE）读不了：{0}", e))
         n_tr = 0
@@ -324,6 +326,17 @@ def run_check(settings, lists, *, price_dir, log=print, progress=None, days=None
                 n_tr += 1
         if n_tr:
             log(tr("在途：{0} 个商品已经订了还没到货，建议箱数里扣掉了", n_tr))
+        # 同一批 DETERSIVO 货到了、这个没到（批发商缺货）：不算在途，详情栏标「实际没到」
+        miss = REC.missing_by_item((transit or {}).get("deter_missing"))
+        n_miss = 0
+        for x in rows:
+            x.pop("deter_missing", None)
+            m_ = miss.get((str(x.get("store")), REC.ean_key(x.get("ean"))))
+            if m_:
+                x["deter_missing"] = REC.missing_text(m_)
+                n_miss += 1
+        if n_miss:
+            log(tr("在途：{0} 个商品上次 DETERSIVO 那批货到了它没到（批发商缺货），不算在途", n_miss))
         attach_stock_reports(settings, rows, log)
         q_files, q_end = q_fut.result()
         n_q, n_files = apply_quotes(settings, rows, price_dir, log, files=q_files)

@@ -13,6 +13,10 @@
   · 订单跟踪里超过 MAX_DAYS（60）天还没标到货的单不算（多半是忘了点到货）
   · DETERSIVO 订单跟踪不记到货 → 不算在途；改成检查清单前把上一周的订单列出来，人勾哪些没到 → 生成扣减文件
     （deter_last_order / write_elim），原来的上传扣减文件留着
+  · 2026-11-30 用户改了：「算在途没有 DETERSIVO 和非 DETERSIVO 的说法，没入库的全都要算在途」。DETERSIVO 比价的确认订单
+    （下单不超过 MAX_DAYS 天）每个商品，这家店数据库里下单以后还没有供应商送货（caricolistalist CA）的 → 算在途
+    （deter_transit）。检查清单用 for_check：这几天刚比完价的单（重新检查 / 重新比价时不扣自己）、
+    「上周没到的」已经勾进扣减文件的商品（比价时还会再扣一次）不算，免得扣两次
 
 一张没到货的单对哪个文件：手动指定的（订单字段 record：相对 RECORD 文件夹的路径，"-" = 没有文件）> 程序生成的订单文件
 （字段 file）> 自动找（门店文件夹或 06、供应商名对得上、文件日期在下单日 −7 … +10 天，取最近的）。
@@ -451,7 +455,7 @@ def cache_path():
     return os.path.join(app_dir(), "cache", "record_index.json")
 
 
-def compute(settings, rows=None, today=None, log=None, cache=True):
+def compute(settings, rows=None, today=None, log=None, cache=True, deter=True):
     """
     读订单跟踪 + RECORD 文件夹 → in_transit 的结果（另加 "root"、"files"、"ok"）。
     订单跟踪文件夹没设 / RECORD 文件夹不在 → ok False，空结果。在后台线程里调用（第一次要打开很多大文件）
@@ -471,6 +475,18 @@ def compute(settings, rows=None, today=None, log=None, cache=True):
     res = in_transit(orders, resolve(orders, files, root), idx, log)
     idx.save(keep={f["rel"] for f in files} | {v["file"] for v in res["orders"].values() if v.get("file")})
     res.update(root=root, files=len(files), ok=os.path.isdir(root))
+    if deter:
+        miss = []
+        try:
+            lines = deter_transit(settings, today, log=log, missing=miss)
+        except Exception as e:
+            lines = []
+            res["deter_error"] = str(e)
+            (log or print)(f"⚠ 在途：DETERSIVO 订单没算进去（{e}）")
+        res["deter"] = lines
+        res["deter_missing"] = miss
+        res["base_by_ean"], res["base_by_code"] = dict(res["by_ean"]), dict(res["by_code"])
+        add_lines(res, lines)
     return res
 
 
@@ -510,9 +526,9 @@ def _date_of_folder(name):
     return None
 
 
-def deter_candidates(roots, store_name, today=None, days=14):
+def deter_candidates(roots, store_name, today=None, days=14, min_days=1):
     """
-    DETERSIVO 最近 days 天（今天以前）的比价结果文件夹里这家店的确认订单：[(日期, 路径)]，新的在前。
+    DETERSIVO 最近 days 天（今天以前；min_days=0 连今天）的比价结果文件夹里这家店的确认订单：[(日期, 路径)]，新的在前。
     roots：几个「日期 \\ 门店」文件夹的上一层（程序的「4 比价结果」、RECORD 的 07 文件夹）；同一天两边都有取新的那份
     """
     today = today or date.today()
@@ -522,7 +538,7 @@ def deter_candidates(roots, store_name, today=None, days=14):
             continue
         for dn in os.listdir(root):
             d = _date_of_folder(dn)
-            if not d or not (0 < (today - d).days <= days):
+            if not d or not (min_days <= (today - d).days <= days):
                 continue
             od = os.path.join(root, dn, store_name, "ORDINE")
             if not os.path.isdir(od):
@@ -552,7 +568,8 @@ def deter_roots(settings, ws_root=None):
 def read_deter_order(path):
     """
     DETERSIVO 确认订单（ORDINE 页，第 1 行表头 CODICE EAN / ARTICOLO / COLLI，「供应商调整」后一列是分给哪家的报价文件）
-    → [{ean, desc, colli, supplier}]；没分到供应商的（哪家都没有、没订）不要
+    → [{ean, desc, colli, supplier, code, pack}]；没分到供应商的（哪家都没有、没订）不要。
+    code / pack：CodArticolo / CASSA_DB 两列（COLLI 是数据库箱规的箱，件数 = COLLI × CASSA_DB），老文件没有 → "" / None
     """
     from openpyxl import load_workbook
     labels = {}
@@ -572,6 +589,7 @@ def read_deter_order(path):
         def col(*names):
             return next((i for i, h in enumerate(hdr) if h in names), None)
         ce, cd, cc = col("CODICE EAN", "EAN"), col("ARTICOLO", "DESCRIZIONE"), col("COLLI")
+        ck, cp = col("CODARTICOLO"), col("CASSA_DB")
         adj = col("供应商调整")
         # 分给哪家：「供应商调整」后一列（表头空着）；老文件没有这一列 → 报价列表头前面那一列
         prices = [i for i, h in enumerate(hdr) if h.lower().endswith((".xlsx", ".xls"))]
@@ -594,8 +612,10 @@ def read_deter_order(path):
                     label = SN.label_of(sup)
                 except Exception:
                     label = re.sub(r"\.(xlsx|xls)$", "", sup, flags=re.I)
+            pk = _num(r[cp]) if cp is not None and cp < len(r) else 0
             out.append({"ean": e, "desc": norm(r[cd]) if cd is not None and cd < len(r) else "", "colli": n,
-                        "supplier": label})
+                        "supplier": label, "code": code_key(r[ck]) if ck is not None and ck < len(r) else "",
+                        "pack": pk if pk > 0 else None})
         return out
     finally:
         wb.close()
@@ -773,3 +793,192 @@ def sync_files(st, settings=None, today=None, log=None, index=None):
                     + "、".join(f"{'箱数' if k == 'colli' else '金额'} {v:g}" for k, v in ch.items())
                     + f"（{os.path.basename(rel)}）")
     return changes
+
+
+# ===================================================================== DETERSIVO 订单也算在途（2026-11-30 用户）
+DETER_OWN_DAYS = 3        # 检查清单：这几天内刚比完价的 DETERSIVO 单不扣（重新检查 / 重新比价的就是这张单）
+
+
+def deter_orders(settings, today=None, days=MAX_DAYS):
+    """每家店下单不超过 days 天（连今天）的 DETERSIVO 确认订单：[{"sid", "date", "path", "lines"}]"""
+    import workspace as W
+    today = today or date.today()
+    roots = deter_roots(settings)
+    out = []
+    for sid, name in W.STORES.items():
+        for day, path in deter_candidates(roots, name, today, days=days, min_days=0):
+            try:
+                lines = read_deter_order(path)
+            except Exception:
+                continue
+            out.append({"sid": str(sid), "date": day, "path": path, "lines": lines})
+    return out
+
+
+def arrived_after(receipts, sid, code, day):
+    """这家店这个商品在 day 以后（不含那天）有没有供应商送货入库"""
+    last = receipts.get((str(sid), str(code)))
+    return bool(last and last > day)
+
+
+def query_last_receipts(db, sids, codes, since):
+    """数据库（只读）：这几家店这些商品 since 以后最后一次供应商送货（CA）的日期 → {(门店号, 编号): date}"""
+    import reorder_service as R
+    out = {}
+    codes = sorted({int(c) for c in codes if str(c).isdigit()})
+    neg = sorted({int(s) for s in sids})
+    if not codes or not neg:
+        return out
+    ph_n = ", ".join(["%s"] * len(neg))
+    for i in range(0, len(codes), 1000):
+        ch = codes[i:i + 1000]
+        ph = ", ".join(["%s"] * len(ch))
+        df = R.read_sql_retry(
+            f"SELECT Negozio AS n, CodArticolo AS c, MAX(DATE(Cdata)) AS d FROM caricolistalist "
+            f"WHERE Negozio IN ({ph_n}) AND CodArticolo IN ({ph}) AND Cdata >= %s AND Quantita > 0 AND Tipo = 'CA' "
+            f"GROUP BY Negozio, CodArticolo", db, tuple(neg) + tuple(ch) + (since.isoformat(),))
+        for r in df.to_dict("records"):
+            d = _to_date(r.get("d"))
+            if d is None:
+                continue
+            try:
+                out[(str(int(r["n"])), str(int(r["c"])))] = d
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def batch_delivered(lines, receipts, sid, day):
+    """
+    同一家批发商同一张单（同一家店、同一天、同一家批发商）算不算已经送过货：一半以上（至少 1 个）的商品下单以后入库了。
+    只到了一两个的不算（可能是别的单的货），免得把真的还在路上的整张单当成缺货
+    """
+    coded = [x for x in lines if x.get("code")]
+    if len(coded) < 2:
+        return False
+    got = sum(1 for x in coded if arrived_after(receipts, sid, x["code"], day))
+    return got >= 1 and got * 2 >= len(coded)
+
+
+def pending_lines(orders, receipts, missing=None):
+    """
+    确认订单的每个商品里还没入库的 → [{sid, date, ean, code, colli, pcs, supplier, desc}]（在途）。
+    2026-11-30 用户：同一家批发商同一批订的货，其他都到了就个别没到 = 批发商缺货，不会来了 → 不算在途，
+    放进 missing（同样的格式），程序里标出来「实际没到」
+    """
+    out = []
+    for o in orders:
+        by_sup = {}
+        for x in o["lines"]:
+            by_sup.setdefault(x.get("supplier") or "", []).append(x)
+        for sup, xs in by_sup.items():
+            done = bool(sup) and batch_delivered(xs, receipts, o["sid"], o["date"])
+            for x in xs:
+                if not x.get("code"):
+                    continue                       # 数据库认不出的商品查不了入库，也扣不了
+                if arrived_after(receipts, o["sid"], x["code"], o["date"]):
+                    continue
+                pk = x.get("pack") or 1
+                ln = {"sid": o["sid"], "date": o["date"], "ean": x["ean"], "code": x["code"], "colli": x["colli"],
+                      "pcs": x["colli"] * pk, "supplier": sup, "desc": x.get("desc") or ""}
+                if done:
+                    if missing is not None:
+                        missing.append(ln)
+                    continue
+                out.append(ln)
+    return out
+
+
+def missing_text(x):
+    """「实际没到」的说明：11/22 MELONI 那批货到了，这个没到（批发商缺货）"""
+    return f"{x['date']:%d/%m} {x['supplier'] or 'DETERSIVO'}"
+
+
+def missing_by_item(missing):
+    """{(门店号, 条码): 最近一次没到的那条}，检查清单 / 详情栏标「实际没到」用"""
+    out = {}
+    for x in sorted(missing or [], key=lambda x: x["date"]):
+        out[(x["sid"], x["ean"])] = x
+    return out
+
+
+def deter_transit(settings, today=None, log=None, db=None, missing=None):
+    """
+    DETERSIVO 比价下的单里还没入库的商品（在途）。下单日 = 比价结果文件夹的日期；到没到看这家店数据库入库：
+    下单以后有这个商品的供应商送货（CA）就算到了。查不了数据库 → 报错（调用的地方记日志，不能当成都到了）
+    """
+    import reorder_service as R
+    today = today or date.today()
+    orders = deter_orders(settings, today)
+    if not orders:
+        return []
+    need = sorted({x["ean"] for o in orders for x in o["lines"] if not x.get("code") and x.get("ean")})
+    own = db is None
+    db = db or R.make_db((settings or {}).get("db") or None)
+    try:
+        if need:
+            m = R.codes_from_eans(db, need + ["0" + e for e in need if len(e) < 13])
+            for o in orders:
+                for x in o["lines"]:
+                    if not x.get("code"):
+                        x["code"] = m.get(x["ean"]) or m.get("0" + x["ean"]) or ""
+        since = min(o["date"] for o in orders)
+        rec = query_last_receipts(db, {o["sid"] for o in orders}, {x["code"] for o in orders for x in o["lines"]
+                                                                    if x.get("code")}, since)
+    finally:
+        if own:
+            try:
+                db.engine.dispose()
+            except Exception:
+                pass
+    miss = [] if missing is None else missing
+    lines = pending_lines(orders, rec, miss)
+    if log:
+        log(f"在途：DETERSIVO {len(orders)} 张确认订单，还没入库的 {len(lines)} 个商品"
+            f"（另有 {len(miss)} 个同一批货到了它没到 = 批发商缺货，不算在途）")
+    return lines
+
+
+def add_lines(res, lines):
+    """把 DETERSIVO 没入库的商品加进 in_transit 的结果（by_ean / by_code，单号写 None：订单跟踪里没有对应的单）"""
+    for x in lines:
+        ent_o = (x["date"].isoformat(), x["supplier"] or "DETERSIVO", x["colli"], None)
+        for key, d in (((x["sid"], x["ean"]), res.setdefault("by_ean", {})),
+                       ((x["sid"], x["code"]), res.setdefault("by_code", {}))):
+            if not key[1]:
+                continue
+            e = d.get(key)
+            e = dict(e, orders=list(e["orders"])) if e else {"colli": 0.0, "pcs": 0.0, "orders": [], "desc": x["desc"]}
+            e["colli"] += x["colli"]
+            e["pcs"] += x["pcs"]
+            e["orders"].append(ent_o)
+            d[key] = e
+    return res
+
+
+def for_check(res, ws_root=None, today=None, own_days=DETER_OWN_DAYS):
+    """
+    检查清单用的在途：DETERSIVO 那部分去掉 ① 这几天刚比完价的单（重新检查 / 重新比价的就是这张单，不能扣自己）
+    ② 「上周没到的」已经勾进这家店扣减文件的商品（比价时还会再扣一次）。别的单照旧。不改传进来的结果
+    """
+    if not res or not res.get("deter"):
+        return res
+    import workspace as W
+    today = today or date.today()
+    ws_root = ws_root or W.default_root()
+    elim = {}
+    keep = []
+    for x in res["deter"]:
+        if (today - x["date"]).days < own_days:
+            continue
+        if ws_root:
+            if x["sid"] not in elim:
+                try:
+                    elim[x["sid"]] = read_elim_eans(W.elim_dir(ws_root, int(x["sid"])))
+                except Exception:
+                    elim[x["sid"]] = set()
+            if x["ean"] in elim[x["sid"]]:
+                continue
+        keep.append(x)
+    out = dict(res, by_ean=dict(res.get("base_by_ean") or {}), by_code=dict(res.get("base_by_code") or {}), deter=keep)
+    return add_lines(out, keep)
