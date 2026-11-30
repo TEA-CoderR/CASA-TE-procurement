@@ -118,7 +118,8 @@ def merge(feedback, asked, results, ordered_at, run_id=""):
     """
     检查时写回的 feedback（{"lines": {条码: {boxes, note, subEan?, subName?}}}）+ 门店清单（{条码: 箱数}）+ 比价结果
     → 新的 feedback（照样是那个格式，多 status / supplier / pieces / why，最上面 orderedAt）。
-    门店清单里的条码：换成替代商品的按替代商品找比价结果；检查时就定了 0 箱的写 skipped（原因照用检查时的 note）。
+    门店清单里的条码：换成替代商品的按替代商品找比价结果，同一个商品的另一个条码按订单上的条码（orderEan）找；
+    检查时就定了 0 箱的写 skipped（原因照用检查时的 note）。
     """
     fb = dict(feedback or {})
     old = dict(fb.get("lines") or {})
@@ -128,7 +129,7 @@ def merge(feedback, asked, results, ordered_at, run_id=""):
             continue
         ln = {k: v for k, v in dict(old.get(ean) or {"boxes": int(want)}).items()
               if k not in ("status", "supplier", "pieces", "why")}
-        target = _e(ln.get("subEan")) or _e(ean)
+        target = _e(ln.get("subEan")) or _e(ln.get("orderEan")) or _e(ean)
         res = results.get(target)
         if int(ln.get("boxes") or 0) <= 0:
             ln["status"] = SKIPPED

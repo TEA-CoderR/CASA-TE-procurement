@@ -5572,5 +5572,6 @@ TRANSLATIONS = {
     '数量改过：原来 {0:g} {1}': ('Quantity changed: was {0:g} {1}', 'Quantità modificata: prima {0:g} {1}'),
     '加商品凑单加的：{0:g} 件': ('Added to reach minimum order: {0:g} pcs', 'Aggiunto per il minimo d\'ordine: {0:g} pz'),
     '修改分配里改过：原来是 {0:g} {1}': ('Changed in Edit allocation: was {0:g} {1}', 'Modificato in Modifica assegnazione: prima {0:g} {1}'),
+    '{0} 记成被替换 → {1}：按「换成别的商品」回复门店，以后订新条码。': ('{0} recorded as replaced → {1}: replying to the store with "Order another item"; from now on order the new barcode.', '{0} registrato come sostituito → {1}: si risponde al negozio con «Ordina un altro articolo»; d\'ora in poi si ordina il nuovo codice.'),
     # ==== B 新加的翻译写在这一行上面 ====
 }

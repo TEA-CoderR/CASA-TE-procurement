@@ -222,7 +222,7 @@ def build_from_workspace(settings, log=print, with_quotes=False):
         raise RuntimeError("工作文件夹「0 Griglia」里没有 Griglia")
     quotes = CMD.read_quotes(settings, W.price_dir(root), log) or {}
     GR.set_shared((settings.get("griglia") or {}).get("source") or "")
-    subs = GR.substitutes(GR.load_done(os.path.dirname(grid["path"])), grid)
+    subs = GR.substitutes_for(grid, root, log)
     meta, rows = build(grid, quotes, subs, direct_index(settings, log), week=date.today().strftime("%G-W%V"),
                        aliases=request_aliases(settings, log), added=program_added(root, grid, log))
     meta["phrases"] = store_phrases(settings, log)
@@ -956,6 +956,14 @@ def feedback_for(list_lines, rows):
             row_of.setdefault(old, x)
             if e:                                   # Griglia 替代商品：门店往期页面写「Al suo posto: …」（2026-11-29）
                 subs[old] = {"subEan": e, "subName": str(x.get("name") or "")[:120]}
+        # 门店扫的是同一个商品的另一个条码（数据库里一个商品几个条码，订单上用主条码）：按清单上的条码也对得上，
+        # 比价结果按订单上的条码找（orderEan）。以前这种行写回 0 箱、往期页面不写没订到（2026-11-30 S.MARCO）
+        for a in [x.get("list_ean")] + [m.get("ean") for m in x.get("merged") or []]:
+            a = _ean(a)
+            if a and e and a != e and a not in final:
+                final[a] = got
+                row_of.setdefault(a, x)
+                subs.setdefault(a, {"orderEan": e})
     lines = {}
     for e, asked in (list_lines or {}).items():
         if asked <= 0:

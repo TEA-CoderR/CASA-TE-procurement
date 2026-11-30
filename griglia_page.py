@@ -662,7 +662,7 @@ class GrigliaPage:
             import griglia_replace as GR
             import scanner_catalog as SC
             from datetime import date
-            subs = GR.substitutes(GR.load_done(os.path.dirname(grid["path"])), grid)
+            subs = GR.substitutes_for(grid)
             meta, rows = SC.build(grid, quotes, subs, SC.direct_index(self.settings, lambda *_: None),
                                   week=date.today().strftime("%G-W%V"))
             me = (self.settings.get("tracking") or {}).get("me") or self.settings.get("user_name") or "?"

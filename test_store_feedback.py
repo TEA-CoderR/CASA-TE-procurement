@@ -122,3 +122,11 @@ def test_publish_without_scanner_list_sends_the_real_order(monkeypatch):
     # the platform says that week's scanner list was used → nothing written
     monkeypatch.setattr(SC, "send_office_order", lambda *a, **k: {"skipped": "list"})
     assert SF.publish({}, _summary(), log=lambda *a: None) == 0
+
+
+def test_merge_finds_result_by_order_barcode():
+    """清单上的条码和订单上的不一样（同一个商品另一个条码）：按 orderEan 找比价结果，没订到也写清楚"""
+    fb = {"lines": {"5000204238242": {"boxes": 1, "orderEan": "8002"}}}
+    out = SF.merge(fb, {"5000204238242": 1}, SF.results_by_ean(_summary()), "2026-11-30T09:00:00+00:00")
+    ln = out["lines"]["5000204238242"]
+    assert ln["status"] == "missing" and "Nessun grossista" in ln["why"]
