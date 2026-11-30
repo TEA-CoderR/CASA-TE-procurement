@@ -91,3 +91,34 @@ def test_check_feedback_names_the_substitute():
 def SC_feedback(rows):
     import scanner_catalog as SC
     return SC.feedback_for({"7777": 1}, rows)
+
+
+def test_office_lines_are_the_real_order():
+    s = _summary()
+    for r in s["state"]["rows"]:
+        r["articolo"] = "ART " + r["ean"]
+    L = SF.office_lines(s)
+    assert set(L) == {"8001", "8002", "8003", "8004", "8005", "9"}
+    assert L["8001"] == {"name": "ART 8001", "boxes": 2, "status": "ordered", "supplier": "MELONI", "pieces": 12}
+    assert L["8002"]["status"] == "missing" and L["8002"]["boxes"] == 1 and "Nessun grossista" in L["8002"]["why"]
+    assert L["8004"]["status"] == "transfer"
+
+
+def test_publish_without_scanner_list_sends_the_real_order(monkeypatch):
+    import booking_api as BA
+    import scanner_catalog as SC
+    sent, office = [], []
+    monkeypatch.setattr(BA, "ready", lambda s: True)
+    # FOIANO saved some scans, but the list was not used (no feedback from the check) → only the real order
+    monkeypatch.setattr(SC, "store_lists", lambda s, week=None, session=None: {"lists": [
+        {"id": 7, "entityCode": 1, "week": "2026-11-22", "feedback": None, "lines": [{"ean": "555", "boxes": 4}]}]})
+    monkeypatch.setattr(SC, "send_feedback", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr(SC, "send_office_order", lambda s, store, at, fb, session=None: office.append((store, at, fb)) or {"skipped": None})
+    n = SF.publish({}, _summary(), log=lambda *a: None)
+    assert n == 6 and not sent
+    store, at, fb = office[0]
+    assert store == 1 and at.startswith("2026-11-23") and fb["source"] == "office" and fb["run"] == "20261123_101500"
+    assert "555" not in fb["lines"] and fb["lines"]["8002"]["status"] == "missing"
+    # the platform says that week's scanner list was used → nothing written
+    monkeypatch.setattr(SC, "send_office_order", lambda *a, **k: {"skipped": "list"})
+    assert SF.publish({}, _summary(), log=lambda *a: None) == 0
