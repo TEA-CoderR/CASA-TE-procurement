@@ -1287,10 +1287,44 @@ def active_volantino(today=None, path=None):
     return d
 
 
+def fill_departments(settings, vol, path=None, log=print, db=None):
+    """2026-11-30：部门是新加的（第 8 项），之前算好的那一期没有 → 发布时补一次（按条码查数据库分类）、存回去，
+    以后发布不用再查。查不了就照旧发（扫码枪不分组）。返回 vol（补好的或原样）"""
+    rows = [r for v in (vol or {}).get("stores", {}).values() for r in v]
+    if not rows or all(len(r) >= 8 for r in rows):
+        return vol
+    import reorder_service as R
+    own = db is None
+    try:
+        db = db or R.make_db((settings or {}).get("db") or None)
+        codes = R.codes_from_eans(db, sorted({r[0] for r in rows if r and r[0]}))
+        depts = vol_departments(db, codes.values(), log=log)
+    except Exception as e:
+        log(f"⚠ VOLANTINO 商品部门没补上（扫码枪不分组）：{e}")
+        return vol
+    finally:
+        if own and db is not None:
+            try:
+                db.engine.dispose()
+            except Exception:
+                pass
+    if not depts:
+        return vol
+    vol = dict(vol)
+    vol["stores"] = {sid: [list(r[:7]) + [None] * (7 - len(r[:7])) + [depts.get(codes.get(r[0], ""), "")] if len(r) < 8 else r
+                           for r in v] for sid, v in vol["stores"].items()}
+    save_volantino(vol, path)
+    log(f"VOLANTINO：补上商品部门（{len(set(depts.values()))} 个部门），扫码枪按部门分组")
+    return vol
+
+
 def with_volantino(settings, meta, stores, vol=None, today=None):
     """发布前把 VOLANTINO 带上：meta["volantino"] = {name, start, end, days, items} 或 None（扫码枪显示「还没有上传」）；
     每家店的门店数据行补到第 16 项 = [促销价, 预计卖几件, 依据, 上一期, 上一期卖了几件, 要看, 部门]。不改传进来的行（缓存里的）"""
-    vol = vol if vol is not None else active_volantino(today)
+    if vol is None:
+        vol = active_volantino(today)
+        if vol:
+            vol = fill_departments(settings, vol)
     meta = dict(meta or {})
     if not vol:
         meta["volantino"] = None
