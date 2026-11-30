@@ -866,3 +866,23 @@ def test_replace_log_shared_next_to_griglia_source(tmp_path, monkeypatch):
 def test_brand_word_check_any_spelling():
     c = {"ean": "1", "name": "DUSTER 14", "names": ["DUSTER 14", "SWIFFER DUSTER 14 PIUMINI"]}
     assert GR.has_word(c, "SWIFFER") and not GR.has_word(c, "VILEDA")
+
+
+def test_program_griglia_replaced_counts_as_substitute(tmp_path):
+    """程序里的 Griglia 写了「被替换 → 新条码」（门店申请加进 Griglia 时选的）：检查清单把旧条码换成新的去采购，
+    新条码不在 Excel Griglia 里也算（2026-11-30 SUNSILK 8720182540614 → 8720181782640）"""
+    import griglia_db as D
+    from test_griglia_db import _import
+    root, _src, _snap, _ev = _import(tmp_path)
+    cat = D.load(root)
+    D.save(root, [D.make_add(cat, "8720182540614", {cat.col["name"]: "SUNSILK BALSAMO RICCI ML.200"},
+                             ["CURA PERSONE", "", ""], "replaced:8720181782640")], pc="PC1", usr="anna")
+    done, extra = GR.program_done(root)
+    assert done["8720182540614"]["new"] == "8720181782640" and "8720181782640" in extra
+    grid = {"path": os.path.join(root, "0 Griglia", "g.xlsx"), "items": {}}
+    subs = GR.substitutes_for(grid, root)
+    assert subs["8720182540614"]["ean"] == "8720181782640"
+    rows = [{"ean": "8720182540614", "name": "SUNSILK BALSAMO RICCI ML.200", "code": "197104"}]
+    assert GR.apply_substitutes(rows, subs) == 1 and rows[0]["ean"] == "8720181782640"
+    assert rows[0]["repl"]["old_ean"] == "8720182540614"
+    assert GR.substitutes({}, grid) == {}                     # 没有程序里的记录：照旧要在 Griglia 里

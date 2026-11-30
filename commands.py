@@ -278,7 +278,7 @@ def run_check(settings, lists, *, price_dir, log=print, progress=None, days=None
                 import griglia_replace as GR
                 from utils import clean_ean
                 GR.set_shared((settings.get("griglia") or {}).get("source") or "")
-                subs = GR.substitutes(GR.load_done(os.path.dirname(grid["path"])), grid)
+                subs = GR.substitutes_for(grid, os.path.dirname(price_dir), log)
                 n_s = GR.apply_substitutes(rows, subs, clean_ean)
                 if n_s:
                     log(tr("[检查清单] {0} 个停售的商品换成了替代商品：{1}", n_s, "、".join(

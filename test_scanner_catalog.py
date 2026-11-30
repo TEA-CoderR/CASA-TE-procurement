@@ -309,3 +309,11 @@ def test_case_size_same_as_desktop_review(tmp_path):
     assert CR.list_boxes({"file_qty": 60, "file_pcs": 3360, "pack": 1.0}) == 60   # 手做的清单照旧（11-22 那次）
     fb = SC.feedback_for({"8006783626507": 2}, [dict(old, fbox=112, store=1)])
     assert fb["lines"]["8006783626507"]["boxes"] == 2              # 写回按门店的箱：112 个 = 2 箱 × 56
+
+
+def test_feedback_for_matches_other_barcode_of_same_product():
+    """门店扫 5000204238242，订单上是数据库主条码 6621960003494：写回定的箱数 + orderEan（以前写成 0 箱）"""
+    rows = [{"ean": "6621960003494", "list_ean": "5000204238242", "fbox": 1, "store": 4, "name": "PRONTO"}]
+    fb = SC.feedback_for({"5000204238242": 1}, rows)
+    ln = fb["lines"]["5000204238242"]
+    assert ln["boxes"] == 1 and ln["orderEan"] == "6621960003494"

@@ -591,9 +591,18 @@ class RequestPage:
         if not g or not g["open"]:
             return
         ch = self.checks.get(g.get("key") or g["ean"]) or {}
-        if kind == "griglia" and not self._add_to_griglia(g, ch):
-            return
-        dlg = AnswerDialog(self, g, kind, ch)
+        target = None
+        if kind == "griglia":
+            got = self._add_to_griglia(g, ch)
+            if not got:
+                return
+            if isinstance(got, tuple):
+                # 状态选了「被替换 → 新条码」：门店该订的是新条码 → 按「换成别的商品」回复（扫码枪显示 SOSTITUITO，
+                # 检查清单把旧条码换成新的去采购）。2026-11-30：以前照「加进 Griglia」回复，门店清单里旧条码没人报价、没订到
+                kind, target = "use", got
+                QMessageBox.information(self.win, tr("加进 Griglia"),
+                                        tr("{0} 记成被替换 → {1}：按「换成别的商品」回复门店，以后订新条码。", g["ean"], got[0]))
+        dlg = AnswerDialog(self, g, kind, ch, target=target)
         if dlg.exec() != QDialog.Accepted:
             return
         self._send(g, kind, dlg.result_data())
@@ -607,13 +616,31 @@ class RequestPage:
         x = cp.cat.by_ean.get(g["ean"])
         if x is not None and x.get("status") not in ("off", "replaced"):
             return True                      # 已经在程序的 Griglia 里了（别的店先问过）：直接回复
+        if x is not None and x.get("status") == "replaced" and x.get("new_ean"):
+            return self._new_target(x["new_ean"])     # 已经记成被替换（别的店先问过）：回复换成新条码
         from griglia_edit_page import ProductDialog
         d = dict(ch.get("db") or {})
         d.pop("sales", None)
         if not d.get("name"):
             d["name"] = ch.get("name") or g["name"]
         d["ean"] = g["ean"]
-        return ProductDialog(cp, None, prefill=d).exec() == QDialog.Accepted
+        dlg = ProductDialog(cp, None, prefill=d)
+        if dlg.exec() != QDialog.Accepted:
+            return False
+        new = dlg.new_ean.text().strip() if dlg.status.currentData() == "replaced" else ""
+        if not new:
+            return True
+        return self._new_target(new)
+
+    def _new_target(self, new):
+        """被替换的新条码 → (条码, 名称)：名称先看 Griglia、再看报价"""
+        e = PR._ean(new)
+        best = ((self.ctx or {}).get("best") or {}).get(e) or {}
+        grid = ((self.ctx or {}).get("grid") or {}).get("items") or {}
+        gx = next((v for k, v in grid.items() if PR._ean(k) == e), None) or {}
+        cp = getattr(self.win, "grid_db", None)
+        px = ((getattr(cp, "cat", None) and cp.cat.by_ean.get(e)) or {}) if cp is not None else {}
+        return e, gx.get("name") or px.get("name") or best.get("desc") or ""
 
     def _send(self, g, kind, data):
         from erp_widgets import BusyDialog
@@ -672,7 +699,7 @@ class RequestPage:
 class AnswerDialog(QDialog):
     """一种回复的细节：换成哪个商品 / 不做的原因 / 要问什么 · 放进清单几箱（每家店）· 发给门店的话（意大利文，可以改）"""
 
-    def __init__(self, page, g, kind, ch):
+    def __init__(self, page, g, kind, ch, target=None):
         from erp_widgets import fit_to_screen
         super().__init__(page.win)
         self.page, self.g, self.kind, self.ch = page, g, kind, ch
@@ -689,7 +716,11 @@ class AnswerDialog(QDialog):
         if kind == "use":
             self.target = QComboBox()
             self.target.setEditable(True)
+            if target:                                  # 「加进 Griglia」里写了被替换 → 新条码
+                self.target.addItem(f"{target[1]} · {target[0]}" if target[1] else target[0], tuple(target))
             for s in ch.get("similar") or []:
+                if target and s["ean"] == target[0]:
+                    continue
                 self.target.addItem(f"{s['name']} · {s['ean']} · {s['score']:.0%}", (s["ean"], s["name"]))
             self.target.lineEdit().setPlaceholderText(tr("Griglia 商品的条码"))
             self.target.currentTextChanged.connect(lambda _t: self._regen())
