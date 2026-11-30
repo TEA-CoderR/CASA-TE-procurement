@@ -664,8 +664,15 @@ class RequestPage:
             d.pop("sales", None)
             if not d.get("name"):
                 d["name"] = ch.get("name") or g["name"]
-            if not self._add_to_griglia(g["ean"], d):
+            got = self._add_to_griglia(g["ean"], d)
+            if not got:
                 return
+            if isinstance(got, tuple):
+                # 状态选了「被替换 → 新条码」：门店该订的是新条码 → 按「换成别的商品」回复（扫码枪显示 SOSTITUITO，
+                # 检查清单把旧条码换成新的去采购）。2026-11-30：以前照「加进 Griglia」回复，门店清单里旧条码没人报价、没订到
+                kind, target = "use", {"ean": got[0], "name": got[1]}
+                QMessageBox.information(self.win, tr("加进 Griglia"),
+                                        tr("{0} 记成被替换 → {1}：按「换成别的商品」回复门店，以后订新条码。", g["ean"], got[0]))
         dlg = AnswerDialog(self, g, kind, ch, target=target)
         if dlg.exec() != QDialog.Accepted:
             return
@@ -686,10 +693,29 @@ class RequestPage:
             return False
         if self._in_griglia(ean):
             return True                      # 已经在程序的 Griglia 里了（别的店先问过）：直接回复
+        x = cp.cat.by_ean.get(PR._ean(ean))
+        if x is not None and x.get("status") == "replaced" and x.get("new_ean"):
+            return self._new_target(x["new_ean"])     # 已经记成被替换（别的店先问过）：回复换成新条码
         from griglia_edit_page import ProductDialog
         d = {k: v for k, v in (prefill or {}).items() if v not in (None, "")}
         d["ean"] = PR._ean(ean)
-        return ProductDialog(cp, None, prefill=d).exec() == QDialog.Accepted
+        dlg = ProductDialog(cp, None, prefill=d)
+        if dlg.exec() != QDialog.Accepted:
+            return False
+        new = dlg.new_ean.text().strip() if dlg.status.currentData() == "replaced" else ""
+        if not new:
+            return True
+        return self._new_target(new)
+
+    def _new_target(self, new):
+        """被替换的新条码 → (条码, 名称)：名称先看 Griglia、再看报价"""
+        e = PR._ean(new)
+        best = ((self.ctx or {}).get("best") or {}).get(e) or {}
+        grid = ((self.ctx or {}).get("grid") or {}).get("items") or {}
+        gx = next((v for k, v in grid.items() if PR._ean(k) == e), None) or {}
+        cp = getattr(self.win, "grid_db", None)
+        px = ((getattr(cp, "cat", None) and cp.cat.by_ean.get(e)) or {}) if cp is not None else {}
+        return e, gx.get("name") or px.get("name") or best.get("desc") or ""
 
     def _send(self, g, kind, data):
         from erp_widgets import BusyDialog
@@ -769,7 +795,8 @@ class AnswerDialog(QDialog):
             if target and all(s["ean"] != target["ean"] for s in cands):
                 cands.insert(0, target)
             for s in cands:
-                self.target.addItem(f"{s['name']} · {s['ean']} · {s['score']:.0%}", (s["ean"], s["name"]))
+                lab = " · ".join(x for x in (s.get("name") or "", s["ean"]) if x)
+                self.target.addItem(lab + (f" · {s['score']:.0%}" if "score" in s else ""), (s["ean"], s.get("name") or ""))
             if target:
                 self.target.setCurrentIndex(next(i for i, s in enumerate(cands) if s["ean"] == target["ean"]))
             self.target.lineEdit().setPlaceholderText(tr("替代商品的条码"))

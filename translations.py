@@ -5593,5 +5593,6 @@ TRANSLATIONS = {
     '每个词都要有；「-词」= 不要带这个词（-RICARICA）；输数字 = 按条码开头找。范围：Griglia 里的 + 这周四家批发商报价里的': ('Every word must match; "-word" = exclude it (-RICARICA); digits = barcode prefix. Searches Griglia + this week\'s four wholesaler quotes', 'Tutte le parole devono esserci; «-parola» = escludila (-RICARICA); numeri = inizio del codice. Cerca in Griglia + listini dei quattro grossisti di questa settimana'),
     '下一步写回复（该订的商品已经填好），发之前还会确认': ('Next: write the reply (item to order already filled in); you confirm before sending', 'Poi scrivi la risposta (articolo da ordinare già inserito); si conferma prima di inviare'),
     '还不在 Griglia：回复时可以同时加进去': ('Not in Griglia yet: can be added when replying', 'Non ancora in Griglia: si può aggiungere rispondendo'),
+    '{0} 记成被替换 → {1}：按「换成别的商品」回复门店，以后订新条码。': ('{0} recorded as replaced → {1}: replying to the store with "Order another item"; from now on order the new barcode.', '{0} registrato come sostituito → {1}: si risponde al negozio con «Ordina un altro articolo»; d\'ora in poi si ordina il nuovo codice.'),
     # ==== B 新加的翻译写在这一行上面 ====
 }

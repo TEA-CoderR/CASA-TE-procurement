@@ -575,13 +575,16 @@ def done_eans(done, grid):
     return {old for old, r in (done or {}).items() if (r or {}).get("new") in items}
 
 
-def substitutes(done, grid):
+def substitutes(done, grid, extra=None):
     """
     门店清单里的旧条码 → 换成哪个新商品（2026-11-11 用户：订 DETERSIVI 之前先找好替代商品，门店清单里还有停售的旧条码，
     就自动换成替代商品去采购，门店报告里写明）。{旧条码: {"ean", "name", "code"}}；
-    A → B、B → C 换过两次的跟到最后一个；最后那个新商品要在现在这份 Griglia 里才算（没替换进这份 Griglia 的不换）
+    A → B、B → C 换过两次的跟到最后一个；最后那个新商品要在现在这份 Griglia 里才算（没替换进这份 Griglia 的不换）。
+    extra = 也算数的新商品 {条码: {name, code}}（程序里的 Griglia 新加的 / 在那里写了「被替换 → 新条码」的，program_done）
     """
-    items = (grid or {}).get("items") or {}
+    items = dict((grid or {}).get("items") or {})
+    for e, it in (extra or {}).items():
+        items.setdefault(e, it or {})
     out = {}
     for old in done or {}:
         cur, seen = old, {old}
@@ -593,6 +596,51 @@ def substitutes(done, grid):
             out[old] = {"ean": cur, "name": it.get("name") or (done.get(old) or {}).get("name") or "",
                         "code": str(it.get("code") or "").strip()}
     return out
+
+
+def program_done(root, log=None):
+    """
+    程序里的 Griglia（griglia_db，「Griglia 商品目录」/ 门店申请「加进 Griglia」）里状态是「被替换 → 新条码」的商品
+    （2026-11-30 用户：门店申请 8720182540614 加进 Griglia、状态选被替换 → 8720181782640，结果什么都没发生：
+    检查清单、扫码枪只认「找替代商品」的替代记录）。
+    → (done, extra)：done = {旧条码: {"new", "name"}}（和 load_done 同一个格式），
+      extra = 算数的新商品 {条码: {name, code}}：程序里新加的在售 / 新品 + 这里写到的新条码（用户亲手写的，不要求在 Excel Griglia 里）
+    """
+    try:
+        import griglia_db as D
+        cat = D.load(root) if root else None
+    except Exception as e:
+        if log:
+            log(f"⚠ 程序里的 Griglia 读不了：{e}")
+        return {}, {}
+    if cat is None:
+        return {}, {}
+    by = {x["ean"]: x for x in cat.items if x.get("ean")}
+    done, extra = {}, {}
+    for x in cat.items:
+        if x.get("status") in ("new", "active", "paused") and x.get("added"):
+            extra[x["ean"]] = {"name": x.get("name") or "", "code": x.get("code") or ""}
+    for x in cat.items:
+        new = str(x.get("new_ean") or "").strip()
+        if x.get("status") == "replaced" and new and new != x["ean"]:
+            done[x["ean"]] = {"new": new, "name": x.get("name") or "", "by": "griglia_db"}
+            n = by.get(new) or {}
+            extra.setdefault(new, {"name": n.get("name") or "", "code": n.get("code") or ""})
+    return done, extra
+
+
+def substitutes_for(grid, root=None, log=None):
+    """
+    检查清单 / 扫码枪目录用的替代商品：「找替代商品」的替代记录 + 程序里的 Griglia 写的「被替换」（program_done）。
+    root = DETERSIVO 工作文件夹（不给就按 grid["path"]：工作文件夹\\0 Griglia\\xxx.xlsx）
+    """
+    gdir = os.path.dirname((grid or {}).get("path") or "")
+    done = load_done(gdir)
+    root = root or (os.path.dirname(gdir) if gdir else "")
+    pd, extra = program_done(root, log)
+    for old, r in pd.items():
+        done[old] = dict(done.get(old) or {}, **r)
+    return substitutes(done, grid, extra)
 
 
 def apply_substitutes(rows, subs, clean=None):

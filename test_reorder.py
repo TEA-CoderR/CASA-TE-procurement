@@ -594,3 +594,14 @@ def test_slow_sellers_not_urgent_and_out_of_stock_gets_one_box_if_it_sells_withi
     assert S.colli_for(dict(d, transit=2), 6) == 0 and S.colli_for(dict(d, inv=1, inv_raw=1), 6) == 0
     # 卖得动的没货照样紧急
     assert S.urgent_days({"sugg": 3, "daily": 1.0, "inv": 2}) == 2.0
+
+
+def test_check_rows_remembers_list_barcode_when_db_uses_another():
+    """门店扫的是同一个商品的另一个条码（codbarre 表）：检查清单用数据库主条码，记下清单上的（2026-11-30 S.MARCO）"""
+    file_rows = [{"code": "185771", "ean": "5000204238242", "name": "PRONTO", "qty": 1},
+                 {"code": "1", "ean": "0a", "name": "A", "qty": 1}]
+    res = [{"code": "185771", "ean": "6621960003494", "name": "PRONTO", "pack": 12, "suggested": 12},
+           {"code": "1", "ean": "a", "name": "A", "pack": 6, "suggested": 6}]
+    rows = R.check_rows(file_rows, res, "colli")
+    assert rows[0]["ean"] == "6621960003494" and rows[0]["list_ean"] == "5000204238242"
+    assert "list_ean" not in rows[1]                   # 只差前导 0 不算

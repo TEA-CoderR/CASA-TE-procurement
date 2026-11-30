@@ -1482,6 +1482,10 @@ def check_rows(file_rows, result_rows, unit="colli"):
         if f.get("merged"):
             row["merged"] = f["merged"]
             row["list_ean"] = f.get("ean", "")
+        elif f.get("ean") and str(f["ean"]).lstrip("0") != str(row.get("ean") or "").lstrip("0"):
+            # 门店扫的是这个商品的另一个条码（数据库 codbarre 表），检查清单 / 订单用数据库的主条码：
+            # 记下清单上的，写回扫码枪时按它对（2026-11-30：S.MARCO 两个商品往期页面上没写没订到）
+            row["list_ean"] = f["ean"]
         if f.get("urgent"):
             row["urgent"] = True                  # 门店在扫码枪上说紧急（不在 Griglia、从批发商订）
         if f.get("reason"):

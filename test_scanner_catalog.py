@@ -258,7 +258,7 @@ def test_volantino_published_with_catalog_until_it_ends(tmp_path):
          "periods": [("OTT 26", "2026-10-15", "2026-11-01", 2.5, 1.0)], "warn": []},
         {"store": 2, "ean": "8009", "price": 4.99, "expected": 14.0, "basis": "est", "periods": [], "warn": ["金额 €1,200"]}]}
     v = SC.volantino_rows(res)
-    assert v[1] == [["8001", 1.49, 54.0, 0, "OTT 26", 45, 0]] and v[2][0][3] == 1 and v[2][0][6] == 1
+    assert v[1] == [["8001", 1.49, 54.0, 0, "OTT 26", 45, 0, ""]] and v[2][0][3] == 1 and v[2][0][6] == 1
     path = str(tmp_path / "vol.json")
     SC.save_volantino({"on": True, "name": "DIC 26", "start": "2026-12-03", "end": "2026-12-20", "days": 18,
                        "stores": {str(k): x for k, x in v.items()}}, path)
@@ -266,13 +266,24 @@ def test_volantino_published_with_catalog_until_it_ends(tmp_path):
     stores = {1: [["8001", 6.0, 20.0]]}
     meta, out = SC.with_volantino({}, {"week": "x"}, stores, vol=vol)
     assert meta["volantino"]["items"] == 2 and meta["volantino"]["name"] == "DIC 26"
-    assert out[1][0][15] == [1.49, 54.0, 0, "OTT 26", 45, 0] and len(stores[1][0]) == 3     # 缓存里的行不改
+    assert out[1][0][15] == [1.49, 54.0, 0, "OTT 26", 45, 0, ""] and len(stores[1][0]) == 3     # 缓存里的行不改
     assert out[2][0][0] == "8009" and out[2][0][15][0] == 4.99                              # 这家店没有门店数据行：新加一行
     assert SC.active_volantino(date(2026, 12, 21), path) is None                            # 结束了不再发
     SC.set_volantino_on(False, path)
     assert SC.active_volantino(date(2026, 11, 28), path) is None
     meta, out = SC.with_volantino({}, {}, stores, vol=None)
     assert meta["volantino"] is None and out is stores                                       # 扫码枪：「还没有上传」
+
+
+def test_volantino_department_for_scanner_groups():
+    """2026-11-30：扫码枪 VOLANTINO 页面按部门分组：小类「中类 - 小类」取中类，没有小类用大类"""
+    assert SC.dept_name("CURA PERSONE", "CAPELLI -  SHAMPOO") == "CAPELLI"
+    assert SC.dept_name("DETERSIVI E CURACASA", "BUCATO") == "BUCATO"
+    assert SC.dept_name("CURA PERSONE", None) == "CURA PERSONE"
+    assert SC.dept_name(None, "  ") == ""
+    res = {"rows": [{"store": 1, "code": "345674", "ean": "8001", "price": 1.49, "expected": 5.0, "basis": "est",
+                     "periods": [], "warn": []}]}
+    assert SC.volantino_rows(res, {"345674": "CAPELLI"})[1][0][7] == "CAPELLI"
 
 
 def test_case_size_same_as_desktop_review(tmp_path):
@@ -309,3 +320,11 @@ def test_case_size_same_as_desktop_review(tmp_path):
     assert CR.list_boxes({"file_qty": 60, "file_pcs": 3360, "pack": 1.0}) == 60   # 手做的清单照旧（11-22 那次）
     fb = SC.feedback_for({"8006783626507": 2}, [dict(old, fbox=112, store=1)])
     assert fb["lines"]["8006783626507"]["boxes"] == 2              # 写回按门店的箱：112 个 = 2 箱 × 56
+
+
+def test_feedback_for_matches_other_barcode_of_same_product():
+    """门店扫 5000204238242，订单上是数据库主条码 6621960003494：写回定的箱数 + orderEan（以前写成 0 箱）"""
+    rows = [{"ean": "6621960003494", "list_ean": "5000204238242", "fbox": 1, "store": 4, "name": "PRONTO"}]
+    fb = SC.feedback_for({"5000204238242": 1}, rows)
+    ln = fb["lines"]["5000204238242"]
+    assert ln["boxes"] == 1 and ln["orderEan"] == "6621960003494"
