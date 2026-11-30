@@ -4,7 +4,7 @@
 """
 import json
 
-COMPANY_DEFAULTS_VER = 26          # v3.3.30 发布时同步
+COMPANY_DEFAULTS_VER = 27          # v3.3.31 发布时同步
 
 COMPANY_DEFAULTS = json.loads(r'''
 {
@@ -853,6 +853,60 @@ COMPANY_DEFAULTS = json.loads(r'''
  "image_size": "m",
  "match_threshold": 0.6,
  "min_order_enabled": true,
+ "order_detail": {
+  "lines_cols_hidden": [
+   "pack",
+   "pieces",
+   "cheapest",
+   "days_now",
+   "days_after",
+   "brand"
+  ],
+  "lines_cols_hidden_ver": 1,
+  "lines_columns": [
+   "row",
+   "ean",
+   "articolo",
+   "want",
+   "status",
+   "flag",
+   "supplier",
+   "boxes",
+   "pack",
+   "pieces",
+   "unit",
+   "amount",
+   "reason",
+   "extra",
+   "cheapest",
+   "note",
+   "days_now",
+   "days_after",
+   "brand"
+  ],
+  "lines_columns_ver": 1,
+  "lines_widths": {
+   "amount": 86,
+   "articolo": 314,
+   "boxes": 70,
+   "brand": 0,
+   "cheapest": 0,
+   "days_after": 0,
+   "days_now": 0,
+   "ean": 130,
+   "extra": 96,
+   "flag": 120,
+   "note": 170,
+   "pack": 0,
+   "pieces": 0,
+   "reason": 196,
+   "row": 56,
+   "status": 76,
+   "supplier": 116,
+   "unit": 76,
+   "want": 110
+  }
+ },
  "order_edits_cols": {
   "edits_cols_hidden": [],
   "edits_cols_hidden_ver": 1,
@@ -1044,8 +1098,8 @@ COMPANY_DEFAULTS = json.loads(r'''
   ],
   "list_columns_ver": 1,
   "list_widths": {
-   "0": 96,
-   "1": 990,
+   "0": 120,
+   "1": 1138,
    "2": 134,
    "3": 130,
    "4": 56,
