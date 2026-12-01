@@ -28,7 +28,7 @@ def _summary():
 
 def test_results_by_ean():
     r = SF.results_by_ean(_summary())
-    assert r["8001"] == {"status": "ordered", "supplier": "MELONI", "pieces": 12, "why": ""}
+    assert r["8001"] == {"status": "ordered", "supplier": "MELONI", "pieces": 12, "why": "", "name": "", "added": False}
     assert r["8002"]["status"] == "missing" and "Nessun grossista" in r["8002"]["why"]
     assert r["8003"]["why"].startswith("Lo aveva solo")
     assert r["8004"]["status"] == "transfer" and "MARLIA" in r["8004"]["why"]
@@ -77,7 +77,7 @@ def test_publish_sends_merged_feedback(monkeypatch):
          "feedback": {"lines": {"8001": {"boxes": 2}}}, "lines": [{"ean": "8001", "boxes": 2}, {"ean": "8002", "boxes": 1}]}]})
     monkeypatch.setattr(SC, "send_feedback", lambda s, i, fb, session=None: sent.append((i, fb)))
     n = SF.publish({}, _summary(), log=lambda *a: None)
-    assert n == 2 and sent[0][0] == 7
+    assert sent[0][0] == 7 and n == len(sent[0][1]["lines"])
     assert sent[0][1]["lines"]["8002"]["status"] == "missing"
     assert SF.publish({}, dict(_summary(), main_file="ORDINE.xlsx"), log=lambda *a: None) == 0
 
@@ -130,3 +130,64 @@ def test_merge_finds_result_by_order_barcode():
     out = SF.merge(fb, {"5000204238242": 1}, SF.results_by_ean(_summary()), "2026-11-30T09:00:00+00:00")
     ln = out["lines"]["5000204238242"]
     assert ln["status"] == "missing" and "Nessun grossista" in ln["why"]
+
+
+def _smarco():
+    """2026-11-29 S.MARCO：清单上的条码是同一个商品的另一个（检查时旧程序写回了 0 箱 + Non ordinato），
+    一个清单行没有名字（采购部加的），订单上还有采购部给门店加的商品"""
+    rows = [
+        {"row": 1, "ean": "8001", "articolo": "DASH", "qty": 2, "packs": {"MEL.xlsx": 6}, "prices": {"MEL.xlsx": 1.0}},
+        {"row": 70, "ean": "8059147053044", "articolo": "CHICCO BABY BAGNO 500 PROT.DELICAT", "qty": 1,
+         "prices": {"MEL.xlsx": None}},
+        {"row": 132, "ean": "8720182540614", "articolo": "SUNSILK BALSAMO RICCI ML.200", "qty": 1,
+         "prices": {"MEL.xlsx": None}},
+        {"row": 147, "ean": "8720181022494", "articolo": "BAGNO DOVE 750ML", "qty": 12.0, "pieces": 12.0,
+         "packs": {"GRI.xlsx": 12.0}, "colli": {"GRI.xlsx": 1}, "prices": {"GRI.xlsx": 2.6}, "added": "GRI.xlsx"},
+    ]
+    return {"ok": True, "history_id": "20261129_125336", "main_file": "确认订单_S.MARCO_20261129_1251.xlsx",
+            "missing_items": [{"row": 70, "reason": "没有任何报价"}, {"row": 132, "reason": "没有任何报价"}],
+            "state": {"rows": rows, "assignment": {"1": "MEL.xlsx", "147": "GRI.xlsx"},
+                      "labels": {"MEL.xlsx": "MELONI", "GRI.xlsx": "NEW GRIECO"}}}
+
+
+def test_merge_alias_names_and_added_items():
+    s = _smarco()
+    fb = {"lines": {"8001": {"boxes": 2}, "8058664138333": {"boxes": 0, "note": "Non ordinato"},
+                    "8720182540614": {"boxes": 1}}}
+    asked = {"8001": 2, "8058664138333": 1, "8720182540614": 1}
+    res = SF.results_by_ean(s)
+    lost, spare = SF.unmatched(asked, fb, res)
+    assert lost == ["8058664138333"] and spare == ["8059147053044"]       # 采购部加的 Dove 不拿来对
+    out = SF.merge(fb, asked, res, "2026-11-29T12:00:00+00:00", "20261129_125336",
+                   aliases={"8058664138333": "8059147053044"}, order=SF.order_boxes(s))
+    L = out["lines"]
+    chicco = L["8058664138333"]
+    assert chicco["boxes"] == 1 and chicco["status"] == "missing" and "Nessun grossista" in chicco["why"]
+    assert "note" not in chicco and chicco["orderEan"] == "8059147053044"
+    assert chicco["name"].startswith("CHICCO BABY BAGNO")                  # 和电脑上订单的名字一样
+    assert L["8720182540614"]["name"] == "SUNSILK BALSAMO RICCI ML.200"    # 清单行没名字也有
+    assert L["8001"]["name"] == "DASH" and L["8001"]["status"] == "ordered"
+    dove = L["8720181022494"]
+    assert dove["added"] is True and dove["boxes"] == 1 and dove["supplier"] == "NEW GRIECO" and dove["name"] == "BAGNO DOVE 750ML"
+    assert set(L) == {"8001", "8058664138333", "8720182540614", "8720181022494"}   # 电脑上的订单一个不少
+
+
+def test_merge_keeps_store_name_for_substitute():
+    fb = {"lines": {"7777": {"boxes": 1, "subEan": "8001", "subName": "DASH"}}}
+    out = SF.merge(fb, {"7777": 1}, SF.results_by_ean(_smarco()), "2026-11-29T12:00:00+00:00")
+    assert "name" not in out["lines"]["7777"] and out["lines"]["7777"]["status"] == "ordered"
+
+
+def test_match_aliases_by_product_code(monkeypatch):
+    import reorder_service as R
+    monkeypatch.setattr(R, "make_db", lambda *a, **k: object())
+    monkeypatch.setattr(R, "codes_from_eans", lambda db, eans: {"8058664138333": "84781", "8059147053044": "84781",
+                                                                "5000204238242": "185771"})
+    m = SF.match_aliases({}, ["8058664138333", "5000204238242"], ["8059147053044"], log=lambda *a: None)
+    assert m == {"8058664138333": "8059147053044"}
+
+    def boom(*a, **k):
+        raise RuntimeError("Lost connection")
+    monkeypatch.setattr(R, "codes_from_eans", boom)
+    logs = []
+    assert SF.match_aliases({}, ["1"], ["2"], log=logs.append) == {} and "数据库没查成" in logs[0]

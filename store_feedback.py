@@ -60,7 +60,7 @@ def _store_name(sid):
 def results_by_ean(summary, labels=None):
     """
     一次比价（主订单每行）→ {条码去前导 0: {"status", "supplier", "pieces", "why"}}。
-    同一个条码几行（加商品凑单加的）合在一起：有一行订到就算订到，件数加起来。
+    同一个条码几行（比价里「加商品」加的）合在一起：有一行订到就算订到，件数加起来。
     """
     s = summary or {}
     st = s.get("state") or {}
@@ -90,8 +90,10 @@ def results_by_ean(summary, labels=None):
                 cur["pieces"] += pieces
                 if name not in cur["supplier"].split(" · "):
                     cur["supplier"] = (cur["supplier"] + " · " + name)[:80]
+                cur["added"] = cur["added"] and bool(r.get("added"))
             else:
-                out[e] = {"status": ORDERED, "supplier": str(name)[:80], "pieces": pieces, "why": ""}
+                out[e] = {"status": ORDERED, "supplier": str(name)[:80], "pieces": pieces, "why": "",
+                          "name": _name(r), "added": bool(r.get("added"))}
             continue
         if cur and cur["status"] == ORDERED:
             continue
@@ -99,10 +101,11 @@ def results_by_ean(summary, labels=None):
         if tr_:
             src = ", ".join(sorted({_store_name(t.get("from")) for t in tr_ if t.get("from") is not None}))
             out[e] = {"status": TRANSFER, "supplier": "", "pieces": sum(_num(t.get("pieces")) for t in tr_),
-                      "why": ("Arriva da " + src + " (trasferimento tra negozi)") if src else "Trasferimento tra negozi"}
+                      "why": ("Arriva da " + src + " (trasferimento tra negozi)") if src else "Trasferimento tra negozi",
+                      "name": _name(r), "added": bool(r.get("added"))}
             continue
         if want <= 0:
-            out[e] = {"status": SKIPPED, "supplier": "", "pieces": 0, "why": ""}
+            out[e] = {"status": SKIPPED, "supplier": "", "pieces": 0, "why": "", "name": _name(r), "added": False}
             continue
         m = miss.get(str(row))
         if m:
@@ -110,27 +113,109 @@ def results_by_ean(summary, labels=None):
         else:
             ok = [x for x, p in (r.get("prices") or {}).items() if p is not None]
             why = WHY_NONE if not ok else WHY_UNASSIGNED
-        out[e] = {"status": MISSING, "supplier": "", "pieces": 0, "why": why}
+        out[e] = {"status": MISSING, "supplier": "", "pieces": 0, "why": why, "name": _name(r),
+                  "added": bool(r.get("added"))}
     return out
 
 
-def merge(feedback, asked, results, ordered_at, run_id=""):
+def _name(r):
+    return str((r or {}).get("articolo") or (r or {}).get("name") or "").strip()[:120]
+
+
+def order_boxes(summary):
+    """主订单每个条码订了几箱（门店扫码枪上看的箱数；按件数订的行 = 订的箱数）→ {条码去前导 0: 箱数}"""
+    st = (summary or {}).get("state") or {}
+    assign = st.get("assignment") or {}
+    out = {}
+    for r in st.get("rows") or []:
+        e = _e(r.get("ean"))
+        want = _num(r.get("qty"))
+        if not e or want <= 0:
+            continue
+        if r.get("pieces") is None:
+            boxes = want
+        else:
+            f = _get(assign, r.get("row"))
+            c = (r.get("colli") or {}).get(f) if f else None
+            pk = _num((r.get("packs") or {}).get(f), 0) if f else 0
+            boxes = _num(c) if c is not None else (want / pk if pk > 0 else 1)
+        out[e] = out.get(e, 0) + max(1, int(round(boxes)))
+    return out
+
+
+def unmatched(asked, feedback, results):
+    """
+    门店清单上找不到比价结果的条码（没换替代商品、也没记订单上的条码）+ 订单上没有对应清单行的条码（不是比价里「加商品」加的）。
+    这两边多半是同一个商品的不同条码（数据库一个商品几个条码，订单用主条码）：publish 用数据库对上。
+    """
+    old = (feedback or {}).get("lines") or {}
+    claimed, lost = set(), []
+    for ean, want in (asked or {}).items():
+        if int(want or 0) <= 0:
+            continue
+        ln = old.get(ean) or {}
+        t = _e(ln.get("subEan")) or _e(ln.get("orderEan")) or _e(ean)
+        if t in results:
+            claimed.add(t)
+        elif not ln.get("subEan"):
+            lost.append(_e(ean))
+    spare = [e for e, x in results.items() if e not in claimed and not x.get("added") and x["status"] != SKIPPED]
+    return [e for e in lost if e], spare
+
+
+def match_aliases(settings, lost, spare, log=print):
+    """清单条码 → 订单条码：两边在数据库里是同一个商品编号（prodotti / codbarre）。查不了数据库就不对（只记日志）"""
+    if not lost or not spare:
+        return {}
+    try:
+        import reorder_service as R
+        db = R.make_db((settings or {}).get("db") or None)
+        want = sorted(set(lost) | set(spare))
+        codes = R.codes_from_eans(db, want + ["0" + e for e in want if len(e) < 13])
+    except Exception as e:
+        log(f"⚠ 扫码枪：清单上 {len(lost)} 个条码和订单上的对不上，数据库没查成（{e}），往期页面上这几个不写结果")
+        return {}
+    code = {_e(k): v for k, v in codes.items()}
+    by_code = {}
+    for e in spare:
+        if code.get(e):
+            by_code.setdefault(code[e], e)
+    return {e: by_code[code[e]] for e in lost if code.get(e) in by_code}
+
+
+def merge(feedback, asked, results, ordered_at, run_id="", aliases=None, order=None):
     """
     检查时写回的 feedback（{"lines": {条码: {boxes, note, subEan?, subName?}}}）+ 门店清单（{条码: 箱数}）+ 比价结果
-    → 新的 feedback（照样是那个格式，多 status / supplier / pieces / why，最上面 orderedAt）。
-    门店清单里的条码：换成替代商品的按替代商品找比价结果，同一个商品的另一个条码按订单上的条码（orderEan）找；
-    检查时就定了 0 箱的写 skipped（原因照用检查时的 note）。
+    → 新的 feedback（照样是那个格式，多 status / supplier / pieces / why / name，最上面 orderedAt）。
+    门店清单里的条码：换成替代商品的按替代商品找比价结果，同一个商品的另一个条码按订单上的条码（orderEan，
+    或 aliases = 数据库对出来的）找；检查时就定了 0 箱的写 skipped（原因照用检查时的 note）。
+    name = 订单上的商品名（和电脑上「门店订货明细」一样；门店扫码枪上扫的名字可能是空的 / 别的条码的叫法），
+    换成替代商品的不写（扫码枪照样显示门店要的那个 +「Al suo posto: …」）。
+    订单上有、门店清单里没有的（采购部在比价里「加商品」给门店加的，2026-12-01 用户：是办公室给门店加的商品，不是为了凑起订量）也写进去，记 added（2026-12-01 S.MARCO：
+    扫码枪 144 个、电脑 147 个，两个商品名字对不上，一个只有条码）。
+    order = order_boxes(比价)：采购部加的商品订了几箱。
     """
+    aliases = aliases or {}
     fb = dict(feedback or {})
     old = dict(fb.get("lines") or {})
     lines = {}
+    claimed = set()
     for ean, want in (asked or {}).items():
         if int(want or 0) <= 0:
             continue
         ln = {k: v for k, v in dict(old.get(ean) or {"boxes": int(want)}).items()
-              if k not in ("status", "supplier", "pieces", "why")}
+              if k not in ("status", "supplier", "pieces", "why", "name", "added")}
+        if not ln.get("subEan") and not ln.get("orderEan") and aliases.get(_e(ean)):
+            ln["orderEan"] = aliases[_e(ean)]
         target = _e(ln.get("subEan")) or _e(ln.get("orderEan")) or _e(ean)
         res = results.get(target)
+        if res:
+            claimed.add(target)
+        if res and res["status"] != SKIPPED and int(ln.get("boxes") or 0) <= 0 and not ln.get("subEan"):
+            # 检查时写回了 0 箱，订单上却有这个商品（以前按清单上的条码对不上订单的主条码，2026-11-29 S.MARCO）：按订单
+            ln["boxes"] = int((order or {}).get(target) or want)
+            if str(ln.get("note") or "").startswith("Non ordinato"):
+                ln.pop("note", None)
         if int(ln.get("boxes") or 0) <= 0:
             ln["status"] = SKIPPED
         elif res:
@@ -141,7 +226,22 @@ def merge(feedback, asked, results, ordered_at, run_id=""):
                 ln["pieces"] = round(float(res["pieces"]), 2)
             if res["why"]:
                 ln["why"] = res["why"][:160]
+        if res and res.get("name") and not ln.get("subEan"):
+            ln["name"] = res["name"][:120]
         lines[ean] = ln
+    for e, res in (results or {}).items():
+        if e in claimed or res["status"] == SKIPPED or any(_e(k) == e for k in lines):
+            continue
+        boxes = int((order or {}).get(e) or 0)
+        if boxes <= 0:
+            continue
+        ln = {"boxes": boxes, "status": res["status"], "added": True}
+        for k, n in (("name", 120), ("supplier", 80), ("why", 160)):
+            if res.get(k):
+                ln[k] = str(res[k])[:n]
+        if res["pieces"]:
+            ln["pieces"] = round(float(res["pieces"]), 2)
+        lines[e] = ln
     fb["lines"] = lines
     fb["orderedAt"] = ordered_at
     if run_id:
@@ -255,11 +355,16 @@ def publish(settings, summary, log=print, session=None, now=None):
     if not lst:
         return _publish_office(settings, summary, store, run_at, run_id, labels, stamp, log, session)
     asked = {str(l.get("ean")): int(l.get("boxes") or 0) for l in lst.get("lines") or []}
-    fb = merge(lst.get("feedback"), asked, results_by_ean(summary, labels), stamp, run_id)
+    results = results_by_ean(summary, labels)
+    lost, spare = unmatched(asked, lst.get("feedback"), results)
+    aliases = match_aliases(settings, lost, spare, log) if lost and spare else {}
+    fb = merge(lst.get("feedback"), asked, results, stamp, run_id, aliases=aliases, order=order_boxes(summary))
     SC.send_feedback(settings, lst["id"], fb, session=session)
     n = len(fb["lines"])
     miss = sum(1 for v in fb["lines"].values() if v.get("status") == MISSING)
-    log(f"扫码枪：{_store_name(store)} 的清单结果已写回（{n} 个商品，没订到 {miss} 个）")
+    extra = sum(1 for v in fb["lines"].values() if v.get("added"))
+    log(f"扫码枪：{_store_name(store)} 的清单结果已写回（{n} 个商品，没订到 {miss} 个"
+        + (f"，采购部加的 {extra} 个" if extra else "") + "）")
     return n
 
 
