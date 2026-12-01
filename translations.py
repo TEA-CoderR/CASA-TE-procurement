@@ -5751,5 +5751,13 @@ TRANSLATIONS = {
     '已约满': ('Full', 'Completo'),
     '还可约 {0} 个': ('{0} places left', 'Ancora {0} posti'),
     '请选一个卸货时段（或勾「暂不预约」）': ('Choose an unloading window (or tick «Do not book now»)', 'Scegliere una fascia di scarico (o spuntare «Non prenotare ora»)'),
+    '[检查清单] {0} 个商品报价里是同一商品的另一个条码（比价时按那个条码订）：{1}': ('[List check] {0} items are quoted under another barcode of the same product (ordered with that barcode): {1}', "[Controllo lista] {0} articoli sono nei listini con un altro codice a barre dello stesso prodotto (si ordinano con quello): {1}"),
+    '按另一个条码订': ('Ordered with another barcode', 'Ordinati con un altro codice'),
+    '报价条码': ('Quote barcode', 'Codice nel listino'),
+    '数据库里是同一个商品的条码：批发商报价、订单文件里写的是「报价条码」': ('Same product in the database: the wholesaler quote and the order file use the «Quote barcode»', "Stesso prodotto nel database: il listino del grossista e il file d'ordine usano il «Codice nel listino»"),
+    '{0} 个商品按另一个条码订': ('{0} items ordered with another barcode', '{0} articoli ordinati con un altro codice'),
+    '报价里是同一商品的另一个条码': ('The quote uses another barcode of the same product', 'Il listino usa un altro codice dello stesso prodotto'),
+    '  {0}：{1} 个商品报价里是同一商品的另一个条码，按那个条码比价：{2}': ('  {0}: {1} items quoted under another barcode of the same product, compared with that barcode: {2}', '  {0}: {1} articoli nel listino con un altro codice dello stesso prodotto, confrontati con quello: {2}'),
+    '⚠ 同一商品的其他条码没查到（数据库），只按主订单的条码找报价：{0}': ('⚠ Could not read the other barcodes of the same products (database); quotes matched on the main order barcode only: {0}', "⚠ Altri codici degli stessi prodotti non letti (database): listini abbinati solo con il codice dell'ordine principale: {0}"),
     # ==== B 新加的翻译写在这一行上面 ====
 }

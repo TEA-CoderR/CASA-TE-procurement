@@ -193,6 +193,43 @@ def best_quotes(files):
     return best
 
 
+def link_barcodes(items, groups, skip=()):
+    """
+    同一个商品几个条码（2026-12-01 用户：只要其中一个条码在批发商有报价，这个商品就能订到）：
+    items {条码: 报价}（一份报价，或 best_quotes 的结果）；groups = reorder_service.barcode_groups 的结果。
+    要的条码报价里没有、同一个商品的另一个条码有 → 要的条码也用那一个的报价。
+    skip：本身也是要订的条码（主订单里另外一行），不拿来顶别的。不改 items。
+    → (新的 {条码: 报价}, {要的条码: 报价里的条码})
+    """
+    if not groups:
+        return items, {}
+    skip = set(skip or ())
+    out, via = None, {}
+    for e, others in groups.items():
+        if e in items:
+            continue
+        alt = next((o for o in others if o in items and o not in skip), None)
+        if alt is None:
+            continue
+        if out is None:
+            out = dict(items)
+        out[e] = items[alt]
+        via[e] = alt
+    return (out if out is not None else items), via
+
+
+def link_index(index, via):
+    """供应商文件 {条码: 行号} → 要的条码（主订单的）也指到报价里那个条码的行（写箱数、核对订单文件用）。
+    报价里的那个条码换成要的条码（同一行只认一个，清数量时按要的条码对）"""
+    if not via:
+        return index
+    out = dict(index)
+    for e, alt in via.items():
+        if e not in out and alt in out:
+            out[e] = out.pop(alt)
+    return out
+
+
 # 数据库箱规比每家批发商的都大这么多倍 → 不是门店 / 批发商用的那种箱（例如直厂的整箱、一托），不用它
 # （2026-11-22 bug：VIT BOBINA DOPPIA 数据库每箱 56 件、批发商都是 1 件一卖，门店清单 60 → 订了 3360 件 €14,253）
 PACK_FAR = 3

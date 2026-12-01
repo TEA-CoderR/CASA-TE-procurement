@@ -399,9 +399,23 @@ def apply_quotes(settings, rows, price_dir, log, files=False):
     if not files:
         log(tr("[检查清单] 供应商报价文件夹里没有报价，箱规和件价用数据库的"))
         return 0, 0
-    n = PC.apply_quotes(rows, PC.best_quotes(files))
+    best = PC.best_quotes(files)
+    # 同一个商品几个条码：报价里没有这个条码、有同一商品的另一个 → 也算有报价（比价时按那个条码订，2026-12-01）
+    eans = [str(x.get("ean") or "").strip() for x in rows]
+    lack = [e for e in eans if e and e not in best]
+    via = {}
+    if lack:
+        import service as SV
+        best, via = PC.link_barcodes(best, SV.barcode_links(lack, settings, log), eans)
+        if via:
+            log(tr("[检查清单] {0} 个商品报价里是同一商品的另一个条码（比价时按那个条码订）：{1}", len(via),
+                   "、".join(f"{e} → {a}" for e, a in list(via.items())[:8]) + (" …" if len(via) > 8 else "")))
+    n = PC.apply_quotes(rows, best)
     for x in rows:                                  # 这几家报价里都没有（比价时会成为缺失）
         x["in_quote"] = bool(x.get("quote_sup"))
+        x.pop("quote_ean", None)
+        if str(x.get("ean") or "").strip() in via:
+            x["quote_ean"] = via[str(x.get("ean") or "").strip()]
     diff = sum(1 for x in rows if x.get("quote_sup") and x.get("db_pack") and abs(x.get("quote_pack", x["pack"]) - x["db_pack"]) > 1e-9)
     log(tr("[检查清单] {0} 份报价：{1} 个商品改用最便宜那家的件价（箱数照数据库箱规），其中 {2} 个报价箱规和数据库不一样",
            len(files), n, diff))

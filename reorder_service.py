@@ -341,6 +341,41 @@ def codes_from_eans(db, eans):
     return out
 
 
+def barcode_groups(db, eans):
+    """
+    同一个商品的其他条码（数据库 prodotti 主条码 + codbarre 表，2026-12-01 用户：一个商品几个条码，
+    只要其中一个在批发商有报价就能订到）：{条码: [同一个商品的其他条码…]}（主条码排最前，其余按 codbarre 顺序）。
+    只给有其他条码的；查不了 codbarre 表 → 只按主条码，商品表也查不了 → 报错（调用的地方自己决定要不要紧）
+    """
+    eans = sorted({_clean_code(e) for e in eans if _clean_code(e)})
+    if not eans:
+        return {}
+    by_ean = codes_from_eans(db, eans)
+    codes = sorted({int(c) for c in by_ean.values() if str(c).isdigit()})
+    all_of = {}                                  # 商品编号 → [条码…]
+    for i in range(0, len(codes), 2000):
+        chunk = codes[i:i + 2000]
+        ph = ", ".join(["%s"] * len(chunk))
+        for k, q in enumerate((f"SELECT CodArticolo, CodBarre FROM prodotti WHERE CodArticolo IN ({ph})",
+                               f"SELECT CodArticolo, CodBarre, l FROM codbarre WHERE CodArticolo IN ({ph}) ORDER BY l")):
+            try:
+                df = read_sql_retry(q, db, tuple(chunk))
+            except Exception as e:
+                if k == 0:
+                    raise RuntimeError(f"查同一商品的其他条码失败（数据库）：{db_error_text(e)}") from e
+                continue
+            for x in records(df):
+                c, e = _clean_code(x["CodArticolo"]), _clean_code(x["CodBarre"])
+                if c and e and e not in all_of.setdefault(c, []):
+                    all_of[c].append(e)
+    out = {}
+    for e in eans:
+        others = [o for o in all_of.get(by_ean.get(e) or "", []) if o.lstrip("0") != e.lstrip("0")]
+        if others:
+            out[e] = others
+    return out
+
+
 def supplier_info(db, codes):
     """
     商品编号 → (Codice Fornitore 供应商自己的货号, 供应商名称)，来自数据库商品表（只读）。

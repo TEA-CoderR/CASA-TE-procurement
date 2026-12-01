@@ -23,6 +23,7 @@ from min_order_optimizer import optimize_min_order, optimize_min_orders
 from settings import load_settings, match_rules
 from supplier_layout import find_pack_col, find_order_input, order_formula, parse_pack
 import quote_format as QF
+import price_check as PC
 from openpyxl.utils import get_column_letter
 
 
@@ -239,6 +240,37 @@ def fill_missing_suppliers(items, settings, log=None):
             m["sup_code"], m["sup_name"] = v
             n += 1
     return n
+
+
+def barcode_links(eans, settings, log=None):
+    """主订单的条码 → 同一商品的其他条码（数据库，reorder_service.barcode_groups）。
+    数据库查不了 → {}（照旧只按主订单的条码对报价），日志里写一句"""
+    try:
+        import reorder_service as RS
+        db = RS.make_db((settings or {}).get("db") or None)
+        try:
+            return RS.barcode_groups(db, eans)
+        finally:
+            try:
+                db.engine.dispose()
+            except Exception:
+                pass
+    except Exception as e:
+        if log:
+            log(tr("⚠ 同一商品的其他条码没查到（数据库），只按主订单的条码找报价：{0}", e))
+        return {}
+
+
+def linked_lines(rows, assign, alias):
+    """分到的那家报价里用的是同一商品另一个条码的商品：[{row, ean, articolo, supplier, quote_ean}]（结果页「要你看的」）"""
+    out = []
+    for r in rows or []:
+        s_ = (assign or {}).get(r["row"]) or (assign or {}).get(str(r["row"]))
+        a = ((alias or {}).get(s_) or {}).get(r.get("ean")) if s_ else None
+        if a:
+            out.append({"row": r["row"], "ean": r.get("ean"), "articolo": r.get("articolo") or "",
+                        "supplier": s_, "quote_ean": a})
+    return out
 
 
 def attach_stock(rows_data, snapshot):
@@ -915,6 +947,12 @@ def run_process(ordine_file, eliminare_path, distribuire_path, log, progress=Non
                    and not f.startswith("~$")]
     supplier_hits = {}
     pack_maps = {}   # {供应商文件: {EAN: 每箱件数}}
+    # 同一个商品几个条码（2026-12-01 用户：其中一个条码在批发商有报价就能订到）：报价里没有主订单的条码、
+    # 有同一商品的另一个条码 → 按那个条码的报价比价、写进那一行（ean_alias 记着，修改分配 / 发信前核对都按它对）
+    order_eans = [clean_ean(ws_main.cell(i, col_ean_main).value) for i in range(2, get_last_row(ws_main, col_ean_main) + 1)]
+    order_eans = [e for e in order_eans if e]
+    groups = barcode_links(order_eans, settings, log) if price_files else {}
+    ean_alias = {}   # {供应商文件: {主订单条码: 报价里的条码}}
     for n_file, file in enumerate(price_files):
         P(20 + int(40 * n_file / max(1, len(price_files))),
           tr("读取供应商报价 {0}/{1}: {2}", n_file + 1, len(price_files), file))
@@ -940,6 +978,14 @@ def run_process(ordine_file, eliminare_path, distribuire_path, log, progress=Non
         pack_map = qm["pack"]
         for e, n in qm["count"].items():
             ean_supplier_count[e] = ean_supplier_count.get(e, 0) + n
+        price_map, via = PC.link_barcodes(price_map, groups, order_eans)
+        if via:
+            pack_map = dict(pack_map, **{e: pack_map.get(a, 1) for e, a in via.items()})
+            for e, a in via.items():
+                ean_supplier_count[e] = ean_supplier_count.get(e, 0) + qm["count"].get(a, 1)
+            ean_alias[file] = via
+            log(tr("  {0}：{1} 个商品报价里是同一商品的另一个条码，按那个条码比价：{2}", file, len(via),
+                   "、".join(f"{e} → {a}" for e, a in list(via.items())[:8]) + (" …" if len(via) > 8 else "")))
         wb = None
 
         log(tr("  {0} 表头在第 {1} 行，数据从第 {2} 行开始", file, header_row, header_row + 1))
@@ -1306,6 +1352,7 @@ def run_process(ordine_file, eliminare_path, distribuire_path, log, progress=Non
                 if e:
                     supplier_ean_index[e] = j
 
+        supplier_ean_index = PC.link_index(supplier_ean_index, ean_alias.get(file))
         cleared = _clear_previous(ws, col_ord, order_input, supplier_ean_index, prev_written.get(file, {}))
         if cleared:
             log(tr("  {0}：清掉上次写入的 {1} 个数量", file, cleared))
@@ -1412,6 +1459,7 @@ def run_process(ordine_file, eliminare_path, distribuire_path, log, progress=Non
         # 换方案用：每个方案的分配和完整的起订规则
         "scenario_assigns": ps.get("scenario_assigns") or [], "rules_all": ps.get("rules_all") or [],
         "labels": summary.get("supplier_labels") or {},
+        "ean_alias": ean_alias,          # 报价里用同一商品另一个条码的：{供应商文件: {主订单条码: 报价里的条码}}
         # 写完以后的文件指纹：下次处理时认出「还是程序写的」→ 恢复原文件再算
         "written": _written_fingerprints(ordine_file, distribuire_path),
         "reconciled": True,          # 供应商文件里只有这次分的数量（以前留下的已清掉）
@@ -2470,6 +2518,7 @@ def rewrite_assignment(data, new_assign, new_sources, log, progress=None, force=
             wb_s = load_workbook(work)
             ws_s = QF.order_sheet(wb_s)
             col_ord, index, order_input = _supplier_index(ws_s, work)
+            index = PC.link_index(index, (st.get("ean_alias") or {}).get(file))
             if not col_ord:
                 log(tr("⚠ {0} 缺少必要列 ({1}/{2})", file, COL_CODICE_EAN, COL_ORDINE))
                 wb_s.close()

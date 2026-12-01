@@ -89,3 +89,37 @@ def test_db_pack_far_bigger_than_every_wholesaler_not_used():
     assert rows[0]["pack"] == 1 and rows[0]["pack_far"] == 56
     assert rows[1]["pack"] == 12 and "pack_far" not in rows[1]
     assert rows[2]["pack"] == 24 and "pack_far" not in rows[2]       # 有一家 12 件一箱：24 不算差很多
+
+
+def test_link_barcodes_uses_quote_of_other_barcode_of_same_product():
+    """2026-12-01 用户：一个商品几个条码，只要其中一个在批发商有报价就能订到（PRONTO 主条码 6621960003494 是内部码，
+    批发商报的是 5000204238242）"""
+    import price_check as PC
+    items = {"5000204238242": {"price": 2.5, "pack": 12}, "8000000000011": {"price": 1.0, "pack": 6}}
+    groups = {"6621960003494": ["5500027896693", "5000204238242"],     # 报价里只有第二个
+              "8000000000011": ["8000000000028"],                      # 主条码本身有报价：不动
+              "8000000000035": ["8000000000042"]}                      # 哪个条码都没有报价
+    out, via = PC.link_barcodes(items, groups, ["6621960003494", "8000000000011", "8000000000035"])
+    assert via == {"6621960003494": "5000204238242"}
+    assert out["6621960003494"] == {"price": 2.5, "pack": 12} and "6621960003494" not in items   # 原来的不改
+    # 另一个条码本身也是主订单里的一行：不拿来顶
+    assert PC.link_barcodes(items, groups, ["6621960003494", "5000204238242"])[1] == {}
+    # 写订单 / 核对订单文件：主订单的条码指到报价那一行
+    idx = PC.link_index({"5000204238242": 7, "8000000000011": 3}, via)
+    assert idx == {"6621960003494": 7, "8000000000011": 3}
+    assert PC.link_index({"x": 1}, {}) == {"x": 1}
+
+
+def test_check_list_counts_other_barcode_quote(monkeypatch):
+    """检查清单：主条码报价里没有、同一商品另一个条码有 → 算有报价（不标「批发商都没有」），箱规件价用那个的"""
+    import commands as CMD
+    import service
+    monkeypatch.setattr(service, "barcode_links", lambda eans, *a, **k: {"8059147053044": ["8058664138333"]})
+    rows = [{"ean": "8059147053044", "name": "CHICCO BABY BAGNO 500", "pack": 6, "price": 2.0},
+            {"ean": "8000000000035", "name": "ALTRO", "pack": 6, "price": 1.0}]
+    files = {"NEW GRIECO": {"8058664138333": {"price": 2.3, "pack": 6, "desc": "CHICCO BABY BAGNO 500 ML"}}}
+    n, k = CMD.apply_quotes({}, rows, "", lambda *a: None, files=files)
+    assert (n, k) == (1, 1)
+    assert rows[0]["in_quote"] and rows[0]["quote_sup"] == "NEW GRIECO" and rows[0]["quote_ean"] == "8058664138333"
+    assert rows[0]["price"] == 2.3
+    assert rows[1]["in_quote"] is False and "quote_ean" not in rows[1]
