@@ -37,7 +37,7 @@ class BookingApiError(Exception):
 ERROR_TEXT = {
     "ERP_API_DISABLED": "预约平台还没开对接（平台服务器 .env 里没有 ERP_API_TOKEN，先运行一次 deploy/update.sh）",
     "UNAUTHENTICATED": "预约平台密钥不对（系统设置 → 数据连接 → 预约平台）",
-    "SLOT_UNAVAILABLE": "这个时间刚被别人约走了，请换一个",
+    "SLOT_UNAVAILABLE": "这个时段刚约满了（每个半天最多 5 个），请换一个时段或换一天",
     "DATE_NOT_BOOKABLE": "这一天 / 这个时间不能约（已经过了，或太远）",
     "SITE_CLOSED": "这一天仓库不收货（节假日 / 关闭日）",
     "LOAD_NOT_ALLOWED": "这种车装不下这么多托盘，换大一点的车型",
@@ -152,15 +152,34 @@ def bookings_for(settings, order_nos, session=None):
     return out
 
 
+HALF = {"am": "上午", "pm": "下午"}
+
+
 def availability(settings, store, day, vehicle, pallets=0, parcels=0, session=None):
-    """→ (卸货要几分钟, [「09:00」…])"""
+    """→ (卸货要几分钟, [{slot, time, endTime, capacity, free}…])
+
+    2026-12-01 用户：平台改成只约「上午 / 下午」，每段最多 5 个。time = 这段开始（约的时候传它，平台认得是哪段）；
+    free = 还能约几个（0 = 满了）。老平台（没升级）只回 time，这时 slot / free 是 None。"""
     ent = entity_of(store)
     if ent is None:
         raise BookingApiError("VALIDATION", "这张单的门店在预约平台上没有对应的收货点")
     data = _call(settings, "GET", "/api/erp/availability",
                  {"entity": ent, "date": _iso(day), "vehicle": vehicle, "pallets": int(pallets or 0),
                   "parcels": int(parcels or 0)}, session=session)
-    return int(data.get("durationMin") or 0), [s["time"] for s in data.get("slots") or []]
+    out = []
+    for s in data.get("slots") or []:
+        out.append({"slot": s.get("slot"), "time": s.get("time"), "endTime": s.get("endTime"),
+                    "capacity": s.get("capacity"), "free": s.get("free")})
+    return int(data.get("durationMin") or 0), out
+
+
+def slot_text(s):
+    """一个可约时段给人看：「上午 09:00–13:00」；老平台的准确时间就是「09:00」"""
+    from i18n import tr
+    half = HALF.get(s.get("slot"))
+    if half and s.get("endTime"):
+        return f"{tr(half)} {s.get('time')}–{s.get('endTime')}"
+    return s.get("time") or ""
 
 
 def create(settings, store, day, time, vehicle, pallets, parcels, carrier, by, order_no=None, supplier=None,
@@ -194,7 +213,7 @@ def _iso(day):
 def record(b, by=None, now=None):
     """平台的一张预约 → 订单上记的 o["booking"]"""
     out = {"id": b.get("id"), "code": b.get("code"), "status": b.get("status"), "date": b.get("date"),
-           "time": b.get("time"), "carrier": b.get("carrierName") or b.get("carrier") or "",
+           "time": b.get("time"), "end": b.get("endTime"), "slot": b.get("slot"), "carrier": b.get("carrierName") or b.get("carrier") or "",
            "phone": b.get("driverPhone") or "", "vehicle": b.get("vehicleType") or "",
            "pallets": b.get("pallets"), "parcels": b.get("parcels"),
            "synced": (now or datetime.now()).strftime("%Y-%m-%d %H:%M")}
@@ -217,7 +236,7 @@ def changes_from(o, b, now=None):
         return {}
     cur = o.get("booking") or {}
     new = record(b, by=cur.get("by"), now=now)
-    keys = ("id", "status", "date", "time", "carrier", "phone", "vehicle", "pallets", "parcels")
+    keys = ("id", "status", "date", "time", "end", "slot", "carrier", "phone", "vehicle", "pallets", "parcels")
     f = {}
     if any(cur.get(k) != new.get(k) for k in keys):
         f["booking"] = new
@@ -228,14 +247,15 @@ def changes_from(o, b, now=None):
 
 
 def text(bk):
-    """一行给人看：「24/11 09:00 · BRT · 已预约」"""
+    """一行给人看：「24/11 上午 09:00–13:00 · BRT · 已预约」（以前按准确时间约的：「24/11 09:00 · …」）"""
     if not bk:
         return ""
     d = str(bk.get("date") or "")
     when = f"{d[8:10]}/{d[5:7]}" if len(d) >= 10 else d
     from i18n import tr
     st = STATUS_TEXT.get(bk.get("status"))
-    parts = [f"{when} {bk.get('time') or ''}".strip(), bk.get("carrier") or "", tr(st) if st else ""]
+    t = slot_text({"slot": bk.get("slot"), "time": bk.get("time"), "endTime": bk.get("end")})
+    parts = [f"{when} {t}".strip(), bk.get("carrier") or "", tr(st) if st else ""]
     return " · ".join(p for p in parts if p)
 
 
