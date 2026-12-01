@@ -60,7 +60,7 @@ def _store_name(sid):
 def results_by_ean(summary, labels=None):
     """
     一次比价（主订单每行）→ {条码去前导 0: {"status", "supplier", "pieces", "why"}}。
-    同一个条码几行（加商品凑单加的）合在一起：有一行订到就算订到，件数加起来。
+    同一个条码几行（比价里「加商品」加的）合在一起：有一行订到就算订到，件数加起来。
     """
     s = summary or {}
     st = s.get("state") or {}
@@ -145,7 +145,7 @@ def order_boxes(summary):
 
 def unmatched(asked, feedback, results):
     """
-    门店清单上找不到比价结果的条码（没换替代商品、也没记订单上的条码）+ 订单上没有对应清单行的条码（不是凑单加的）。
+    门店清单上找不到比价结果的条码（没换替代商品、也没记订单上的条码）+ 订单上没有对应清单行的条码（不是比价里「加商品」加的）。
     这两边多半是同一个商品的不同条码（数据库一个商品几个条码，订单用主条码）：publish 用数据库对上。
     """
     old = (feedback or {}).get("lines") or {}
@@ -191,9 +191,9 @@ def merge(feedback, asked, results, ordered_at, run_id="", aliases=None, order=N
     或 aliases = 数据库对出来的）找；检查时就定了 0 箱的写 skipped（原因照用检查时的 note）。
     name = 订单上的商品名（和电脑上「门店订货明细」一样；门店扫码枪上扫的名字可能是空的 / 别的条码的叫法），
     换成替代商品的不写（扫码枪照样显示门店要的那个 +「Al suo posto: …」）。
-    订单上有、门店清单里没有的（采购部凑起订量加的商品等）也写进去，记 added（2026-12-01 S.MARCO：
+    订单上有、门店清单里没有的（采购部在比价里「加商品」给门店加的，2026-12-01 用户：是办公室给门店加的商品，不是为了凑起订量）也写进去，记 added（2026-12-01 S.MARCO：
     扫码枪 144 个、电脑 147 个，两个商品名字对不上，一个只有条码）。
-    order = order_boxes(比价)：凑单加的商品订了几箱。
+    order = order_boxes(比价)：采购部加的商品订了几箱。
     """
     aliases = aliases or {}
     fb = dict(feedback or {})

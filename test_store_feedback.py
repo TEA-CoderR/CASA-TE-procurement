@@ -134,7 +134,7 @@ def test_merge_finds_result_by_order_barcode():
 
 def _smarco():
     """2026-11-29 S.MARCO：清单上的条码是同一个商品的另一个（检查时旧程序写回了 0 箱 + Non ordinato），
-    一个清单行没有名字（采购部加的），订单上还有凑单加的商品"""
+    一个清单行没有名字（采购部加的），订单上还有采购部给门店加的商品"""
     rows = [
         {"row": 1, "ean": "8001", "articolo": "DASH", "qty": 2, "packs": {"MEL.xlsx": 6}, "prices": {"MEL.xlsx": 1.0}},
         {"row": 70, "ean": "8059147053044", "articolo": "CHICCO BABY BAGNO 500 PROT.DELICAT", "qty": 1,
@@ -157,7 +157,7 @@ def test_merge_alias_names_and_added_items():
     asked = {"8001": 2, "8058664138333": 1, "8720182540614": 1}
     res = SF.results_by_ean(s)
     lost, spare = SF.unmatched(asked, fb, res)
-    assert lost == ["8058664138333"] and spare == ["8059147053044"]       # 凑单加的 Dove 不拿来对
+    assert lost == ["8058664138333"] and spare == ["8059147053044"]       # 采购部加的 Dove 不拿来对
     out = SF.merge(fb, asked, res, "2026-11-29T12:00:00+00:00", "20261129_125336",
                    aliases={"8058664138333": "8059147053044"}, order=SF.order_boxes(s))
     L = out["lines"]
