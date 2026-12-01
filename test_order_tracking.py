@@ -61,20 +61,60 @@ def test_status_overdue_pending_leads():
     deter = st.add({"date": "2026-10-01", "store": "3", "supplier": "Meloni", "kind": "deter"})
     canc = st.add({"date": "2026-10-01", "store": "3", "supplier": "X", "state": "cancel", "amount": 50})
     rs = {r["id"]: r for r in OT.rows(st, today=date(2026, 11, 2))}
-    assert rs[late]["expected"] == date(2026, 10, 11) and rs[late]["overdue"] and rs[late]["late_by"] == 22
+    # 2026-12-01：预计到货 = 发出后第 7 个工作日（10-01 周三 → 10-12 周一），不再按供应商以往的天数；超期按工作日算
+    assert rs[late]["expected"] == date(2026, 10, 12) and rs[late]["overdue"] and rs[late]["late_by"] == 15
     assert rs[late]["supplier"] == "SAIS"                     # 显示最常见的写法
     assert rs[fresh]["status"] == "confirmed" and not rs[fresh]["overdue"]
     assert rs[pend]["pending"] and rs[pend]["status"] == "ordered" and rs[pend]["lead"] is None
+    assert rs[pend]["remind"] and not rs[fresh]["remind"]     # 发出 2 个工作日没确认 → 可以催确认
     assert rs[deter]["status"] == "deter" and not rs[deter]["overdue"] and not rs[deter]["open"]
     assert rs[canc]["status"] == "cancel"
     st.set(late, {"state": "partial", "arrived": "2026-10-20"})
     r = {r["id"]: r for r in OT.rows(st, today=date(2026, 11, 2))}[late]
     assert r["status"] == "partial" and r["open"] and r["days"] == 19
-    st.set(late, {"expected": "2026-11-05"})                   # 手动填的预计到货
+    st.set(late, {"expected": "2026-11-05"})                   # 手动填了更晚的预计到货：到那天以前不算超期
     r = {r["id"]: r for r in OT.rows(st, today=date(2026, 11, 2))}[late]
     assert r["expected"] == date(2026, 11, 5) and not r["overdue"] and r["expected_manual"]
     s = OT.summary(OT.rows(st, today=date(2026, 11, 2)), st, "2026-10")
     assert s["pending"] == 1 and s["stuck"] == 0
+
+
+def test_overdue_after_7_workdays_counted_from_sent_day():
+    d = tempfile.mkdtemp()
+    st = OT.Store(d, me="t", host="h")
+    a = st.add({"date": "2026-11-20", "store": "1", "supplier": "A"})          # 周五 → 第 7 个工作日 12-01 周二
+    b = st.add({"date": "2026-11-19", "store": "1", "supplier": "B", "sent": {"at": "2026-11-23T10:00:00"}})
+    rs = {r["id"]: r for r in OT.rows(st, today=date(2026, 12, 1))}
+    assert rs[a]["due"] == date(2026, 12, 1) and not rs[a]["overdue"]
+    rs = {r["id"]: r for r in OT.rows(st, today=date(2026, 12, 2))}
+    assert rs[a]["overdue"] and rs[a]["late_by"] == 1
+    assert rs[b]["sent_day"] == date(2026, 11, 23) and not rs[b]["overdue"]  # 按订单信发出那天算
+    assert OT.add_workdays(date(2026, 11, 27), 1) == date(2026, 11, 30)       # 周五 + 1 = 周一
+
+
+def test_supplier_eval_scores_ontime_confirm_and_receipts():
+    d = tempfile.mkdtemp()
+    st = OT.Store(d, me="t", host="h")
+    for k in range(4):                     # GOOD：4 张都在 7 个工作日内到、第二天确认
+        st.add({"date": f"2026-10-0{k + 5}", "store": "1", "supplier": "GOOD", "confirmed": f"2026-10-0{k + 6}",
+                "arrived": f"2026-10-{k + 12}", "amount": 100})
+    for k in range(3):                     # SLOW：3 张都晚到（20 天）、一张拒收过
+        st.add({"date": f"2026-10-0{k + 1}", "store": "2", "supplier": "SLOW", "confirmed": f"2026-10-0{k + 6}",
+                "arrived": f"2026-10-{k + 21}", "amount": 50,
+                "receipts": [{"result": "refused" if k == 0 else "full"}]})
+    st.add({"date": "2026-11-02", "store": "2", "supplier": "SLOW", "reminders": [{"at": "2026-11-05"}]})
+    st.add({"date": "2026-11-01", "store": "3", "supplier": "NEW", "arrived": "2026-11-03"})
+    ev = {s["supplier"]: s for s in OT.supplier_eval(OT.rows(st, today=date(2026, 11, 30)), today=date(2026, 11, 30))}
+    g, s = ev["GOOD"], ev["SLOW"]
+    assert g["ontime_rate"] == 1 and g["confirm_wd"] == 1 and g["score"] == 100 and g["grade"] == "优秀"
+    assert s["ontime"] == 0 and s["late"] == 4                 # 3 张晚到 + 1 张现在超期
+    assert s["issues"] == 1 and s["checked"] == 3 and s["reminders"] == 1 and s["overdue"] == 1
+    assert s["grade"] == "需改进" and s["score"] < 50
+    assert ev["NEW"]["score"] is None and ev["NEW"]["grade"] == "数据不足"
+    sm = OT.eval_summary(list(ev.values()))
+    assert sm["rated"] == 2 and sm["bad"] == 1
+    ev = OT.supplier_eval(OT.rows(st, today=date(2026, 11, 30)), since=date(2026, 11, 1))
+    assert {s["supplier"] for s in ev} == {"SLOW", "NEW"}     # 只算这段时间下的单
 
 
 def test_merge_suppliers_and_budget():

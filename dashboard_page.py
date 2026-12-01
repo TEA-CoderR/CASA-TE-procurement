@@ -348,7 +348,7 @@ class DashboardPage:
                                 names(lambda r: r["status"] == "draft") or tr("还没发给供应商"), tr("发送订单"), "tracking", s["draft"]))
                 if s["overdue"]:
                     out.append(("err", tr("{0} 张订单已超期", s["overdue"]),
-                                names(lambda r: r["overdue"]) or tr("过了预计到货日还没到"), tr("查看"), "tracking", s["overdue"]))
+                                names(lambda r: r["overdue"]) or tr("发出订单后 7 个工作日还没到货"), tr("查看"), "tracking", s["overdue"]))
                 if s["pending"]:
                     out.append(("warn", tr("{0} 张等供应商确认", s["pending"]),
                                 names(lambda r: r["pending"]) or tr("供应商还没确认"), tr("查看"), "tracking", s["pending"]))

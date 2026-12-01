@@ -472,8 +472,8 @@ def default_body(supplier, stores):
 
 
 # ===================================================================== 写信、发信
-def build(frm, to, cc, subject, body, files, domain=None):
-    """EmailMessage；files = [(路径, 附件名)]"""
+def build(frm, to, cc, subject, body, files, domain=None, reply_to=None):
+    """EmailMessage；files = [(路径, 附件名)]；reply_to = 回复的那封信的 Message-ID（催确认邮件接在原来的订单信后面）"""
     from email.message import EmailMessage
     from email.utils import formatdate, make_msgid
     import mimetypes
@@ -485,6 +485,9 @@ def build(frm, to, cc, subject, body, files, domain=None):
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid(domain=domain or (frm.split("@")[-1] if "@" in frm else None))
+    if reply_to:
+        msg["In-Reply-To"] = reply_to
+        msg["References"] = reply_to
     msg.set_content(body or "")
     for path, name in files or []:
         ctype, _ = mimetypes.guess_type(name)
@@ -588,5 +591,80 @@ def mark_sent(st, ids, mail, today=None, buyer=None):
         mails.append(ev)
         f["mails"] = mails
         ch.append((oid, f))
+    st.set_many(ch, src="mail")
+    return len(ch)
+
+
+# ===================================================================== 催确认邮件（2026-12-01）
+# 用户：超过两个工作日没确认的订单要能发催确认邮件，先手动点，以后所有邮件和订单一一对应了再改成自动发。
+# 做法：回复原来那封订单信（同一个发件邮箱、同样的收件人、主题前面加「R:」、In-Reply-To 原信）→
+#   供应商那边接在同一个邮件对话里，看得到原来的订单和附件；回信主题还是「R: R: Ordine … n. 订单号」，邮件核对照样能对到这张单。
+#   主题里不能写「Sollecito」：mail_match._SKIP 把带 sollecit 的信当催款信跳过，供应商回信就认不出来了
+def remind_ids(st, oid):
+    """一封催确认信管哪几张单：和这张同一封订单信发出去的（sent.mid 一样）、还没确认的；没有就只这一张"""
+    o = st.orders.get(oid) or {}
+    mid = (o.get("sent") or {}).get("mid")
+    ids = [oid]
+    if mid:
+        ids = [k for k, x in st.orders.items() if (x.get("sent") or {}).get("mid") == mid
+               and OT.status(x) == "ordered"]
+        if oid not in ids:
+            ids.append(oid)
+    order = {c: i for i, c in enumerate(SENDER_CODES)}
+    return sorted(ids, key=lambda k: order.get(str((st.orders.get(k) or {}).get("store")), 9))
+
+
+def remind_subject(o, oid=None, supplier=None):
+    """回复原来那封订单信的主题；原信不是程序发的，就按订单数据拼一个（同样「R: Ordine …」）"""
+    sent = (o.get("sent") or {}).get("subject") or ""
+    if not sent:
+        code = str(o.get("store") or "")
+        d0 = OT.to_date(o.get("date")) or date.today()
+        sent = subject_for(supplier or o.get("supplier"), [code], d0)
+        if o.get("no"):
+            sent += f" · n. {o['no']}"
+    return sent if re.match(r"^\s*(r|re)\s*:", sent, re.I) else "R: " + sent
+
+
+def compose_reminder(supplier, orders, now=None, name=None):
+    """
+    催确认邮件正文（意大利文）：orders = [(单号 oid, 单 o)]。写订单号、下单 / 发出日期、送到哪；请他们确认收到订单和送货日期，
+    已经回过的请忽略。返回正文
+    """
+    sup = str(supplier or "").strip()
+    hi = f"{hello(now)} {name}," if name else f"{hello(now)},"
+    lines = []
+    for oid, o in orders:
+        code = str(o.get("store") or "")
+        no = o.get("no") or order_no(oid, o)
+        d = OT.sent_day(o)
+        where = "magazzino BMS" if code == "BMS" else f"punto vendita di {STORE_LABEL.get(code, code)}"
+        lines.append(f"- ordine n. {no} del {d:%d/%m/%Y} ({where})" if d else f"- ordine n. {no} ({where})")
+    one = len(lines) == 1
+    body = (f"{hi}\n\nvi scriviamo in merito {'al nostro ordine' if one else 'ai nostri ordini'} {sup}:\n\n"
+            + "\n".join(lines) + "\n\n"
+            "Non abbiamo ancora ricevuto la vostra conferma. Vi chiediamo gentilmente di confermarci "
+            f"{'la ricezione dell' + chr(39) + 'ordine' if one else 'la ricezione degli ordini'} e la data di consegna prevista, "
+            "rispondendo a questa e-mail senza modificarne l'oggetto.\n\n"
+            "Se avete già risposto, vi preghiamo di scusarci e di ignorare questo messaggio.\n\n"
+            "Cordiali saluti\nUfficio Acquisti – CASA & TE")
+    return body
+
+
+def mark_reminded(st, ids, mail, me=None):
+    """发了催确认：每张单记一条 reminders（谁、什么时候、发给谁）+ 邮件进展（类别 remind，回信能接上）"""
+    at = datetime.now().isoformat(timespec="seconds")
+    ch = []
+    for oid in ids:
+        o = st.orders.get(oid)
+        if o is None:
+            continue
+        rem = list(o.get("reminders") or []) + [{"at": at, "by": me or st.me, "to": list(mail["to"]),
+                                                  "from": mail["from"], "subject": mail["subject"][:160],
+                                                  "mid": mail.get("mid") or ""}]
+        ev = {"k": "remind", "d": datetime.now().strftime("%Y-%m-%d %H:%M"), "s": mail["subject"][:120], "f": mail["from"]}
+        if mail.get("mid"):
+            ev["id"] = mail["mid"]
+        ch.append((oid, {"reminders": rem, "mails": list(o.get("mails") or []) + [ev]}))
     st.set_many(ch, src="mail")
     return len(ch)

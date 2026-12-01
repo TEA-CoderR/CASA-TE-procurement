@@ -1,14 +1,15 @@
 """
 订单跟踪「看板」（2026-11-16 照设计稿 Orders 画板做）：
-  · 五列：待登记 / 已下单 / 已确认 / 已发货 / 已超期，每张单一张卡片（供应商 · 金额 / 门店 · 下单日期 / 一行提示）
+  · 五列：待登记 / 已下单 / 已确认 / 已发货 / 已到货（最近 ARRIVED_DAYS 天到的），每张单一张卡片（供应商 · 金额 / 门店 · 下单日期 / 一行提示）
+  · 超期（发出后 7 个工作日还没到）/ 卡住了的单留在自己那一列，卡片左边一道红边、提示红字（2026-12-01 用户：已超期不单独一列）
   · 右边详情：状态胶囊、供应商、门店 · 下单日期、金额 / 箱数 / 预计到货、按状态的主按钮、进展时间线、订单明细 / 邮件
   · 顶上的本月小卡：已下单 / 预算、每周一根柱子、用了预算的百分比
 业务判断（哪张单放哪一列、提示写什么、时间线走到哪）写成不依赖界面的函数（lane_of / card_hint / timeline / action_of），有测试。
 """
-from datetime import date
+from datetime import date, timedelta
 
 from PySide6.QtCore import Qt, Signal, QRectF, QSize, QPointF
-from PySide6.QtGui import QColor, QPainter, QPen, QFont, QFontMetrics
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QFont, QFontMetrics
 from PySide6.QtWidgets import (QWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QListWidget,
                                QListWidgetItem, QStyledItemDelegate, QStyle, QAbstractItemView, QSizePolicy,
                                QGridLayout, QToolButton, QToolTip, QScrollArea)
@@ -17,47 +18,59 @@ from i18n import tr
 
 # 列：键、名字、颜色 token
 LANES = (("draft", "待登记", "accent"), ("ordered", "已下单", "violet"), ("confirmed", "已确认", "cyan"),
-         ("shipped", "已发货", "ok"), ("late", "已超期", "err"))
+         ("shipped", "已发货", "warn"), ("arrived", "已到货", "ok"))
+ARRIVE_WD = 7             # 和 order_tracking.ARRIVE_WORKDAYS 一样（这里只用来写提示）
+ARRIVED_DAYS = 14         # 「已到货」一列只放最近 14 天到的（更早的在列表里看）
 LANE_TIPS = {
     "draft": "总仓采购 / 门店采购 / DETERSIVO采购生成的订单，还没发给供应商。点一张 →「发送订单邮件」",
     "ordered": "订单发出去了，还没收到供应商确认",
     "confirmed": "供应商确认了，还没发货",
     "shipped": "供应商发货了（收到 DDT）或部分到货，还没全部到",
-    "late": "过了预计到货日还没到，或者卡住了",
+    "arrived": "最近 14 天到货的单。超期 = 发出订单后 7 个工作日还没到，标在各列的卡片上（左边红边）",
 }
 
 
-def lane_of(r):
-    """这张单放哪一列；到货了 / 取消了 / DETERSIVO 手填的不放"""
+def lane_of(r, today=None):
+    """
+    这张单放哪一列；取消的 / DETERSIVO 手填的 / 早就到了的不放。超期、卡住了的按走到哪一步放（2026-12-01 用户：已超期不单独一列）
+    """
     s = r.get("status")
-    if s in ("arrived", "cancel", "deter") or not s:
+    if s in ("cancel", "void", "deter") or not s:
         return None
+    if s == "arrived":
+        arr = r.get("arrived")
+        return "arrived" if arr and arr >= (today or date.today()) - timedelta(days=ARRIVED_DAYS) else None
     if s == "draft":
         return "draft"
-    if r.get("overdue") or s == "stuck":
-        return "late"
     if s in ("shipped", "partial"):
         return "shipped"
+    if s == "stuck":
+        return "shipped" if r.get("shipped") or r.get("arrived") else "confirmed" if r.get("confirmed") else "ordered"
     if s in ("confirmed", "ordered"):
         return s
     return None
+
+
+def is_alert(r):
+    """卡片要标红的：超期了还没到，或者卡住了"""
+    return bool(r.get("overdue") or r.get("status") == "stuck")
+
+
+def remind_text(r):
+    """催过几次：「已催 2 次 · 28/11」，没催过空"""
+    rs = r.get("reminders") or []
+    if not rs:
+        return ""
+    last = str(rs[-1].get("at") or "")[:10]
+    return tr("已催 {0} 次", len(rs)) + (f" · {last[8:10]}/{last[5:7]}" if len(last) == 10 else "")
 
 
 def _dm(d):
     return f"{d:%d/%m}" if d else ""
 
 
-def card_hint(r, today=None):
-    """卡片最下面一行：(文字, 颜色 token)"""
-    today = today or date.today()
-    lane, s = lane_of(r), r.get("status")
-    if lane == "draft":
-        src = {"store_orders": tr("总仓采购"), "store_pdv": tr("门店采购"), "wholesale": tr("DETERSIVO采购")}.get(r.get("origin"))
-        return (tr("{0}生成", src) if src else tr("还没发给供应商")), "muted"
-    if lane == "late":
-        if s == "stuck":
-            return tr("卡住了") + (f" · {r['note']}" if r.get("note") else ""), "err"
-        return tr("超期 {0} 天", r.get("late_by") or 0), "err"
+def _base_hint(r, lane):
+    s = r.get("status")
     bk = r.get("booking") or {}
     if lane in ("shipped", "confirmed") and bk.get("status") in ("requested", "confirmed", "arrived", "unloading"):
         d = str(bk.get("date") or "")
@@ -77,21 +90,47 @@ def card_hint(r, today=None):
         text = tr("邮件已发 · 等确认") if r.get("mails") or r.get("origin") == "mail" else tr("等确认")
         if n >= 1:
             text += tr(" {0} 个工作日", n)
+        rt = remind_text(r)
+        if rt:
+            text += " · " + rt
         lv = r.get("wait_level") or (1 if r.get("pending") else 0)
         return text, ("err" if lv >= 2 else "warn" if lv else "muted")
+    if lane == "arrived":
+        import order_tracking as OT
+        d0, arr = r.get("sent_day") or r.get("date"), r.get("arrived")
+        n = OT.workdays_between(d0, arr) if d0 and arr else None
+        text = tr("到货 {0}", _dm(arr)) + (tr(" · 用了 {0} 个工作日", n) if n is not None else "")
+        late = bool(r.get("due") and arr and arr > r["due"] and not (r.get("expected_manual") and r.get("expected")
+                                                                     and arr <= r["expected"]))
+        return text, ("warn" if late else "muted")
     return "", "muted"
 
 
+def card_hint(r, today=None):
+    """卡片最下面一行：(文字, 颜色 token)。卡住了 / 超期的红字写在前面，后面照样写这一列平时的提示"""
+    lane = lane_of(r, today)
+    if lane == "draft":
+        src = {"store_orders": tr("总仓采购"), "store_pdv": tr("门店采购"), "wholesale": tr("DETERSIVO采购")}.get(r.get("origin"))
+        return (tr("{0}生成", src) if src else tr("还没发给供应商")), "muted"
+    text, tone = _base_hint(r, lane)
+    if r.get("status") == "stuck":
+        return tr("卡住了") + (f" · {r['note']}" if r.get("note") else "") + (f" · {text}" if text else ""), "err"
+    if r.get("overdue"):
+        return tr("超期 {0} 个工作日", r.get("late_by") or 0) + (f" · {text}" if text else ""), "err"
+    return text, tone
+
+
 def lane_sort(lane, rs):
-    """每一列里的顺序：要先处理的在上面"""
+    """每一列里的顺序：要先处理的在上面（卡住了、超期久的最上面）"""
     far = date(9999, 1, 1)
-    if lane == "late":
-        return sorted(rs, key=lambda r: (r.get("status") != "stuck", -(r.get("late_by") or 0)))
     if lane == "draft":
         return sorted(rs, key=lambda r: (r.get("date") or far, r.get("supplier") or ""), reverse=True)
+    if lane == "arrived":
+        return sorted(rs, key=lambda r: (r.get("arrived") or date.min, r.get("supplier") or ""), reverse=True)
+    alert = lambda r: (0 if r.get("status") == "stuck" else 1 if r.get("overdue") else 2, -(r.get("late_by") or 0))
     if lane == "ordered":
-        return sorted(rs, key=lambda r: (r.get("date") or far, r.get("supplier") or ""))
-    return sorted(rs, key=lambda r: (r.get("expected") or far, r.get("supplier") or ""))
+        return sorted(rs, key=lambda r: (alert(r), r.get("date") or far, r.get("supplier") or ""))
+    return sorted(rs, key=lambda r: (alert(r), r.get("expected") or far, r.get("supplier") or ""))
 
 
 def piano_text(r):
@@ -112,7 +151,7 @@ def action_of(r):
         return "confirm", tr("标记供应商已确认")
     if lane == "confirmed":
         return "ship", tr("登记发货")
-    if lane in ("shipped", "late"):
+    if lane == "shipped":
         return "arrive", tr("确认收货")
     return None, ""
 
@@ -159,7 +198,7 @@ def timeline(r, today=None):
             if s == "stuck":
                 out.append((n, tr("卡住了") + (f" · {r['note']}" if r.get("note") else ""), "late"))
             elif r.get("overdue"):
-                out.append((n, tr("已超期 {0} 天 · 还没收到", r.get("late_by") or 0), "late"))
+                out.append((n, tr("超期 {0} 个工作日 · 还没收到", r.get("late_by") or 0), "late"))
             elif s == "partial" and i == 4:
                 out.append((n, tr("部分到货"), "now"))
             elif i == 1:
@@ -259,6 +298,15 @@ class _CardDelegate(QStyledItemDelegate):
         p.setPen(QPen(lane if sel else QColor(_T("accent_ring") if hov else _T("border")), 1))
         p.setBrush(QColor(_T("hover") if (sel or hov) else (_T("surface2") if _dark() else _T("surface"))))
         p.drawRoundedRect(rect, 11, 11)
+        if is_alert(r):                       # 超期 / 卡住了：左边一道红边（2026-12-01 已超期不单独一列，标在卡片上）
+            path = QPainterPath()
+            path.addRoundedRect(rect, 11, 11)
+            p.save()
+            p.setClipPath(path)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(_T("err")))
+            p.drawRect(QRectF(rect.left(), rect.top(), 4, rect.height()))
+            p.restore()
         inner = rect.adjusted(12, 10, -12, -10)
         f1, fn, f2, f3, fd = self._fonts(opt.font)
         amt = _money0(r.get("amount")) if r.get("amount") is not None else "—"
@@ -517,6 +565,10 @@ class OrderDrawer(QFrame):
         top = QHBoxLayout()
         self.chip = QLabel("")
         top.addWidget(self.chip)
+        self.alert = QLabel("")
+        self.alert.setObjectName("DrawerAlert")
+        self.alert.hide()
+        top.addWidget(self.alert)
         top.addStretch()
         self.b_edit = QPushButton(tr("编辑"))
         self.b_edit.setObjectName("Link")
@@ -535,7 +587,7 @@ class OrderDrawer(QFrame):
         bv.addLayout(head)
         g = QGridLayout()
         g.setSpacing(8)
-        self.tiles = []
+        self.tiles, self.tnames = [], []
         for i, name in enumerate((tr("金额"), tr("箱数"), tr("预计到货"))):
             f = QFrame()
             f.setObjectName("DrawerTile")
@@ -544,6 +596,7 @@ class OrderDrawer(QFrame):
             fv.setSpacing(3)
             a = QLabel(name)
             a.setObjectName("TileName")
+            self.tnames.append(a)
             b = QLabel("")
             b.setObjectName("TileVal")
             fv.addWidget(a)
@@ -557,6 +610,12 @@ class OrderDrawer(QFrame):
         self.btn.setCursor(Qt.PointingHandCursor)
         self.btn.clicked.connect(self._act)
         bv.addWidget(self.btn)
+        self.b_remind = QPushButton(tr("发送催确认邮件"))
+        self.b_remind.setMinimumHeight(36)
+        self.b_remind.setCursor(Qt.PointingHandCursor)
+        self.b_remind.clicked.connect(lambda: self.r and self.act.emit(self.r, "remind"))
+        self.b_remind.hide()
+        bv.addWidget(self.b_remind)
         tl = QVBoxLayout()
         tl.setSpacing(10)
         self.tl_title = QLabel(tr("进展 · 邮件自动更新"))
@@ -597,9 +656,18 @@ class OrderDrawer(QFrame):
         if r is None:
             return
         lane = lane_of(r) or ("arrived" if r.get("status") == "arrived" else None)
-        name, tok = next(((n, t) for k, n, t in LANES if k == lane), (tr("已到货"), "ok"))
+        name, tok = next(((n, t) for k, n, t in LANES if k == lane), ("", "muted"))
+        if r.get("status") in ("cancel", "void"):
+            name = "已取消"
+        elif r.get("status") == "deter":
+            name = "DETERSIVO"
         self._tok = tok
-        self.chip.setText(tr(name) if lane in dict((k, 1) for k, _n, _t in LANES) else name)
+        self.chip.setText(tr(name) if name else "")
+        self.chip.setVisible(bool(name))
+        alert = tr("卡住了") if r.get("status") == "stuck" else \
+            tr("超期 {0} 个工作日", r.get("late_by") or 0) if r.get("overdue") else ""
+        self.alert.setText(alert)
+        self.alert.setVisible(bool(alert))
         self.sup.setText(r.get("supplier") or "")
         self.sup.setToolTip(r.get("raw_supplier") or "")
         self.sub.setText(f"{r.get('store_name') or ''} · " + tr("下单") + f" {r['date']:%d/%m/%Y}" if r.get("date")
@@ -610,13 +678,23 @@ class OrderDrawer(QFrame):
         self.tiles[1].setText(f"{float(c):g}" if c not in (None, "") else "—")
         exp = r.get("expected")
         late = bool(r.get("overdue"))
-        self.tiles[2].setText((_dm(exp) + (" · " + tr("已过") if late else "")) if exp else "—")
+        if r.get("status") == "arrived" and r.get("arrived"):
+            self.tnames[2].setText(tr("到货"))
+            self.tiles[2].setText(_dm(r["arrived"]))
+            late = False
+        else:
+            self.tnames[2].setText(tr("预计到货"))
+            self.tiles[2].setText((_dm(exp) + (" · " + tr("已过") if late else "")) if exp else "—")
         self.tiles[2].setProperty("late", late)
-        self.tiles[2].setToolTip(tr("下单日期 + 这家供应商以往到货的天数（中位数）") if exp and not r.get("expected_manual")
+        self.tiles[2].setToolTip(tr("发出订单后第 {0} 个工作日，过了还没到就算超期", ARRIVE_WD) if exp and not r.get("expected_manual")
                                  else tr("手动填的预计到货") if exp else "")
         self.action, label = action_of(r)
         self.btn.setText(label)
         self.btn.setVisible(bool(self.action))
+        rt = remind_text(r)
+        self.b_remind.setVisible(bool(r.get("remind")))
+        self.b_remind.setToolTip(tr("发出 {0} 个工作日还没收到确认：给供应商发一封催确认邮件（回复原来那封订单信，发之前先给你看）",
+                                    r.get("wait_days") or 0) + ("\n" + rt if rt else ""))
         self.tl.set_steps(timeline(r))
         import receipt as RC
         rc = RC.last(r)
@@ -627,7 +705,7 @@ class OrderDrawer(QFrame):
         share_txt = (tr("凑单：") + " · ".join(f"{_OT.STORE_NAMES.get(str(k), k)} €{float(v):,.2f}"
                                                for k, v in sorted(sh.items(), key=lambda kv: str(kv[0])))) \
             if r.get("group") and sh else ""
-        txt = "\n".join(x for x in (piano_text(r), share_txt, (tr("预约卸货：{0}", BA.text(bk)) if bk else ""),
+        txt = "\n".join(x for x in (piano_text(r), share_txt, rt, (tr("预约卸货：{0}", BA.text(bk)) if bk else ""),
                                    (tr("收货：{0}", RC.summary(rc)) if rc else ""), r.get("note") or "") if x)
         self.note.setText(txt)
         self.note.setVisible(bool(txt))
@@ -656,7 +734,9 @@ class OrderDrawer(QFrame):
             f"#DrawerTile {{ background:{_T('surface2')}; border:1px solid {_T('line')}; border-radius:10px; }}"
             f"#TileName {{ font-size:11px; color:{_T('muted')}; }}"
             f"#TileVal {{ font-family:\"{NUM_FONT}\"; font-weight:600; color:{_T('text')}; }}"
-            f"#TileVal[late=\"true\"] {{ color:{_T('err')}; }}")
+            f"#TileVal[late=\"true\"] {{ color:{_T('err')}; }}"
+            f"#DrawerAlert {{ padding:3px 10px; border-radius:11px; font-size:12px; font-weight:600; color:{_T('err')};"
+            f" background:{_T('err_soft')}; }}")
         self.chip.setStyleSheet(f"padding:3px 10px; border-radius:11px; font-size:12px; font-weight:600; color:{c.name()};"
                                 f" background:{rgba(soft)}; border:1px solid {rgba(edge)};")
         self.tl.update()

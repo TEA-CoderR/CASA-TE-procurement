@@ -1025,6 +1025,87 @@ def send_order(settings, st, ids, frm, to, cc, subject, body, files, via="deskto
     return {"mid": mid, "saved": saved, "n": n}
 
 
+def remind_draft(settings, st, oid, now=None):
+    """
+    催确认邮件草稿（不连网）：回复原来那封订单信。发件 = 原信的发件邮箱（不在设置里了就按门店的订单发件邮箱）；
+    收件 = 原信的收件人（不是程序发的单：共享通讯录 / 以前发给这家的地址）；抄送 = 平时一起收订单信的同事；
+    附件 = 订单文件（这台电脑上有的话，默认带上，供应商找不到原信也能看）
+    """
+    from datetime import datetime
+    import mail_client as MC
+    import mail_send as MS
+    import order_tracking as OT
+    o = st.orders.get(oid)
+    if not o:
+        raise RuntimeError(tr("找不到这张单"))
+    if OT.status(o) != "ordered":
+        raise RuntimeError(tr("这张单不是「已下单」（已经确认 / 发货 / 到货 / 取消了），不用催确认"))
+    if MS.is_deter(o):
+        raise RuntimeError(tr("DETERSIVO 批发商的单不要确认信，不用催"))
+    ids = MS.remind_ids(st, oid)
+    stores = MS.stores_of(st, ids)
+    accs = MC.accounts(settings)
+    if not accs:
+        raise RuntimeError(tr("还没设置邮箱（系统设置 → 邮箱）"))
+    own = {a["address"].lower() for a in accs}
+    hist = _sent_history(st, own)
+    sent = o.get("sent") or {}
+    supplier = str(o.get("supplier") or "")
+    acc = next((a for a in accs if a["address"].lower() == str(sent.get("from") or "").lower()), None) or \
+        MS.sender_for(stores, accs, settings)
+    if acc is None:
+        raise RuntimeError(tr("没有能用的发件邮箱（系统设置 → 邮箱 → 订单发件邮箱）"))
+    to = [a for a in (sent.get("to") or []) if MS.valid_address(a)]
+    to_src = "sent" if to else ""
+    if not to:
+        to, to_src = MS.recipients(st, supplier, hist)
+    cc = [a for a in MS.usual_cc(hist) if a.lower() not in {x.lower() for x in to}]
+    body = MS.compose_reminder(supplier, [(k, st.orders[k]) for k in ids], now=now)
+    files = []
+    f = str(o.get("file") or "").strip()
+    if f:
+        files.append((f, MS.attachment_name(MS.remind_subject(o, oid, supplier).split(":", 1)[1].strip(), f), os.path.exists(f)))
+    wd = OT.workdays_between(OT.sent_day(o), (now or datetime.now()).date())
+    return {"ids": ids, "stores": stores, "supplier": supplier, "from": acc["address"], "accounts": accs,
+            "to": to, "to_src": to_src, "cc": cc, "subject": MS.remind_subject(o, oid, supplier), "body": body,
+            "files": files, "reply_to": sent.get("mid") or "", "wait_days": wd,
+            "nos": {k: (st.orders[k].get("no") or MS.order_no(k, st.orders[k])) for k in ids},
+            "reminders": list(o.get("reminders") or []),
+            "amount": sum(float((st.orders.get(k) or {}).get("amount") or 0) for k in ids)}
+
+
+def send_reminder(settings, st, ids, frm, to, cc, subject, body, files, reply_to=None, via="desktop",
+                  smtp_factory=None, imap_factory=None):
+    """发催确认邮件 → 每张单记下催过（reminders + 邮件进展），记审计日志。不改订单状态。发信失败抛错，什么都不改"""
+    import mail_client as MC
+    import mail_send as MS
+    ids = [k for k in ids if k in st.orders]
+    if not ids:
+        raise RuntimeError(tr("找不到这张单"))
+    to = [a.strip() for a in to if a.strip()]
+    cc = [a.strip() for a in cc if a.strip()]
+    bad = [a for a in to + cc if not MS.valid_address(a)]
+    if not to or bad:
+        raise RuntimeError(tr("收件人不对：{0}", ", ".join(bad) or tr("没填")))
+    accs = MC.accounts(settings)
+    acc = next((a for a in accs if a["address"].lower() == (frm or "").lower()), None)
+    if acc is None:
+        raise RuntimeError(tr("发件邮箱不在设置里：{0}", frm))
+    pw = mail_password(acc["address"])
+    if not pw:
+        raise RuntimeError(tr("{0} 还没填密码（系统设置 → 邮箱）", acc["address"]))
+    for p, _n in files:
+        if not os.path.exists(p):
+            raise RuntimeError(tr("附件找不到：{0}", p))
+    msg = MS.build(acc["address"], to, cc, subject, body, files, reply_to=reply_to or None)
+    mid, saved = MS.send(acc, pw, msg, smtp_factory=smtp_factory, imap_factory=imap_factory)
+    n = MS.mark_reminded(st, ids, {"to": to, "from": acc["address"], "subject": subject, "mid": mid})
+    audit(st.me, via, "send_reminder", {"ids": ids, "from": acc["address"], "to": to, "cc": cc, "subject": subject,
+                                        "files": [n_ for _p, n_ in files], "reply_to": reply_to or ""},
+          {"message_id": mid, "saved_in_sent": saved, "orders": n})
+    return {"mid": mid, "saved": saved, "n": n}
+
+
 def _check_attachments(files):
     """
     发信前最后一道检查（2026-11-22：发出去的单里多了以前比价留下的 93 行、€2,889）：DETERSIVO 订单文件里有
