@@ -286,6 +286,22 @@ def test_volantino_department_for_scanner_groups():
     assert SC.volantino_rows(res, {"345674": "CAPELLI"})[1][0][7] == "CAPELLI"
 
 
+def test_volantino_departments_query_runs(monkeypatch):
+    """2026-12-01：vol_departments 把 _chunks 的（编号, 占位符）当成一项 → int(list) 报错，部门一直没发出去（扫码枪不分组）"""
+    import pandas as pd
+    import reorder_service as R
+    got = []
+    def fake(q, db, params, **k):
+        got.append((q.count("%s"), params))
+        return pd.DataFrame([{"c": 345674, "cat": "CURA PERSONE", "sub": "CAPELLI - SHAMPOO"},
+                             {"c": 179132, "cat": "DETERSIVI E CURACASA", "sub": None}])
+    monkeypatch.setattr(R, "read_sql_retry", fake)
+    logs = []
+    out = SC.vol_departments(object(), ["345674", "179132", "x", None], log=logs.append)
+    assert out == {"345674": "CAPELLI", "179132": "DETERSIVI E CURACASA"} and not logs
+    assert got == [(2, (179132, 345674))]
+
+
 def test_volantino_computed_before_departments_gets_them_on_publish(tmp_path, monkeypatch):
     """2026-11-30：这一期是加部门以前算的（每行 7 项）→ 发布时按条码补部门、存回去；已经有的不再查"""
     import reorder_service as R

@@ -1172,13 +1172,12 @@ def vol_departments(db, codes, log=print):
     out = {}
     codes = sorted({str(c).strip() for c in codes if str(c or "").strip().isdigit()}, key=int)
     try:
-        for chunk in _chunks(codes, 1000):
-            ph = ",".join(["%s"] * len(chunk))
+        for chunk, ph in _chunks(codes, 1000):        # _chunks 给的是（编号, 占位符）两项：以前当成一项 → int(list) 报错、部门一直是空的
             df = R.read_sql_retry(
                 "SELECT p.CodArticolo AS c, c1.Descrizione AS cat, c2.Descrizione AS sub FROM prodotti p "
                 "LEFT JOIN categorie c1 ON p.Categoria = c1.Categorie AND (c1.SottoCategorie IS NULL OR c1.SottoCategorie = 0) "
                 "LEFT JOIN categorie c2 ON p.Sottocategoria = c2.SottoCategorie AND p.Categoria = c2.Categorie "
-                f"WHERE p.CodArticolo IN ({ph})", db, tuple(int(c) for c in chunk))
+                f"WHERE p.CodArticolo IN ({ph})", db, tuple(chunk))
             for r in df.to_dict("records"):
                 d = dept_name(r.get("cat"), r.get("sub"))
                 if d:
