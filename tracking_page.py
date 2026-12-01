@@ -29,6 +29,7 @@ class _Sig(QObject):
     done = Signal(object)
     exported = Signal(object)
     transit = Signal(object)
+    file_changes = Signal(object)
     files = Signal(object)
     bookings = Signal(object)
     loaded = Signal(object)
@@ -418,6 +419,8 @@ class TrackingPage:
         self.sig.done.connect(self._sync_done)
         self.sig.exported.connect(self._export_done)
         self.sig.transit.connect(self._transit_done)
+        self.sig.file_changes.connect(self._file_changes_done)
+        self._fc_busy = False
         self.sig.files.connect(self._files_done)
         self.sig.bookings.connect(self._bookings_done)
         self.sig.loaded.connect(self._badge_loaded)
@@ -486,6 +489,14 @@ class TrackingPage:
         head.addWidget(seg)
         self.btn_sync = QPushButton(tr("同步 Excel"))       # 按钮不摆出来：点左边的同步状态 = 马上同步（状态文字照它更新）
         self.btn_sync.hide()
+        from erp_widgets import CountButton
+        self.btn_files = CountButton(tr("订单文件改动"), 0, tone="warn")      # 2026-12-01：同事在 Excel 里改了订单文件 → 同步回来
+        self.btn_files.setMinimumHeight(36)
+        self.btn_files.setToolTip(tr("总仓采购生成的订单文件有人在 Excel 里改过（箱数，或者汇总文件里把直送改成 BMS / BMS 改成直送）："
+                                     "看改了什么、同步进程序，重新生成要发的文件"))
+        self.btn_files.clicked.connect(self.open_file_changes)
+        self.btn_files.hide()
+        head.addWidget(self.btn_files)
         self.btn_mail = QPushButton(tr("邮件核对"))
         self.btn_mail.setMinimumHeight(36)
         self.btn_mail.setToolTip(tr("读所有邮箱最近 21 天的信头（只读，不读正文、不改已读），看哪些单发了订单 / 供应商确认了 / 发货了，"
@@ -906,6 +917,7 @@ class TrackingPage:
         self._update_src()
         self.update_view()
         self._start_transit()
+        self._check_file_changes()
         if self.page.isVisible():
             QTimer.singleShot(0, self._tidy_drafts)
 
@@ -1255,6 +1267,61 @@ class TrackingPage:
                 self.sig.transit.emit((None, str(e)))
         threading.Thread(target=work, daemon=True).start()
 
+    # ---------- 订单文件改动（2026-12-01 用户：同事会去订单文件里改内容，要能同步回来） ----------
+    def _check_file_changes(self):
+        """后台看最近生成的订单文件有没有在 Excel 里存过（只看修改时间），有就亮「订单文件改动」"""
+        if self._fc_busy or self.st is None:
+            return
+        self._fc_busy = True
+        st = self.st
+
+        def work():
+            try:
+                import commands as CMD
+                self.sig.file_changes.emit(CMD.order_file_changes(st))
+            except Exception:
+                self.sig.file_changes.emit([])
+        threading.Thread(target=work, name="file-changes", daemon=True).start()
+
+    def _file_changes_done(self, items):
+        self._fc_busy = False
+        self._fc_items = items or []
+        self.btn_files.set_count(len(self._fc_items))
+        self.btn_files.setVisible(bool(self._fc_items))
+
+    def open_file_changes(self):
+        items = getattr(self, "_fc_items", None) or []
+        if not items or self.st is None:
+            return
+        from erp_widgets import BusyDialog
+        import commands as CMD
+        st = self.st
+        res, err = BusyDialog.run(self.win, tr("订单文件改动"), tr("正在读 {0} 家供应商的订单文件…", len(items)),
+                                  lambda: CMD.order_file_scan(st, [x["meta"] for x in items]))
+        if err:
+            QMessageBox.warning(self.win, tr("订单文件改动"), tr("订单文件读不了：{0}", err))
+            return
+        from order_resync_dialog import OrderResyncDialog
+
+        def done(results):
+            self.load()
+            self._check_file_changes()
+            undos = [out["undo"] for _sup, out in results]
+            if not undos:
+                return
+
+            def back():
+                try:
+                    CMD.order_file_sync_undo(self.st, undos)
+                    self.load()
+                    self._check_file_changes()
+                    self.win.show_toast(tr("已撤销：订单文件和订单跟踪都改回同步之前"))
+                except Exception as e:
+                    self.win.show_toast(tr("撤销没成功：{0}", e))
+            self.win.show_toast(tr("✓ {0} 家供应商的订单文件已同步，要发的文件已重新生成", len(undos)), 12000,
+                                action=(tr("撤销"), back))
+        OrderResyncDialog(self, res, on_done=done).exec()
+
     def _transit_done(self, payload):
         res, err = payload
         self._transit_busy = False
@@ -1269,6 +1336,27 @@ class TrackingPage:
 
     def send_order(self, r):
         from send_order_dialog import open_send
+        # 2026-12-01：这家供应商这次的订单文件有人在 Excel 里改过、还没同步 → 先问（发出去的就是改过的文件，程序里的金额对不上）
+        f = os.path.normcase(str(r.get("file") or ""))
+        fc = next((x for x in getattr(self, "_fc_items", None) or []
+                   if f and os.path.dirname(f) == os.path.normcase(os.path.dirname(os.path.dirname(x["meta"])))
+                   and OT.sup_key(x["supplier"]) == OT.sup_key(r.get("supplier"))), None)
+        if fc is not None:
+            box = QMessageBox(self.win)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle(tr("发送此订单"))
+            box.setText(tr("{0} 的订单文件有人在 Excel 里改过，还没同步进程序", fc["supplier"]))
+            box.setInformativeText(tr("先同步：程序按改好的内容重新生成要发的文件，订单跟踪的金额 / 去向跟着改。\n照样发：发的是现在的文件，程序里的金额可能对不上。"))
+            b_sync = box.addButton(tr("先同步"), QMessageBox.AcceptRole)
+            b_send = box.addButton(tr("照样发"), QMessageBox.DestructiveRole)
+            box.addButton(tr("取消"), QMessageBox.RejectRole)
+            box.setDefaultButton(b_sync)
+            box.exec()
+            if box.clickedButton() is b_sync:
+                self.open_file_changes()
+                return
+            if box.clickedButton() is not b_send:
+                return
 
         def done(info):
             self.refresh()

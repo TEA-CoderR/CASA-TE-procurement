@@ -666,6 +666,10 @@ class SettingsPage:
         b.clicked.connect(self.pick_sync)
         r.addWidget(self.sync_edit, 1)
         r.addWidget(b)
+        b2 = QPushButton(tr("检查订单文件"))
+        b2.setToolTip(tr("订单跟踪里有没有只在这台电脑上、不在同步文件夹里的订单文件（同事打不开）；有就可以搬到同步文件夹"))
+        b2.clicked.connect(lambda: self.win.check_stray_files(quiet=False))
+        r.addWidget(b2)
         v2.addLayout(r)
         import sync_paths as SP
         self.sync_rows = {}
@@ -861,9 +865,11 @@ class SettingsPage:
         import sync_paths as SP
         root = SP.root(self.settings)
         bad = [tr(x["label"]) for x in SP.status(self.settings) if not x["ok"]]
+        outs = [tr(x["label"]) for x in SP.outside(self.settings)]
         self.conn_rows["share"].set(root or tr("还没找到"),
-                                    (tr("找不到：{0}", "、".join(bad)) if bad else tr("已连接")) if root else tr("未设置"),
-                                    "warn" if (root and bad) else ("ok" if root else "err"))
+                                    (tr("找不到：{0}", "、".join(bad)) if bad else
+                                     tr("不在同步文件夹：{0}", "、".join(outs)) if outs else tr("已连接")) if root else tr("未设置"),
+                                    "warn" if (root and (bad or outs)) else ("ok" if root else "err"))
         import booking_api as BA
         on = BA.ready(self.settings)
         self.conn_rows["booking"].set(BA.base_url(self.settings).replace("https://", ""), tr("已连接") if on else tr("未设置"),
@@ -1021,6 +1027,7 @@ class SettingsPage:
                                                          "要选的是 SynologyDrive\\SynologyDrive 那一层。"))
             return
         changed = SP.apply(self.settings, new_root=f, force=True)
+        SP.set_root(SP.root(self.settings))
         save_settings(self.settings)
         self.refresh()
         self.win.show_toast(tr("✓ 同步文件夹已更改：{0} 项跟着换了", max(0, len([c for c in changed if c != "sync_root"]))))
@@ -1054,8 +1061,12 @@ class SettingsPage:
             shown = p[len(r):].lstrip("\\/") if (r and not x["own"] and p.lower().startswith(r.lower())) else p
             pl.setText(shown or "—")
             pl.setToolTip(p)
+            out_ = r and x["ok"] and x["key"] in SP.SHARED_KEYS and not SP.inside(p, r)
             if not x["ok"]:
                 set_chip(st, tr("找不到"), "err")
+            elif out_:                        # 2026-12-01：生成的订单文件别的电脑看不到
+                set_chip(st, tr("不在同步文件夹"), "err")
+                st.setToolTip(tr("这台电脑生成的订单文件不会同步，别的同事打不开。点「恢复」改回同步文件夹里的"))
             elif x["own"]:
                 set_chip(st, tr("单独设置"), "accent")
             else:

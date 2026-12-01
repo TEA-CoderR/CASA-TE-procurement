@@ -2202,19 +2202,24 @@ def write_plans(results, out_root, date_tag=None, on_file=None, calc=None, image
                     shares = None
                     break
             written.append((p, sc["name"], BMS, b["colli"], b["amount"], b["status"], sc["path"], members, shares))
+        # 汇总文件一律生成（2026-12-01 用户：同事在订单文件里改内容、直送改 BMS → 汇总页门店名上面改去向，程序同步回来；
+        # 以前只有一个去向时不生成，那就没地方改去向了）
         p = os.path.join(folder, f"{SUMMARY_PREFIX}{safe}_{date_tag}.xlsx")
-        if len(direct) + (1 if b else 0) < 2:
-            if os.path.exists(p):              # 重新配货后只剩一个去向：以前的汇总文件删掉，免得对不上
-                try:
-                    os.remove(p)
-                except OSError:
-                    pass
-        else:
-            allp = {sid: st["lines"] for sid, st in direct}
-            for sid, ln in ((b or {}).get("per_store") or {}).items():
-                allp[sid] = ln
-            write_order_file(sc, allp, p, extra, heads, marks=marks)
-            _slim(p, _is_data_sheet, image_url)
+        allp = {sid: st["lines"] for sid, st in direct}
+        for sid, ln in ((b or {}).get("per_store") or {}).items():
+            allp[sid] = ln
+        write_order_file(sc, allp, p, extra, heads, marks=marks)
+        _slim(p, _is_data_sheet, image_url)
+        try:                                   # 记下程序写进去的（同步文件夹里，哪台电脑都能核对人手改了什么）
+            import order_resync
+            order_resync.save_generated(folder, sc, date_tag, p,
+                                        {sid: w[0] for w in written if w[6] == sc["path"]
+                                         for sid in ([BMS] if w[2] == BMS else
+                                                     [k for k, n in STORE_SHEETS.items() if n == w[2]])},
+                                        direct, b)
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning("订单文件记录没写成 %s：%s", sc["name"], e)
     return written
 
 
