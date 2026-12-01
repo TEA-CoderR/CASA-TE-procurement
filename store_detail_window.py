@@ -7,12 +7,12 @@ import math
 import os
 from datetime import datetime
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QFont
+from PySide6.QtCore import Qt, QTimer, Signal, QObject, QEvent
+from PySide6.QtGui import QColor, QFontMetrics, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QSizePolicy, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton, QComboBox,
                                QLineEdit, QFrame, QTableWidgetItem, QAbstractItemView, QHeaderView, QButtonGroup,
                                QScrollArea, QFileDialog, QMessageBox, QMenu, QDialog, QCheckBox, QProgressBar,
-                               QStyledItemDelegate, QSpinBox, QAbstractSpinBox)
+                               QStyledItemDelegate, QSpinBox, QAbstractSpinBox, QSlider, QApplication)
 
 from i18n import tr
 from settings import save_settings
@@ -49,16 +49,102 @@ ALL = "__all__"
 # 2026-11-03 加了 37 在途箱数（已经订了、还没到货的箱数，order_record；用户同一天定：从建议量里扣，store_orders.apply_transit），放在库存够卖后面
 # 2026-11-26（用户：订单表效果一般，还是改列表，把订单文件里平时看的列放前面）加了 38 NO. · 39 Qtà Ordine ·
 #   40 ULT. ARRIVO · 41 QTA ULT. ARR. · 42 ULT. VENDITA；前面一段照订单文件那一页的顺序、表头照文件写，后面是程序的
-_ORDER = [1, 38, 3, 36, 4, 5, 12, 16, 39, 13, 17, 6, 40, 41, 42, 22, 7, 8, 9, 10, 18,
+# 2026-12-01 加了 43 图片（Immagine）：和订单文件一样单独一列放在前面（以前画在条码格子左边）
+_ORDER = [1, 38, 43, 3, 36, 4, 5, 12, 16, 39, 13, 17, 6, 40, 41, 42, 22, 7, 8, 9, 10, 18,
           15, 2, 33, 37, 32, 11, 20, 19, 35, 0, 34, 14, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31]
 TRANSIT_K = 37
 NO_K, QTA_K, ARR_K, ARRQ_K, SALE_K = 38, 39, 40, 41, 42
+IMG_K = 43
+# 缩放（像 Excel，2026-12-01 用户：订货明细要能放大缩小）：100% 时正文 / 表头字号、小图大小（像素）
+ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.6, 1.6, 0.1
+FONT0, HEAD0, THUMB0 = 13, 12, 36
 _LAYOUT_VER = 6           # 改了默认顺序就加 1：用户以前拖过的顺序作废一次，换成新的默认顺序
 _EXTRA = list(range(22, 32))
 TRANSFER_COL_K, CHANGE_COL_K, REASON_COL_K = 33, 34, 35
 # 默认只显示审核要看的：门店 供应商 名称 判断 | 原建议 订货箱数 调货 | 金额 本店库存 库存够卖 订后够卖
 # （原因放在「判断」的鼠标提示里；其他列在「更多 → 显示哪些列」里打开）
 _DEFAULT_HIDDEN = [0, 34, 14, 21, 23, 20, 19, 35, 24, 25, 26, 27, 28, 29, 30, 31]
+
+
+def _edit_tip():
+    return tr("点 − / ＋ 改 1 箱，双击直接输入，0 = 不订。像 Excel：选中一行直接打数字就是改这一行的箱数，回车跳到下一行；"
+              "选好几行按 Delete 清零，Ctrl+V 从 Excel 粘贴一列箱数，Ctrl+Z 撤销")
+
+
+def parse_boxes(text):
+    """
+    从 Excel 复制来的一列箱数 → [箱数]（每行取第一格；空格子 = 0）。
+    有一格不是 0 或正整数就整个不要：抛 ValueError(第几行, 原文)，不粘半截
+    """
+    lines = str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    while lines and not lines[-1].strip():
+        lines.pop()                              # Excel 复制的最后带一个换行
+    out = []
+    for k, line in enumerate(lines):
+        cell = line.split("\t")[0].strip().replace("\u00a0", "").replace(" ", "")
+        if not cell:
+            out.append(0)
+            continue
+        try:
+            v = float(cell.replace(",", "."))
+        except ValueError:
+            raise ValueError(k + 1, cell)
+        if v < 0 or v != int(v):
+            raise ValueError(k + 1, cell)
+        out.append(int(v))
+    return out
+
+
+def big_boxes(n, pack, price, sugg):
+    """
+    粘贴 / 批量改的箱数要不要先让人看一眼（合理性检查，2026-11-22 准则）：
+    这一行金额 ≥ €1,000，或者箱数 ≥ 10 且是建议的 3 倍以上（常见错：把件数当箱数粘进来）。返回原因，没问题返回空字符串
+    """
+    from order_check import BIG_LINE_EUR
+    amt = n * float(pack or 1) * float(price or 0)
+    if amt >= BIG_LINE_EUR:
+        return tr("金额 €{0:,.0f}", amt)
+    if n >= 10 and n >= 3 * max(1.0, float(sugg or 0)):
+        return tr("{0:g} 箱，建议 {1:g} 箱", n, sugg or 0)
+    return ""
+
+
+class _ExcelKeys(QObject):
+    """
+    订货明细表格的键盘（像 Excel，2026-12-01 用户：同事喜欢在 Excel 里改）：
+      选中一行直接打数字 = 改这一行的订货箱数；回车跳到下一行（委托的 closeEditor 那边处理）；
+      Delete / Backspace = 选中的行清零；Ctrl+V = 从当前行往下粘贴一列箱数；Ctrl+Z = 撤销上一次改的箱数
+    """
+
+    def __init__(self, win):
+        super().__init__(win.table)
+        self.win = win
+
+    def eventFilter(self, obj, e):
+        w = self.win
+        if e.type() != QEvent.KeyPress or w._loading or not w.detail:
+            return False
+        t = w.table
+        if t.state() == QAbstractItemView.EditingState:
+            return False                                  # 正在格子里打字：交给编辑框
+        if e.matches(QKeySequence.Paste):
+            w.paste_boxes()
+            return True
+        if e.matches(QKeySequence.Undo):
+            w.undo_boxes()
+            return True
+        mods = e.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)
+        if e.key() in (Qt.Key_Delete, Qt.Key_Backspace) and not mods:
+            w.clear_boxes()
+            return True
+        txt = e.text()
+        if txt and txt.isdigit() and not mods:
+            r = t.currentRow()
+            if r >= 0 and t.currentColumn() != EDIT_COL:
+                t.setCurrentCell(r, EDIT_COL)             # 跳到这一行的「Colli」，这个键照常交给表格 → 进编辑、打进这个数字
+        return False
+
+
 VERDICT_TOKEN = {"transfer": "ok", "more": "accent", "less": "warn", "none": "faint", "same": "text", "nodb": "err"}
 
 
@@ -726,33 +812,39 @@ class DetailWindow(ToolWindow):
                                                "MEDIA MENS.", tr("需求（件）")] + [f"GIA.{i}" for i in range(6)] +
                                               ["GIA-period", "period_sales", tr("到货后够卖（天）"),
                                                tr("调货"), tr("变化（箱）"), tr("原因"), "Codice Fornitore", tr("在途箱数"),
-                                               "NO.", "Qtà Ordine", "ULT. ARRIVO", "QTA ULT. ARR.", "ULT. VENDITA"]),
+                                               "NO.", "Qtà Ordine", "ULT. ARRIVO", "QTA ULT. ARR.", "ULT. VENDITA",
+                                               "Immagine"]),
                                         numeric_cols=[_col(k) for k in list(range(6, 18)) + [19, 20, 21, 32, 34, 37, 38, 39, 41]
                                                       + _EXTRA])
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed |
                                    QAbstractItemView.AnyKeyPressed)
         self.table.setFocusPolicy(Qt.StrongFocus)
-        import product_images as PI
-        self.table.verticalHeader().setDefaultSectionSize(PI.row_height(self.page.settings))
-        hh = self.table.horizontalHeader()
+        # 像 Excel：可以选好几行（Shift / Ctrl），Delete 清零、Ctrl+V 粘贴一列箱数
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        from erp_widgets import WrapHeader
+        hh = WrapHeader.install(self.table)          # 列名放不下自动分行（最多 3 行）
         hh.setSectionResizeMode(QHeaderView.Interactive)
         hh.setStretchLastSection(False)
-        import product_images as PI          # 条码那一格左边放商品小图（只下载看得见的行）
-        self.table.setItemDelegateForColumn(_col(4), PI.ThumbDelegate(self.table, _col(4), None, self.page.settings))
-        for c, wd in enumerate(_perm((130, 92, 84, 80, PI.thumb_size(self.page.settings) + 120, 270, 70, 50, 50, 50, 50, 70, 66, 62, 70, 66, 76, 80, 46, 46, 60, 70,
-                                      56, 56, 54, 54, 54, 54, 54, 54, 80, 86, 96, 190, 110, 380, 110, 60,
-                                      50, 76, 92, 92, 92))):
+        import product_images as PI          # 图片单独一列（和订单文件一样放在前面），只下载看得见的行
+        self._images = bool(self.page.settings.get("show_images", True))
+        self.thumb = PI.ThumbDelegate(self.table, _col(4), THUMB0, self.page.settings) if self._images else None
+        if self.thumb is not None:
+            self.table.setItemDelegateForColumn(_col(IMG_K), self.thumb)
+        self._zoom = 1.0
+        for c, wd in enumerate(_perm((130, 104, 84, 76, 132, 270, 56, 50, 50, 50, 50, 62, 56, 62, 62, 66, 76, 72, 46, 46, 56, 56,
+                                      56, 56, 54, 54, 54, 54, 54, 54, 70, 76, 80, 160, 110, 380, 96, 56,
+                                      46, 60, 88, 66, 88, THUMB0 + 10))):
             hdr = self.table.horizontalHeaderItem(c)
-            need = hh.fontMetrics().horizontalAdvance(hdr.text() if hdr else "") + 26
+            need = hh.word_width(hdr.text() if hdr else "")       # 最长的一个词放得下就行，其余的分行
             self.table.setColumnWidth(c, max(wd, need))
         self.table.horizontalHeaderItem(EDIT_COL).setText("Colli ✎")
-        for k, tip in ((38, tr("订单文件里的编号")), (3, tr("商品编号")), (4, tr("条码")), (5, tr("名称")),
+        for k, tip in ((38, tr("订单文件里的编号")), (IMG_K, tr("商品图片：鼠标停在图上看大图，双击看商品详情")), (3, tr("商品编号")), (4, tr("条码")), (5, tr("名称")),
                        (12, tr("每箱件数")), (39, tr("订几件 = 订货箱数 × 每箱件数")), (13, tr("件价")),
                        (17, tr("金额")), (6, tr("本店库存")), (40, tr("最后一次到货的日期")),
                        (41, tr("最后一次到货的件数")), (42, tr("最后一次卖出的日期")), (18, tr("销量等级")),
                        (7, tr("近 30 天销量")), (8, tr("近 60 天销量")), (9, tr("近 90 天销量")), (10, tr("近 180 天销量"))):
             self.table.horizontalHeaderItem(_col(k)).setToolTip(tip)
-        self.table.horizontalHeaderItem(EDIT_COL).setToolTip(tr("点 − / ＋ 改 1 箱，双击直接输入，0 = 不订"))
+        self.table.horizontalHeaderItem(EDIT_COL).setToolTip(_edit_tip())
         self.table.horizontalHeaderItem(_col(18)).setToolTip(tr("销量等级：A 卖得快，B 一般，C 卖得慢"))
         self.table.horizontalHeaderItem(_col(15)).setToolTip(tr("系统按销量和库存算出来的箱数（调货、手动改之前），和「订货箱数」对比"))
         self.table.horizontalHeaderItem(DEC_COL).setToolTip(
@@ -809,7 +901,13 @@ class DetailWindow(ToolWindow):
                                       (tr("显示哪些列…"), lambda: self.cols.menu(self.hf.last_pos))])
         self.table.itemChanged.connect(self._cell_edited)
         from erp_widgets import StepperDelegate     # 订货箱数：− / ＋ 点一下改 1 箱（2026-11-07 用户）
-        StepperDelegate.install(self.table, EDIT_COL)
+        self._stepper = StepperDelegate.install(self.table, EDIT_COL)
+        self._stepper.closeEditor.connect(self._editor_closed)       # 回车：跳到下一行（像 Excel）
+        self._undo = []               # 改箱数的撤销记录：[[(明细下标, 原来的箱数), …], …]
+        self._batch = False
+        self._keys = _ExcelKeys(self)
+        self.table.installEventFilter(self._keys)
+        self.table.viewport().installEventFilter(self)              # Ctrl + 滚轮缩放
         self.table.currentCellChanged.connect(lambda r, c, pr, pc: self._select_row(r))
         mid.addWidget(self.table, 1)
         mid.addWidget(self._build_drawer())
@@ -848,8 +946,232 @@ class DetailWindow(ToolWindow):
         self._urgent_undo = None
         sh.addWidget(self.b_urgent_undo)
         sh.addWidget(self.b_urgent)
+        self.b_undo = QPushButton(tr("撤销"))
+        self.b_undo.setObjectName("Link")
+        self.b_undo.setToolTip(tr("撤销上一次改的箱数（Ctrl+Z）"))
+        self.b_undo.clicked.connect(self.undo_boxes)
+        self.b_undo.hide()
+        sh.insertWidget(2, self.b_undo)
+        # 右下角：详情栏开关 + 缩放（和 Excel 右下角一样）
+        self._zoom_box = QWidget()
+        zh = QHBoxLayout(self._zoom_box)
+        zh.setContentsMargins(12, 0, 0, 0)
+        zh.setSpacing(6)
+        self.b_drawer = QPushButton(tr("详情栏"))
+        self.b_drawer.setCheckable(True)
+        self.b_drawer.setToolTip(tr("右边的商品详情栏：关掉后表格更宽，一屏看更多列"))
+        self.b_drawer.toggled.connect(self._toggle_drawer)
+        zh.addWidget(self.b_drawer)
+        zh.addSpacing(6)
+        b_out, b_in = QPushButton("−"), QPushButton("+")
+        for b in (b_out, b_in):
+            b.setFixedSize(28, 26)
+            b.setStyleSheet("QPushButton { padding: 0; min-height: 0; font-size: 15px; font-weight: 600; }")
+            b.setCursor(Qt.PointingHandCursor)
+        b_out.setToolTip(tr("缩小（Ctrl −，或按住 Ctrl 滚滚轮）"))
+        b_in.setToolTip(tr("放大（Ctrl +，或按住 Ctrl 滚滚轮）"))
+        b_out.clicked.connect(lambda: self.zoom_by(-ZOOM_STEP))
+        b_in.clicked.connect(lambda: self.zoom_by(ZOOM_STEP))
+        self.zoom_slider = QSlider(Qt.Horizontal)
+        self.zoom_slider.setRange(int(ZOOM_MIN * 100), int(ZOOM_MAX * 100))
+        self.zoom_slider.setSingleStep(10)
+        self.zoom_slider.setPageStep(10)
+        self.zoom_slider.setFixedWidth(100)
+        self.zoom_slider.setValue(100)
+        self.zoom_slider.valueChanged.connect(lambda val: self.zoom_to(val / 100.0))
+        self.zoom_lbl = QPushButton("100%")
+        self.zoom_lbl.setFixedSize(54, 26)
+        self.zoom_lbl.setStyleSheet("QPushButton { padding: 0; min-height: 0; }")
+        self.zoom_lbl.setCursor(Qt.PointingHandCursor)
+        self.zoom_lbl.setToolTip(tr("点一下回到 100%（Ctrl 0）"))
+        self.zoom_lbl.clicked.connect(lambda: self.zoom_to(1.0))
+        for x in (b_out, self.zoom_slider, b_in, self.zoom_lbl):
+            zh.addWidget(x)
+        sh.addWidget(self._zoom_box)
+        self._list_tools.append(self._zoom_box)
         v.addWidget(sb)
+        for seq, fn in ((QKeySequence.ZoomIn, lambda: self.zoom_by(ZOOM_STEP)), ("Ctrl+=", lambda: self.zoom_by(ZOOM_STEP)),
+                        (QKeySequence.ZoomOut, lambda: self.zoom_by(-ZOOM_STEP)), ("Ctrl+0", lambda: self.zoom_to(1.0))):
+            sc_ = QShortcut(QKeySequence(seq), self.table)
+            sc_.setContext(Qt.WidgetWithChildrenShortcut)
+            sc_.activated.connect(fn)
+        _apply = self.cols.apply                      # 藏 / 显示图片列时行高跟着变
+        self.cols.apply = lambda: (_apply(), self._apply_rows())
+        show = self.page.cfg.get("detail_drawer", True)
+        self.b_drawer.setChecked(bool(show))
+        self.drawer.setVisible(bool(show))
+        self._apply_zoom(float(self.page.cfg.get("detail_zoom") or 1.0), scale_cols=False)
         self.set_view(self._view, save=False)
+
+    # ---------- 缩放（像 Excel）/ 详情栏开关 ----------
+    def eventFilter(self, obj, e):
+        if obj is self.table.viewport() and e.type() == QEvent.Wheel and e.modifiers() & Qt.ControlModifier:
+            d = e.angleDelta().y()
+            if d:
+                self.zoom_by(ZOOM_STEP if d > 0 else -ZOOM_STEP)
+            return True
+        return super().eventFilter(obj, e)
+
+    def zoom_by(self, d):
+        self.zoom_to(self._zoom + d)
+
+    def zoom_to(self, z):
+        z = round(max(ZOOM_MIN, min(ZOOM_MAX, z)), 2)
+        if abs(z - self._zoom) < 1e-6:
+            return
+        self._apply_zoom(z)
+        self.page.cfg["detail_zoom"] = z
+        self._col_timer.start()                       # 列宽跟着变了：和列宽一起记下来
+
+    def _apply_zoom(self, z, scale_cols=True):
+        """字号、表头、小图、行高按比例；列宽跟着放大缩小（记的是缩放后的列宽，重开程序不会再乘一次）"""
+        t = self.table
+        ratio = z / self._zoom if self._zoom else 1.0
+        self._zoom = z
+        hh = t.horizontalHeader()
+        if scale_cols and abs(ratio - 1) > 1e-6:
+            hh.blockSignals(True)
+            for c in range(t.columnCount()):
+                t.setColumnWidth(c, max(24, int(round(t.columnWidth(c) * ratio))))
+            hh.blockSignals(False)
+        px = max(8, int(round(FONT0 * z)))
+        t.setStyleSheet(f"QTableWidget {{ font-size: {px}px; }} "
+                        f"QTableWidget::item {{ padding: 0px {max(3, int(round(6 * z)))}px; }}")
+        hh.set_metrics(max(8, int(round(HEAD0 * z))), max(3, int(round(6 * z))), max(3, int(round(7 * z))))
+        if self.thumb is not None:
+            self.thumb.size = max(16, int(round(THUMB0 * z)))
+        self._apply_rows()
+        pct = int(round(z * 100))
+        self.zoom_lbl.setText(f"{pct}%")
+        self.zoom_slider.blockSignals(True)
+        self.zoom_slider.setValue(pct)
+        self.zoom_slider.blockSignals(False)
+
+    def _apply_rows(self):
+        """行高：显示图片时按小图高度，图片列藏起来（或设置里关了图片）就和 Excel 一样矮"""
+        z = self._zoom
+        img = self.thumb is not None and not self.table.isColumnHidden(_col(IMG_K))
+        h = max(int(round(30 * z)), self.thumb.size + 6) if img else max(20, int(round(30 * z)))
+        self.table.verticalHeader().setDefaultSectionSize(h)
+
+    def _toggle_drawer(self, on):
+        self.drawer.setVisible(on)
+        if self.page.cfg.get("detail_drawer", True) != bool(on):
+            self.page.cfg["detail_drawer"] = bool(on)
+            save_settings(self.page.settings)
+        if on and self.table.currentRow() >= 0:
+            self._select_row(self.table.currentRow())
+
+    # ---------- 像 Excel 一样改箱数：回车下一行 / Delete / 粘贴 / 撤销 ----------
+    def _editor_closed(self, _editor, hint):
+        from PySide6.QtWidgets import QAbstractItemDelegate
+        if hint == QAbstractItemDelegate.SubmitModelCache:          # 回车（Tab 交给表格自己）
+            QTimer.singleShot(0, self._next_row)
+
+    def _next_row(self):
+        t = self.table
+        r = t.currentRow()
+        for r2 in range(r + 1, t.rowCount()):
+            if not t.isRowHidden(r2):
+                t.setCurrentCell(r2, EDIT_COL)
+                t.scrollToItem(t.item(r2, EDIT_COL))
+                return
+
+    def _target_rows(self):
+        """选中的行（看得见的，按表格里的顺序）；没选就是当前行"""
+        t = self.table
+        rows = sorted({ix.row() for ix in t.selectionModel().selectedRows()} | ({t.currentRow()} if t.currentRow() >= 0 else set()))
+        return [r for r in rows if not t.isRowHidden(r) and t.item(r, 0) is not None]
+
+    def _set_many(self, changes, done_text):
+        """changes = [(明细下标, 新箱数)]：一次改好几行（记撤销）。两行以上、或有箱数特别大的，先弹确认"""
+        changes = [(i, n) for i, n in changes if self._cur(self.detail[i][0], self.detail[i][2], self.detail[i][1]["row"]) != n]
+        if not changes:
+            self.flash(tr("箱数没有变化"))
+            return False
+        big = []
+        for i, n in changes:
+            sc, it, sid = self.detail[i]
+            why = big_boxes(n, it["pack"], it["price"], self._sugg(sc, sid, it["row"]))
+            if why:
+                big.append(f"· {S.STORE_SHEETS.get(sid, sid)} · {it['desc'][:40]} → {n:g} " + tr("箱") + f"（{why}）")
+        if len(changes) > 1 or big:
+            amt = sum((n - self._cur(self.detail[i][0], self.detail[i][2], self.detail[i][1]["row"]))
+                      * self.detail[i][1]["pack"] * self.detail[i][1]["price"] for i, n in changes)
+            msg = tr("改 {0} 行的订货箱数，金额变化 €{1:+,.2f}。只改这次的订货（还没生成订单文件），改完可以撤销。", len(changes), amt)
+            if big:
+                msg += "\n\n" + tr("⚠ 这几行箱数很大，请核对：") + "\n" + "\n".join(big[:8]) + \
+                       ("\n…" if len(big) > 8 else "")
+            if QMessageBox.question(self, tr("改订货箱数"), msg) != QMessageBox.Yes:
+                return False
+        self._apply_boxes(changes, done_text)
+        return True
+
+    def _apply_boxes(self, changes, done_text, record=True):
+        olds = []
+        paths = set()
+        self._batch = True
+        try:
+            for i, n in changes:
+                sc, it, sid = self.detail[i]
+                olds.append((i, self._cur(sc, sid, it["row"])))
+                self.page.set_qty(sc, sid, it["row"], n, refresh=False)
+                paths.add(sc["path"])
+                self._show_qty(i)
+        finally:
+            self._batch = False
+        for p in paths:
+            self.page.lines_changed(p)
+        if record:
+            self._push_undo(olds)
+        self._update_status()
+        if self.cur_di is not None:
+            self._select_row(self.pos[self.cur_di])
+        self.flash(done_text)
+
+    def _push_undo(self, olds):
+        self._undo.append(olds)
+        del self._undo[:-50]
+        self.b_undo.setVisible(True)
+
+    def undo_boxes(self):
+        if not self._undo or self._loading:
+            self.flash(tr("没有可以撤销的"))
+            return
+        olds = self._undo.pop()
+        self._apply_boxes(olds, tr("已撤销（{0} 行）", len(olds)), record=False)
+        self.b_undo.setVisible(bool(self._undo))
+
+    def clear_boxes(self):
+        rows = self._target_rows()
+        ch = [(self.table.item(r, 0).data(DI_ROLE), 0) for r in rows]
+        self._set_many([c for c in ch if c[0] is not None], tr("已清零 {0} 行", len(ch)))
+
+    def paste_boxes(self):
+        """从 Excel 复制一列箱数：从当前行往下（看得见的行）一行一个；只复制了一个数、又选了好几行 → 选中的行都填这个数"""
+        try:
+            vals = parse_boxes(QApplication.clipboard().text())
+        except ValueError as e:
+            k, cell = e.args
+            self.flash(tr("第 {0} 行「{1}」不是箱数（要 0 或正整数），没有粘贴", k, cell))
+            return
+        if not vals:
+            self.flash(tr("剪贴板里没有箱数"))
+            return
+        t = self.table
+        sel = self._target_rows()
+        if len(vals) == 1 and len(sel) > 1:
+            rows = sel
+            vals = vals * len(sel)
+        else:
+            start = t.currentRow()
+            rows = [r for r in range(max(0, start), t.rowCount()) if not t.isRowHidden(r)][:len(vals)]
+        if not rows:
+            return
+        ch = [(t.item(r, 0).data(DI_ROLE), n) for r, n in zip(rows, vals)]
+        extra = len(vals) - len(rows)
+        text = tr("已粘贴 {0} 行", len(rows)) + (tr("（多出来的 {0} 个下面没有行了，没粘）", extra) if extra > 0 else "")
+        self._set_many([c for c in ch if c[0] is not None], text)
 
     def set_view(self, key, save=True):
         """订单表 / 列表（记住上次用的）"""
@@ -875,6 +1197,11 @@ class DetailWindow(ToolWindow):
         saved = cfg.get("detail_columns")
         if isinstance(saved, list) and saved and TRANSIT_K not in saved:   # 2026-11-03 新加的「在途」：插在库存够卖后面
             saved.insert(saved.index(11) + 1 if 11 in saved else len(saved), TRANSIT_K)
+        if isinstance(saved, list) and saved and IMG_K not in saved:       # 2026-12-01 新加的「图片」：插在 NO. 后面（和订单文件一样）
+            saved.insert(saved.index(NO_K) + 1 if NO_K in saved else 0, IMG_K)
+        if not cfg.get("detail_img_col_v1"):          # 2026-12-01 图片挪到自己一列：条码列以前加宽放图，宽度不要了
+            (cfg.get("detail_widths") or {}).pop("4", None)
+            cfg["detail_img_col_v1"] = True
         hh = self.table.horizontalHeader()
         hh.blockSignals(True)
         for field, wd in (cfg.get("detail_widths") or {}).items():
@@ -948,7 +1275,7 @@ class DetailWindow(ToolWindow):
 
     def _open_card(self, r, c):
         """双击商品编号 / 条码 / 名称：打开商品详情窗口（入库记录、每天销量、各店库存，和检查清单同一个窗口）"""
-        if c not in (_col(3), _col(4), _col(5)):
+        if c not in (_col(3), _col(4), _col(5), _col(IMG_K)):
             return
         item = self.table.item(r, 0)
         i = item.data(DI_ROLE) if item is not None else None
@@ -1185,7 +1512,8 @@ class DetailWindow(ToolWindow):
         t.setRowCount(len(self.detail))
         self.pos = list(range(len(self.detail)))
         self._num_cols = set(t._numeric)
-        self._num_font = QFont(NUM_FONT, 10)
+        self._num_font = QFont()                 # 只定字体、不定字号：字号跟着表格缩放
+        self._num_font.setFamily(NUM_FONT)
         self.load_bar.setRange(0, max(1, len(self.detail)))
         self.load_bar.setValue(0)
         self.load_box.setVisible(len(self.detail) > self.CHUNK)
@@ -1275,7 +1603,7 @@ class DetailWindow(ToolWindow):
             item.setData(KEY_ROLE, keys[c])
             if c == EDIT_COL:
                 item.setFlags(ro | Qt.ItemIsEditable)
-                item.setToolTip(tr("点 − / ＋ 改 1 箱，双击直接输入，0 = 不订"))
+                item.setToolTip(_edit_tip())
             else:
                 item.setFlags(ro)
             t.setItem(i, c, item)
@@ -1752,7 +2080,7 @@ class DetailWindow(ToolWindow):
         """订单文件里有、列表以前没有的几列：NO. · Qtà Ordine（_show_qty 填）· ULT. ARRIVO · QTA ULT. ARR. · ULT. VENDITA"""
         q = (x or {}).get("last_in_qty")
         return [str(it.get("no", "")), "", (x or {}).get("last_in") or "", f"{q:g}" if isinstance(q, (int, float)) and q else "",
-                (x or {}).get("last_sale") or ""]
+                (x or {}).get("last_sale") or "", ""]          # 最后一个：图片列（没有文字）
 
     def _file_keys(self, it, x):
         def day(v):
@@ -1764,7 +2092,7 @@ class DetailWindow(ToolWindow):
         no = it.get("no")
         q = (x or {}).get("last_in_qty")
         return [(float(no) if isinstance(no, (int, float)) else float(it["row"])), 0.0, day((x or {}).get("last_in")),
-                float(q) if isinstance(q, (int, float)) else None, day((x or {}).get("last_sale"))]
+                float(q) if isinstance(q, (int, float)) else None, day((x or {}).get("last_sale")), str(it.get("ean") or "")]
 
     def _extra_texts(self, x, sug_c, days):
         v = self._extra_vals(x, sug_c, days)
@@ -1909,6 +2237,9 @@ class DetailWindow(ToolWindow):
             self.flash(tr("箱数要填 0 或正整数"))
             self._show_qty(i)
             return
+        old = self._cur(sc, sid, it["row"])
+        if n != old and not self._batch:
+            self._push_undo([(i, old)])
         self.page.set_qty(sc, sid, it["row"], n)
         self._show_qty(i)
         self._update_status()
@@ -2184,7 +2515,7 @@ class DetailWindow(ToolWindow):
             self.page.folder.text(), f"订货明细_{datetime.now():%Y%m%d_%H%M}.xlsx"), tr("Excel 文件 (*.xlsx)"))
         if not path:
             return
-        cols = [c for c in self._visual_cols() if not self.table.isColumnHidden(c)]   # 按现在看到的列导出
+        cols = [c for c in self._visual_cols() if not self.table.isColumnHidden(c) and c != _col(IMG_K)]   # 按现在看到的列导出（图片列没有文字）
         heads = [self.table.horizontalHeaderItem(c).text().replace(" ✎", "").replace(" ⏷", "") for c in cols]
         rows = [[self.table.item(r, c).text() for c in cols] for r in range(self.table.rowCount())
                 if not self.table.isRowHidden(r)]
