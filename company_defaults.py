@@ -4,7 +4,7 @@
 """
 import json
 
-COMPANY_DEFAULTS_VER = 31          # v3.3.35 发布时同步
+COMPANY_DEFAULTS_VER = 32          # v3.3.36 发布时同步
 
 COMPANY_DEFAULTS = json.loads(r'''
 {
@@ -893,7 +893,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "lines_columns_ver": 1,
   "lines_widths": {
    "amount": 86,
-   "articolo": 314,
+   "articolo": 405,
    "boxes": 70,
    "brand": 0,
    "cheapest": 0,
@@ -1105,7 +1105,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "list_columns_ver": 1,
   "list_widths": {
    "0": 120,
-   "1": 1508,
+   "1": 1656,
    "2": 134,
    "3": 130,
    "4": 56,
@@ -1284,9 +1284,9 @@ COMPANY_DEFAULTS = json.loads(r'''
   "detail_columns": [
    1,
    38,
+   4,
    3,
    36,
-   4,
    5,
    12,
    16,
@@ -1294,15 +1294,15 @@ COMPANY_DEFAULTS = json.loads(r'''
    13,
    17,
    6,
+   22,
+   18,
    40,
    41,
    42,
-   22,
    7,
    8,
    9,
    10,
-   18,
    15,
    2,
    33,
@@ -1332,8 +1332,8 @@ COMPANY_DEFAULTS = json.loads(r'''
    "1": 0,
    "10": 46,
    "11": 80,
-   "12": 81,
-   "13": 115,
+   "12": 43,
+   "13": 72,
    "14": 0,
    "15": 97,
    "16": 104,
@@ -1343,7 +1343,7 @@ COMPANY_DEFAULTS = json.loads(r'''
    "2": 96,
    "20": 0,
    "21": 0,
-   "22": 51,
+   "22": 91,
    "23": 0,
    "24": 0,
    "25": 0,
@@ -1351,22 +1351,22 @@ COMPANY_DEFAULTS = json.loads(r'''
    "27": 0,
    "28": 0,
    "29": 0,
-   "3": 80,
+   "3": 77,
    "30": 0,
    "31": 0,
    "32": 119,
    "33": 181,
    "34": 0,
    "35": 0,
-   "36": 78,
+   "36": 113,
    "37": 78,
-   "38": 51,
-   "39": 92,
+   "38": 39,
+   "39": 61,
    "4": 211,
    "40": 105,
    "41": 58,
    "42": 101,
-   "5": 105,
+   "5": 310,
    "6": 71,
    "7": 44,
    "8": 44,
@@ -1658,19 +1658,22 @@ COMPANY_DEFAULTS = json.loads(r'''
   },
   "DetailWindow|门店|NO.|Cod.Art.|Codice Fornitore|Codice EAN|Descrizione Prodotto|PZ*COLLI|Colli ✎|Qtà Ordine|PREZZO NETTO|IMPORTO|GIA|ULT. ARRIVO|QTA ULT. ARR.|ULT. VENDITA|MEDIA MENS.|ROT.30d|ROT.60d|ROT.90d|ROT.180d|Livello|建议（箱）|判断|调货 ✎|在途箱数|到货后够卖（天）|库存够卖（天）|日均|周期|原因|供应商|变化（箱）|建议件数|目标库存|需求（件）|GIA.0|GIA.1|GIA.2|GIA.3|GIA.4|GIA.5|GIA-period|period_sales": {
    "0": 83,
-   "1": 51,
+   "1": 39,
    "12": 105,
    "13": 58,
    "14": 101,
-   "15": 51,
+   "15": 91,
    "16": 44,
    "17": 44,
    "18": 43,
    "19": 46,
-   "3": 78,
+   "2": 77,
+   "3": 113,
    "4": 211,
-   "6": 81,
-   "9": 115
+   "5": 310,
+   "6": 43,
+   "8": 61,
+   "9": 72
   },
   "FillItemsDialog|名称|EAN|在订单里|日均 ↓|本店库存|库存够卖（天）|已订（箱）|每箱件数|一箱 €|加（箱） ✎|订后够卖（天）|加的金额 €": {
    "1": 145,
@@ -1816,7 +1819,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "transit_dlg_cols_hidden": [],
   "transit_dlg_cols_hidden_ver": 1,
   "transit_dlg_columns_ver": 1,
-  "written_at": "11-30 22:41"
+  "written_at": "12-01 18:54"
  },
  "update_auto": true,
  "volantino": {
