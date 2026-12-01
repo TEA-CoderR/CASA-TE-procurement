@@ -1265,6 +1265,38 @@ class StoreOrderPage:
     def _out_root(self):
         return S.output_root(self.folder.text().strip())
 
+    def _shared_out_base(self):
+        """
+        订单文件生成到哪个文件夹下面（生成订单\\日期\\…）。2026-12-01 用户：订单文件只有生成的那个人电脑上找得到——
+        查下来是有电脑的采购文件夹设在桌面的复制品里。不在同步文件夹里 → 先问：生成到同步文件夹（推荐）/ 仍然在本机 / 取消
+        """
+        import sync_paths as SP
+        folder = self.folder.text().strip()
+        r = SP.root(self.settings)
+        if not r or not folder or SP.inside(folder, r):
+            return folder
+        rel = next((rel for k, _l, rel, _s in SP.FOLDERS if k == self.CFG_KEY), None)
+        shared = SP.derived(r, rel) if rel else ""
+        if not shared or not os.path.isdir(shared):
+            return folder
+        box = QMessageBox(self.win)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle(tr(self.TITLE))
+        box.setText(tr("这台电脑的采购文件夹不在同步文件夹里"))
+        box.setInformativeText(tr("生成在这里的订单文件只有这台电脑看得到，同事打不开、订单跟踪里也打不开。\n\n"
+                                  "现在：{0}\n同步文件夹：{1}\n\n以后也用同步文件夹：设置 → 同步文件夹 → {2}「恢复」。",
+                                  folder, shared, tr(self.TITLE)))
+        b_sh = box.addButton(tr("生成到同步文件夹"), QMessageBox.AcceptRole)
+        b_lo = box.addButton(tr("仍然生成在本机"), QMessageBox.DestructiveRole)
+        box.addButton(tr("取消"), QMessageBox.RejectRole)
+        box.setDefaultButton(b_sh)
+        box.exec()
+        if box.clickedButton() is b_sh:
+            return shared
+        if box.clickedButton() is b_lo:
+            return folder
+        return None
+
     def _fpath(self, row):
         """左边列表第 row 行的 SCHEDA 路径（表格可以排序，不能用 self.files[row]）"""
         it = self.ftable.item(row, 1)
@@ -1841,8 +1873,11 @@ class StoreOrderPage:
         if not chosen:
             QMessageBox.information(self.win, tr(self.TITLE), tr("起订量检查里没有勾选供应商。勾选要配货的供应商后再点「开始配货」。"))
             return
+        base = self._shared_out_base()
+        if base is None:
+            return
         try:
-            out_root = S.new_run_folder(self._out_root())     # 每次配货单独一个文件夹，不覆盖以前的
+            out_root = S.new_run_folder(S.output_root(base))   # 每次配货单独一个文件夹，不覆盖以前的
         except OSError as e:
             QMessageBox.warning(self.win, tr(self.TITLE), tr("建不了订单文件夹：{0}", e))
             return

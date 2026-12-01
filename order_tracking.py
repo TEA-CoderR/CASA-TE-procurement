@@ -221,8 +221,25 @@ class Store:
         for e in sorted(evs, key=lambda e: str(e["t"])):
             self._apply(e)
         self._heal_orphans()
+        self._local_files()
         self._sig = sig
         return self
+
+    def _local_files(self):
+        """
+        订单文件路径是生成那台电脑上的；每台电脑同步文件夹的位置不一样 → 换成这台电脑上同一个文件
+        （2026-12-01 用户：订单文件只有生成的那个人电脑上找得到）。只改内存里的，记录不动
+        """
+        try:
+            import sync_paths as SP
+        except Exception:
+            return
+        for o in self.orders.values():
+            f = o.get("file")
+            if f and isinstance(f, str):
+                g = SP.local_path(f)
+                if g != f:
+                    o["file"] = g
 
     # 只有这些字段的单不算一张单（没有门店 / 供应商 / 日期）
     _ID_FIELDS = ("store", "supplier", "date")

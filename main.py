@@ -131,6 +131,7 @@ try:                                      # 2026-11-21：一个同步文件夹�
     import sync_paths as _SP0
     if _SP0.apply(settings):
         save_settings(settings)
+    _SP0.set_root(_SP0.root(settings))    # 2026-12-01：别的电脑记下的订单文件路径换成这台电脑的（sync_paths.local_path）
 except Exception:
     pass
 theme.set_theme(settings.get("theme", "dark"))
@@ -683,6 +684,7 @@ class Bridge(QObject):
     order_edits = Signal(object)
     db_state = Signal(bool)
     price_check_done = Signal(object)
+    stray_files = Signal(object)
 
 
 # =====================================================================
@@ -3073,6 +3075,7 @@ class MainWindow(QMainWindow):
         self.bridge.rewrite_done.connect(self._on_rewrite_done)
         self.bridge.order_edits.connect(self._order_edits_found)
         self.bridge.price_check_done.connect(lambda res: PriceCheckDialog(self, res).exec())
+        self.bridge.stray_files.connect(self._stray_found)
         self.bridge.db_state.connect(self._on_db_state)
 
         self.log_entries = []      # [(level, text)]
@@ -3320,6 +3323,7 @@ class MainWindow(QMainWindow):
         if self.NAV[self.stack.currentIndex()][0] == "home":
             self.dashboard.refresh()
         QTimer.singleShot(8000, self._check_setup)
+        QTimer.singleShot(20000, self.check_stray_files)
         # 门店扫码枪的建议箱数每天按新数据重算、重新发布（门店照着订：不能等有人打开 Griglia 页才更新）
         self.scanner_timer = QTimer(self, interval=30 * 60 * 1000, timeout=self._auto_scanner_publish)
         self.scanner_timer.start()
@@ -3368,6 +3372,69 @@ class MainWindow(QMainWindow):
         txt = tr("还有 {0} 项必须设置：{1}", len(miss), "、".join(f"{m['label']}（{m['detail']}）" for m in miss))
         self.log("⚠ " + txt)
         self.show_toast(txt, 12000, action=(tr("去设置"), lambda: self.open_settings_cat("common")))
+
+    # ---------- 这台电脑的订单文件不在同步文件夹（2026-12-01 用户：订单文件只有生成的那个人电脑上找得到） ----------
+    def check_stray_files(self, quiet=True):
+        """后台看一下：订单跟踪里有没有这台电脑上、不在同步文件夹里的订单文件；有就提示一次「搬到同步文件夹」"""
+        def work():
+            try:
+                import commands as CMD
+                st = CMD.tracking_store(settings)
+                items = CMD.stray_order_files(settings, st)
+            except Exception:
+                items = []
+            self.bridge.stray_files.emit((items, quiet))
+        threading.Thread(target=work, name="stray-files", daemon=True).start()
+
+    def _stray_found(self, arg):
+        items, quiet = arg
+        self._stray_items = items
+        if not items:
+            if not quiet:
+                self.show_toast(tr("✓ 订单文件都在同步文件夹里"))
+            return
+        txt = tr("这台电脑有 {0} 张单的订单文件不在同步文件夹里，同事打不开", len(items))
+        self.log("⚠ " + txt)
+        self.show_toast(txt, 15000, action=(tr("搬到同步文件夹"), self.move_stray_files))
+
+    def move_stray_files(self):
+        items = getattr(self, "_stray_items", None) or []
+        if not items:
+            return
+        runs = sorted({it["run_src"] for it in items})
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle(tr("搬到同步文件夹"))
+        box.setText(tr("把 {0} 次配货的订单文件复制到同步文件夹？", len(runs)))
+        box.setInformativeText(tr("· 复制整次配货的文件夹（含汇总文件），同步文件夹里已经有的不覆盖，这台电脑上原来的不删\n"
+                                  "· 订单跟踪里这 {0} 张单改指同步文件夹里的文件，所有同事都能打开\n"
+                                  "· 改完可以在状态栏点「撤销」改回来", len(items))
+                               + "\n\n" + "\n".join(runs[:8]) + ("\n…" if len(runs) > 8 else ""))
+        ok = box.addButton(tr("复制并改指"), QMessageBox.AcceptRole)
+        box.addButton(tr("取消"), QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is not ok:
+            return
+        from erp_widgets import BusyDialog
+        import commands as CMD
+
+        def work():
+            st = CMD.tracking_store(settings)
+            return CMD.move_stray_files(st, items)
+        res, err = BusyDialog.run(self, tr("搬到同步文件夹"), tr("正在复制 {0} 次配货的订单文件…", len(runs)), work)
+        if err:
+            QMessageBox.warning(self, tr("搬到同步文件夹"), tr("没搬完：{0}", err))
+            return
+        n, undo = res
+        self._stray_items = []
+
+        def back():
+            try:
+                CMD.undo_move_stray(CMD.tracking_store(settings), undo)
+                self.show_toast(tr("已撤销：订单跟踪改回原来的位置"))
+            except Exception as e:
+                self.show_toast(tr("撤销没成功：{0}", e))
+        self.show_toast(tr("✓ {0} 张单的订单文件已在同步文件夹，同事都能打开", n), 12000, action=(tr("撤销"), back))
 
     def open_settings_cat(self, cat):
         self.go_page("settings")

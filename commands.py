@@ -1739,3 +1739,76 @@ def booking_sync(settings, st, log=print, session=None, now=None, days=45):
             o = st.orders.get(oid) or {}
             log(f"预约平台：{o.get('supplier') or ''} · {OT.store_label(o)} → {BA.text(f.get('booking') or o.get('booking'))}")
     return changes
+
+
+# ===================================================================== 订单文件搬到同步文件夹（2026-12-01）
+# 用户：订单文件只有生成的那个人电脑上找得到。查订单跟踪：有一台电脑的总仓采购文件夹设在桌面的复制品里，
+# 生成订单\…全在本机。这里把这台电脑上这种订单文件（连同那一次配货的整个文件夹）复制到同步文件夹，订单跟踪改指新位置
+STRAY_MARK = "生成订单"
+
+
+def stray_order_files(settings, st):
+    """
+    订单跟踪里、这台电脑上打得开、却不在同步文件夹里的程序生成的订单文件 →
+    [{"oid", "src", "dst", "run_src", "run_dst"}]（dst = 同步文件夹里对应的位置；同步文件夹没设好 → []）
+    """
+    import re
+    import sync_paths as SP
+    r = SP.root(settings)
+    if not r:
+        return []
+    shared = {k: SP.derived(r, rel) for k, _l, rel, _s in SP.FOLDERS}
+    out = []
+    for oid, o in st.orders.items():
+        f = str(o.get("file") or "")
+        if not f or SP.inside(f, r) or not os.path.isfile(f):
+            continue
+        parts = [x for x in re.split(r"[\\/]+", f) if x]
+        if STRAY_MARK not in parts:
+            continue
+        i = parts.index(STRAY_MARK)
+        base = shared.get("store_pdv" if o.get("origin") == "store_pdv" else "store_orders")
+        if not base or not os.path.isdir(base) or len(parts) < i + 3:
+            continue
+        tail = parts[i:]                                  # 生成订单 / 日期 / 第NN次_HHMM / 星期 / 文件
+        src_root = f[:len(f) - len(os.path.join(*parts[i:]))].rstrip("\\/")
+        run = tail[:3]
+        out.append({"oid": oid, "src": f, "dst": os.path.join(base, *tail),
+                    "run_src": os.path.join(src_root, *run), "run_dst": os.path.join(base, *run)})
+    return out
+
+
+def move_stray_files(st, items, via="desktop", actor=None):
+    """
+    复制到同步文件夹（整次配货的文件夹一起复制，汇总文件也在；同步文件夹里已经有的不覆盖；本机原来的不删）→
+    订单跟踪改指新位置。返回 (改了几张单, 撤销用 [(单号, 原来的路径)])
+    """
+    import shutil
+    done_runs = set()
+    for it in items:
+        if it["run_src"] in done_runs:
+            continue
+        done_runs.add(it["run_src"])
+        for dp, _dn, fns in os.walk(it["run_src"]):
+            rel = os.path.relpath(dp, it["run_src"])
+            tgt = os.path.normpath(os.path.join(it["run_dst"], rel))
+            os.makedirs(tgt, exist_ok=True)
+            for fn in fns:
+                if fn.startswith("~$"):
+                    continue
+                q = os.path.join(tgt, fn)
+                if not os.path.exists(q):
+                    shutil.copy2(os.path.join(dp, fn), q)
+    changes = [(it["oid"], {"file": it["dst"]}) for it in items if os.path.isfile(it["dst"])]
+    undo = [(it["oid"], it["src"]) for it in items if os.path.isfile(it["dst"])]
+    if changes:
+        st.set_many(changes)
+    audit(actor or st.me, via, "move_stray_files", {"runs": sorted(done_runs)}, {"orders": len(changes)})
+    return len(changes), undo
+
+
+def undo_move_stray(st, undo, via="desktop", actor=None):
+    """撤销：订单跟踪改回原来的路径（同步文件夹里复制过去的文件留着，不删）"""
+    if undo:
+        st.set_many([(oid, {"file": p}) for oid, p in undo])
+    audit(actor or st.me, via, "undo_move_stray_files", None, {"orders": len(undo)})
