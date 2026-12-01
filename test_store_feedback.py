@@ -191,3 +191,20 @@ def test_match_aliases_by_product_code(monkeypatch):
     monkeypatch.setattr(R, "codes_from_eans", boom)
     logs = []
     assert SF.match_aliases({}, ["1"], ["2"], log=logs.append) == {} and "数据库没查成" in logs[0]
+
+
+def test_republish_office_order_stays_office(monkeypatch):
+    """这周按实际订单写的（source office）：修改分配再推还是走实际订单，不当成扫码枪清单来合"""
+    import booking_api as BA
+    import scanner_catalog as SC
+    sent, office = [], []
+    monkeypatch.setattr(BA, "ready", lambda s: True)
+    monkeypatch.setattr(SC, "store_lists", lambda s, week=None, session=None: {"lists": [
+        {"id": 7, "entityCode": 1, "week": "2026-11-22", "feedbackAt": "2026-11-23T10:00:00Z",
+         "feedback": {"source": "office", "run": "20261123_101500", "lines": {"8001": {"boxes": 2, "name": "A"}}},
+         "lines": [{"ean": "555", "boxes": 4}]}]})
+    monkeypatch.setattr(SC, "send_feedback", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr(SC, "send_office_order", lambda s, store, at, fb, session=None: office.append(fb) or {"skipped": None})
+    assert SF.publish({}, _summary(), log=lambda *a: None) == 6
+    assert not sent and office[0]["source"] == "office"
+    assert "555" not in office[0]["lines"] and not any(v.get("added") for v in office[0]["lines"].values())
