@@ -9,7 +9,7 @@
 import os
 import threading
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from PySide6.QtCore import Qt, QObject, Signal, QTimer, QDate
 from PySide6.QtGui import QColor
@@ -137,7 +137,7 @@ def _fmt_val(k, v):
 
 def mail_lines(mails):
     """订单上记的邮件进展 → 一行一封「日期 · 下单 / 确认 / 发货 · 主题」"""
-    kinds = {"order": tr("下单"), "confirm": tr("确认"), "ship": tr("发货"), "invoice": tr("发票")}
+    kinds = {"order": tr("下单"), "confirm": tr("确认"), "ship": tr("发货"), "invoice": tr("发票"), "remind": tr("催确认")}
     return [f"{str(m.get('d') or '')[:10]} · {kinds.get(m.get('k'), m.get('k') or '')} · {m.get('s') or ''}"
             for m in (mails or [])]
 
@@ -163,6 +163,7 @@ COLS = [(0, "下单日期", 96), (1, "门店", 98), (2, "供应商", 170), (3, "
         (5, "状态", 88), (6, "确认", 96), (7, "预计到货", 96), (8, "到货", 96), (9, "天数", 72), (10, "备注", 220),
         (11, "来源", 110), (12, "最后修改", 150), (13, "明细", 104)]
 NUM_COLS = (4, 9)
+S_NUM = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11)     # 供应商评估表的数字列
 HIDDEN = (11, 12)
 
 
@@ -445,7 +446,8 @@ class TrackingPage:
         t = QLabel(tr("采购订单跟踪") + "  ⓘ")       # 页面名在顶栏写（主窗口藏起这一行，说明进顶栏标题的鼠标提示）
         t.setObjectName("PageTitle")
         t.setToolTip(tr("每张采购单：下单 → 确认 → 到货。数据在共享文件夹里，大家看到的是同一份；谁在什么时候改了什么都有记录。"
-                        "预计到货 = 下单日期 + 这家供应商以往到货的天数（中位数），超过了还没到就算超期"))
+                        "发出订单后 7 个工作日还没到货就算超期（手动填了更晚的预计到货的，按手动填的）；"
+                        "发出 2 个工作日还没确认的，可以发催确认邮件"))
         lay.addWidget(t)
         # 2026-11-16 照设计稿：顶栏右边 = Excel 同步状态 · 看板 / 列表 / 供应商 / 预算 · 邮件核对 · ⋯（主窗口按页面放进顶栏）
         self.top_widget = QWidget()
@@ -470,9 +472,10 @@ class TrackingPage:
         sh.setSpacing(2)
         self.view_group = QButtonGroup(seg)
         self.view_group.setExclusive(True)
-        for i, (name, tip) in enumerate(((tr("看板"), tr("还没到货的单按进展分五列")),
+        for i, (name, tip) in enumerate(((tr("看板"), tr("按进展分五列：待登记 → 已下单 → 已确认 → 已发货 → 已到货（最近 14 天）；"
+                                                     "超期的卡片左边红边")),
                                          (tr("列表"), tr("全部订单的表格：按月份、周、状态筛选，可以排序、导出")),
-                                         (tr("供应商"), tr("每家供应商的单数、金额、平均到货天数")),
+                                         (tr("供应商评估"), tr("每家供应商准不准时、确认快不快、收货有没有问题，打分评级")),
                                          (tr("预算"), tr("每家门店每个月的预算和已下单")))):
             b = QPushButton(name)
             b.setObjectName("SegBtn")
@@ -559,7 +562,7 @@ class TrackingPage:
         self.pills = {}                              # 以前的「待登记 / 待确认…」小胶囊：看板的五列代替了，对象留着（列表视图的筛选用）
         tips = {"draft": tr("总仓采购 / DETERSIVO采购生成的订单，还没确认发给供应商。发了以后选中，右键「确认已下单」"),
                 "pending": tr("订单发出 {0} 个工作日以上还没收到确认的", OT.PENDING_DAYS),
-                "overdue": tr("过了预计到货日还没到（含部分到货）"), "stuck": ""}
+                "overdue": tr("发出订单后 7 个工作日还没到（含部分到货）"), "stuck": ""}
         for key, _tok in PILLS:
             b = QPushButton("", body)
             b.hide()
@@ -670,7 +673,7 @@ class TrackingPage:
         hh.setStretchLastSection(False)
         for c, (_f, _h, wd) in enumerate(COLS):
             t.setColumnWidth(c, wd)
-        for c, tip in ((4, tr("不含税（Imponibile）")), (7, tr("手动填的，或者 = 下单日期 + 这家供应商以往到货的天数（中位数）。红 = 超期")),
+        for c, tip in ((4, tr("不含税（Imponibile）")), (7, tr("手动填的，或者 = 发出订单后第 7 个工作日。红 = 超期")),
                        (9, tr("到了：下单到到货用了几天；还没到：已经等了几天")),
                        (len(COLS) - 1, tr("没到货的单在「RECORD ORDINE」里对上的订单文件：订了几种商品、几箱。双击看是哪些商品；"
                                           "对错了点上面「订单文件」→ 指定订单文件"))):
@@ -707,49 +710,94 @@ class TrackingPage:
         return box
 
     def _build_sups(self):
+        """供应商评估（2026-12-01 用户：供应商页面做成供应商评估）：顶上四张指标卡 · 操作按钮 · 一家一行的评估表"""
+        from page_kit import Stat, Seg, kpi_row
         ui = self.ui
         box = QWidget()
         v = QVBoxLayout(box)
         v.setContentsMargins(0, 8, 0, 0)
-        v.setSpacing(8)
+        v.setSpacing(10)
         bar = QHBoxLayout()
+        bar.setSpacing(8)
         self.s_search = QLineEdit()
         self.s_search.setPlaceholderText(tr("供应商"))
         self.s_search.setFixedWidth(220)
         self.s_search.textChanged.connect(lambda _: self.s_ctl.render())
         bar.addWidget(self.s_search)
+        months = str(self.cfg.get("eval_months", 6))
+        self.s_period = Seg([("3", tr("近 3 个月")), ("6", tr("近 6 个月")), ("12", tr("近 12 个月")), ("0", tr("全部"))],
+                            current=months if months in ("3", "6", "12", "0") else "6",
+                            tip=tr("按下单日期，只算这段时间里下的单"))
+        self.s_period.changed.connect(self._eval_period)
+        bar.addWidget(self.s_period)
         bar.addStretch()
         self.s_count = QLabel("")
         self.s_count.setObjectName("Faint")
         bar.addWidget(self.s_count)
         v.addLayout(bar)
-        heads = [tr("供应商"), tr("单数"), tr("金额 €"), tr("平均天数"), tr("中位天数"), tr("最长天数"), tr("未完成"),
-                 tr("已超期"), tr("最近下单"), tr("写法")]
-        self.st_t = ui.make_table(heads, numeric_cols=(1, 2, 3, 4, 5, 6, 7))
+        self.k_rated = Stat(tr("评级的供应商"), "check", "accent",
+                            tr("至少 {0} 张能看出准不准时的单（到货了的，或者已经超期的）才评级；少了写「数据不足」", OT.EVAL_MIN))
+        self.k_ontime = Stat(tr("准时到货率"), "truck", "ok",
+                             tr("发出订单后 {0} 个工作日内到货的占几成（手动填了更晚预计到货的，按手动填的）；"
+                                "还没到、已经超期的算晚到", OT.ARRIVE_WORKDAYS))
+        self.k_confirm = Stat(tr("平均确认用时"), "tracking", "violet", tr("发出订单到供应商确认，用了几个工作日"))
+        self.k_bad = Stat(tr("需改进"), "bell", "err", tr("得分低于 50 分的供应商。点一下只看这些，再点一下看全部"),
+                          clickable=True)
+        self.k_bad.clicked.connect(self._eval_bad_only)
+        self._bad_only = False
+        v.addLayout(kpi_row(self.k_rated, self.k_ontime, self.k_confirm, self.k_bad))
+        acts = QHBoxLayout()
+        acts.setSpacing(8)
+        self.s_act = {}
+        for k, text, tip in (("show", tr("查看订单"), tr("在列表里看这家供应商的全部订单")),
+                             ("merge", tr("合并成一家"), tr("选几家其实是同一家供应商（名字写法不同）：合并后算成一家")),
+                             ("split", tr("拆开合并"), tr("以前合并进这家的名字拆开，各算各的"))):
+            b = QPushButton(text)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _=False, k=k: self._sup_act(k))
+            acts.addWidget(b)
+            self.s_act[k] = b
+        acts.addStretch()
+        how = QLabel(tr("评分方法") + "  ⓘ")
+        how.setObjectName("Faint")
+        how.setToolTip(tr("得分 0–100 = 准时到货率 × 50% + 确认速度 × 20% + 收货没问题 × 30%（哪一项没有数据就按其他几项算）。\n"
+                          "确认速度：{0} 个工作日内确认满分，{1} 个工作日以上 0 分。收货有问题 = 登记收货时选了部分收货或拒收。\n"
+                          "评级：≥ 85 优秀 · ≥ 70 良好 · ≥ 50 一般 · 低于 50 需改进", OT.CONFIRM_GOOD, OT.CONFIRM_BAD))
+        acts.addWidget(how)
+        v.addLayout(acts)
+        heads = [tr("供应商"), tr("评级"), tr("得分"), tr("单数"), tr("金额 €"), tr("准时到货率"), tr("平均到货"),
+                 tr("确认用时"), tr("收货有问题"), tr("催确认"), tr("未完成"), tr("已超期"), tr("最近下单"), tr("写法")]
+        self.st_t = ui.make_table(heads, numeric_cols=S_NUM)
         t = self.st_t
         t.setSelectionMode(QAbstractItemView.ExtendedSelection)
         t.verticalHeader().setDefaultSectionSize(32)
         hh = t.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.Interactive)
         hh.setStretchLastSection(False)
-        for c, wd in enumerate((190, 64, 110, 80, 80, 80, 72, 72, 100, 300)):
+        for c, wd in enumerate((190, 72, 60, 60, 110, 92, 80, 80, 92, 70, 66, 66, 100, 300)):
             t.setColumnWidth(c, wd)
-        t.horizontalHeaderItem(4).setToolTip(tr("下单到到货的天数（中位数）：预计到货就按它算（至少 {0} 张到货的单）", OT.LEAD_MIN_SAMPLES))
-        t.horizontalHeaderItem(9).setToolTip(tr("Excel 里这家供应商出现过的写法（合并过的也在这里）"))
+        for c, tip in ((1, tr("优秀 / 良好 / 一般 / 需改进；单太少写「数据不足」，DETERSIVO 批发商不评")),
+                       (5, tr("准时到的 / 能看出准不准时的（到货了的 + 已经超期还没到的）")),
+                       (6, tr("发出订单到到货，平均几个工作日")),
+                       (7, tr("发出订单到供应商确认，平均几个工作日")),
+                       (8, tr("登记收货时选了部分收货 / 拒收的张数 / 登记过收货的张数")),
+                       (9, tr("一共发过几次催确认邮件")),
+                       (13, tr("Excel 里这家供应商出现过的写法（合并过的也在这里）"))):
+            t.horizontalHeaderItem(c).setToolTip(tip)
         from erp_widgets import TableSortFilter
         self.s_ctl = TableSortFilter(t, lambda: len(self.sups), self._s_text, self._s_fill, key=self._s_key,
-                                     hide=self._s_hidden, numeric=(1, 2, 3, 4, 5, 6, 7))
+                                     hide=self._s_hidden, numeric=S_NUM)
         self.s_ctl.rendered.connect(lambda n, tot: self.s_count.setText(tr("{0:,} / {1:,}", n, tot)))
         import settings as ST
-        self.s_ctl.remember(self.cfg, "sups", lambda: ST.save_settings(self.settings), list(range(len(heads))))
-        self.s_ctl.sort_col, self.s_ctl.sort_desc = 2, True
+        self.s_ctl.remember(self.cfg, "seval", lambda: ST.save_settings(self.settings), list(range(len(heads))),
+                            default_hidden=(13,))
+        self.s_ctl.sort_col, self.s_ctl.sort_desc = 4, True
         t.cellDoubleClicked.connect(lambda k, _c: self._show_supplier(self.s_ctl.row_at(k)))
         t.setContextMenuPolicy(Qt.CustomContextMenu)
         t.customContextMenuRequested.connect(self._sup_menu)
+        t.itemSelectionChanged.connect(self._sup_actions)
         v.addWidget(t, 1)
-        hint = QLabel(tr("双击看这家的订单 · 选几行右键合并成一家"))
-        hint.setObjectName("Faint")
-        v.addWidget(hint)
+        self._sup_actions()
         return box
 
     def _build_budget(self):
@@ -917,7 +965,7 @@ class TrackingPage:
         if st is None:
             return
         srows = self._srows()
-        self.sups = OT.supplier_stats(srows)
+        self.sups = OT.supplier_eval(srows, since=self._eval_since())
         self.buds = [b for b in OT.budget_rows(self.rows, st) if not self.store_sel or b["store"] == self.store_sel]
         self.f_view.blockSignals(True)
         for i, (k, n) in enumerate(VIEWS()):
@@ -933,7 +981,7 @@ class TrackingPage:
             b = self.pills[key]
             b.setText(f"{labels[key]}  {n}")
             if key == "overdue" and late:
-                b.setToolTip(tr("过了预计到货日还没到（含部分到货）") + "\n" + tr("最久 {0} 天", late))
+                b.setToolTip(tr("发出订单后 7 个工作日还没到（含部分到货）") + "\n" + tr("最久超期 {0} 个工作日", late))
             b.setStyleSheet(
                 f"QPushButton {{ border-radius: 13px; padding: 4px 12px; font-size: 12px; font-weight: 600;"
                 f" border: 1px solid {T(tok) if n else T('line')}; background: {T(tok + '_soft') if n else 'transparent'};"
@@ -950,6 +998,7 @@ class TrackingPage:
         self.f_month.setEnabled(not self.week_sel)
         self.render()
         self.s_ctl.render()
+        self._eval_cards()
         self.b_ctl.render()
         self.board.set_rows(srows)
 
@@ -983,6 +1032,9 @@ class TrackingPage:
             return
         if action == "ship":
             self.ship(r)
+            return
+        if action == "remind":
+            self.remind(r)
             return
         what = {"confirm": tr("标记供应商已确认"), "ship": tr("登记发货"), "arrive": tr("确认收货")}[action]
         after = {"confirm": tr("这张单移到「已确认」"), "ship": tr("这张单移到「已发货」"),
@@ -1317,6 +1369,16 @@ class TrackingPage:
             self.write_soon()
         open_send(self.win, self.st, self.settings, r["id"], on_sent=done)
 
+    def remind(self, r):
+        """催确认邮件：窗口里看过、点发送才发；发完单上记下催过（状态不变）。邮件撤不回，所以没有「撤销」"""
+        from send_order_dialog import open_remind
+
+        def done(info):
+            self.st.reload()
+            self.refresh()
+            self.win.show_toast(tr("✓ 已发送催确认邮件：{0} → {1}", r["supplier"], ", ".join(info["to"])), 8000)
+        open_remind(self.win, self.st, self.settings, r["id"], on_sent=done)
+
     def _double(self, k, c):
         i = self.ctl.row_at(k)
         if i is None:
@@ -1422,12 +1484,11 @@ class TrackingPage:
                     f = it.font()
                     f.setBold(True)
                     it.setFont(f)
-                    it.setToolTip(tr("超期 {0} 天", r["late_by"]))
+                    it.setToolTip(tr("超期 {0} 个工作日", r["late_by"]))
         ex = self.t.item(k, fids.index(7))
         if ex is not None and not r["overdue"] and not r["expected_manual"] and ex.text():
             ex.setForeground(QColor(T("muted")))
-            ex.setToolTip(tr("按这家供应商以往到货 {0} 天推算", round(r["lead"])) if r["lead"] is not None
-                          else tr("这家供应商到货记录不够，按全部供应商的中位数推算"))
+            ex.setToolTip(tr("发出订单后第 {0} 个工作日，过了还没到就算超期", OT.ARRIVE_WORKDAYS))
         sup = self.t.item(k, fids.index(2))
         if sup is not None and r["raw_supplier"] and r["raw_supplier"] != r["supplier"]:
             sup.setToolTip(tr("Excel 里写的：{0}", r["raw_supplier"]))
@@ -1499,6 +1560,10 @@ class TrackingPage:
         b.setToolTip(tr("选一张「待登记」的单：打开订单邮件，审核后发送；发出去自动变成已下单"))
         b.clicked.connect(lambda: self._act("send"))
         self.act["send"] = b
+        b = QPushButton(tr("发送催确认邮件"))
+        b.setToolTip(tr("选一张发出 {0} 个工作日还没确认的单：回复原来那封订单信，请供应商确认（发之前先给你看）", OT.REMIND_DAYS))
+        b.clicked.connect(lambda: self._act("remind"))
+        self.act["remind"] = b
         b = QPushButton(tr("查看订单明细"))
         b.setToolTip(tr("订单文件里订了哪些商品、几箱"))
         b.clicked.connect(lambda: self._act("lines"))
@@ -1528,7 +1593,7 @@ class TrackingPage:
         b.setToolTip(tr("已作废的待登记其实还要发：拿回来，回到「待登记」（以后不会再被自动作废）"))
         b.clicked.connect(lambda: self._act("restore"))
         self.act["restore"] = b
-        for k in ("send", "lines", "file"):
+        for k in ("send", "remind", "lines", "file"):
             row.addWidget(self.act[k])
         sep = QFrame()
         sep.setObjectName("TopSep")
@@ -1552,6 +1617,8 @@ class TrackingPage:
         one = sel[0] if n == 1 else None
         drafts = [r for r in sel if r["status"] == "draft"]
         self.act["send"].setEnabled(len(drafts) == 1 and n == 1)
+        self.act["remind"].setVisible(any(r.get("remind") for r in sel))
+        self.act["remind"].setEnabled(bool(one and one.get("remind")))
         info = (self._rec_info(one) or {}) if one is not None and one["status"] in REC.OPEN_STATES else {}
         self.act["lines"].setEnabled(bool(info.get("file")))
         self.act["file"].setEnabled(one is not None)
@@ -1581,6 +1648,9 @@ class TrackingPage:
             d = [r for r in sel if r["status"] == "draft"]
             if d:
                 self.send_order(d[0])
+        elif key == "remind":
+            if sel[0].get("remind"):
+                self.remind(sel[0])
         elif key == "open":
             from erp_widgets import open_file
             open_file(self.win, sel[0]["file"])
@@ -1729,35 +1799,166 @@ class TrackingPage:
         return order(sup), order(buy)
 
     # ================================================================ 供应商表
+    def _eval_since(self):
+        m = int(self.cfg.get("eval_months", 6) or 0)
+        return (date.today() - timedelta(days=round(m * 30.4))) if m else None
+
+    def _eval_period(self, k):
+        self.cfg["eval_months"] = int(k)
+        self._save()
+        self.update_view()
+
+    def _eval_bad_only(self):
+        self._bad_only = not self._bad_only
+        self.s_ctl.render()
+        self._eval_cards()
+
+    def _eval_cards(self):
+        sm = OT.eval_summary(self.sups)
+        T = self.ui.T
+        self.k_rated.set(tr("{0} 家", sm["rated"]), sub=tr("共 {0} 家下过单", sm["total"]))
+        r = sm["ontime_rate"]
+        self.k_ontime.set(f"{r:.0%}" if r is not None else "—",
+                          T("err") if r is not None and r < 0.7 else None,
+                          tr("{0} 张单里准时到的", sm["sample"]) if sm["sample"] else tr("还没有到货的单"))
+        c = sm["confirm_wd"]
+        self.k_confirm.set(tr("{0} 个工作日", f"{c:.1f}") if c is not None else "—", sub=tr("发出订单到供应商确认"))
+        self.k_bad.set(tr("{0} 家", sm["bad"]), T("err") if sm["bad"] else None,
+                       tr("正在只看这些 · 再点一下看全部") if self._bad_only else tr("得分低于 50 分"))
+
+    @staticmethod
+    def _grade(g):
+        return {"优秀": tr("优秀"), "良好": tr("良好"), "一般": tr("一般"), "需改进": tr("需改进"),
+                "数据不足": tr("数据不足"), "批发商": tr("批发商")}.get(g, g)
+
     def _s_hidden(self, i):
-        q = self.s_search.text().strip().lower()
         s = self.sups[i]
+        if self._bad_only and s["grade"] != "需改进":
+            return True
+        q = self.s_search.text().strip().lower()
         return bool(q) and q not in (s["supplier"] + " " + " ".join(s["names"])).lower()
 
     def _s_text(self, i, c):
         s = self.sups[i]
-        f1 = lambda v: "" if v is None else (f"{v:.1f}".rstrip("0").rstrip(".") if isinstance(v, float) else str(v))
-        return [s["supplier"], str(s["n"]), _money(s["amount"]), f1(s["avg"]), f1(s["med"]), f1(s["max"]),
-                str(s["open"]) if s["open"] else "", str(s["overdue"]) if s["overdue"] else "",
-                _d(s["last"]), " · ".join(sorted(x for x in s["names"] if x))][c]
+        f1 = lambda v: "" if v is None else f"{v:.1f}"
+        if c == 0:
+            return s["supplier"]
+        if c == 1:
+            return self._grade(s["grade"])
+        if c == 2:
+            return "" if s["score"] is None else str(s["score"])
+        if c == 3:
+            return str(s["n"])
+        if c == 4:
+            return _money(s["amount"])
+        if c == 5:
+            return "" if s["ontime_rate"] is None else f"{s['ontime_rate']:.0%}"
+        if c == 6:
+            return f1(s["lead_wd"])
+        if c == 7:
+            return f1(s["confirm_wd"])
+        if c == 8:
+            return f"{s['issues']} / {s['checked']}" if s["checked"] else ""
+        if c == 9:
+            return str(s["reminders"]) if s["reminders"] else ""
+        if c == 10:
+            return str(s["open"]) if s["open"] else ""
+        if c == 11:
+            return str(s["overdue"]) if s["overdue"] else ""
+        if c == 12:
+            return _d(s["last"])
+        return " · ".join(sorted(x for x in s["names"] if x))
 
     def _s_key(self, i, c):
         s = self.sups[i]
-        v = [None, s["n"], s["amount"], s["avg"], s["med"], s["max"], s["open"], s["overdue"],
-             s["last"].toordinal() if s["last"] else 0, None][c]
-        return -1 if (v is None and c in (3, 4, 5)) else v
+        if c == 1:
+            return {"优秀": 4, "良好": 3, "一般": 2, "需改进": 1}.get(s["grade"], 0)
+        v = {2: s["score"], 3: s["n"], 4: s["amount"], 5: s["ontime_rate"], 6: s["lead_wd"], 7: s["confirm_wd"],
+             8: s["issue_rate"], 9: s["reminders"], 10: s["open"], 11: s["overdue"],
+             12: s["last"].toordinal() if s["last"] else 0}.get(c)
+        if c in (0, 13):
+            return None
+        return -1 if v is None else v
 
     def _s_fill(self, i, k):
         s = self.sups[i]
-        self.ui.table_set_row(self.st_t, k, [self._s_text(i, c) for c in range(10)])
+        self.ui.table_set_row(self.st_t, k, [self._s_text(i, c) for c in range(14)])
+        T = self.ui.T
+        tone = {"需改进": "err", "一般": "warn"}.get(s["grade"])
+        for c in (1, 2):
+            it = self.st_t.item(k, c)
+            if it is None:
+                continue
+            if tone:
+                it.setForeground(QColor(T(tone)))
+            elif s["score"] is None:
+                it.setForeground(QColor(T("muted")))
+            if c == 1 and s["score"] is not None:
+                f = it.font()
+                f.setBold(True)
+                it.setFont(f)
         if s["overdue"]:
-            it = self.st_t.item(k, 7)
+            it = self.st_t.item(k, 11)
             if it is not None:
-                it.setForeground(QColor(self.ui.T("err")))
-        it = self.st_t.item(k, 9)
+                it.setForeground(QColor(T("err")))
+        it = self.st_t.item(k, 1)
         if it is not None:
-            it.setForeground(QColor(self.ui.T("muted")))
+            parts = []
+            if s["ontime_rate"] is not None:
+                parts.append(tr("准时 {0} / {1}", s["ontime"], s["ontime"] + s["late"]))
+            if s["confirm_wd"] is not None:
+                parts.append(tr("确认平均 {0} 个工作日", f"{s['confirm_wd']:.1f}"))
+            if s["checked"]:
+                parts.append(tr("收货有问题 {0} / {1}", s["issues"], s["checked"]))
+            if s["score"] is None and s["grade"] == "数据不足":
+                parts.append(tr("能看出准不准时的单只有 {0} 张（至少 {1} 张才评级）", s["sample"], OT.EVAL_MIN))
+            it.setToolTip("\n".join(parts))
+        it = self.st_t.item(k, 13)
+        if it is not None:
+            it.setForeground(QColor(T("muted")))
             it.setToolTip(it.text())
+
+    def _sup_sel(self):
+        ks = sorted({ix.row() for ix in self.st_t.selectionModel().selectedRows()})
+        return [self.sups[i] for i in (self.s_ctl.row_at(k) for k in ks) if i is not None]
+
+    def _sup_merged(self, sel):
+        if len(sel) != 1 or self.st is None:
+            return []
+        return [k for k in self.st.aliases if self.st.canon(k) == sel[0]["key"] and k != sel[0]["key"]]
+
+    def _sup_actions(self):
+        if not hasattr(self, "s_act"):
+            return
+        sel = self._sup_sel() if self.st is not None else []
+        self.s_act["show"].setEnabled(len(sel) == 1)
+        self.s_act["merge"].setEnabled(len(sel) > 1)
+        self.s_act["split"].setEnabled(bool(self._sup_merged(sel)))
+
+    def _sup_act(self, key):
+        sel = self._sup_sel()
+        if not sel or self.st is None:
+            return
+        if key == "show" and len(sel) == 1:
+            self._show_supplier(self.sups.index(sel[0]))
+        elif key == "merge" and len(sel) > 1:
+            names = [s["supplier"] for s in sorted(sel, key=lambda s: -s["n"])]
+            name, ok = QInputDialog.getItem(self.win, tr("合并成一家"), tr("用哪个名字"), names, 0, False)
+            if not ok:
+                return
+            target = next(s["key"] for s in sel if s["supplier"] == name)
+            self.st.merge_suppliers([s["key"] for s in sel], target)
+            self.refresh()
+        elif key == "split":
+            merged = self._sup_merged(sel)
+            if not merged:
+                return
+            if QMessageBox.question(self.win, tr("拆开合并"), tr("{0} 合并进来的 {1} 个名字拆开，各算各的？", sel[0]["supplier"],
+                                                                  len(merged))) != QMessageBox.Yes:
+                return
+            for k in merged:
+                self.st.unmerge(k)
+            self.refresh()
 
     def _show_supplier(self, i):
         if i is None:
@@ -1770,33 +1971,20 @@ class TrackingPage:
         self.ctl.set_filter(c, {self.sups[i]["supplier"]})
 
     def _sup_menu(self, pos):
-        ks = sorted({ix.row() for ix in self.st_t.selectionModel().selectedRows()})
-        sel = [self.sups[i] for i in (self.s_ctl.row_at(k) for k in ks) if i is not None]
+        """右键菜单 = 上面三个按钮的快捷方式"""
+        sel = self._sup_sel()
         if not sel or self.st is None:
             return
         m = QMenu(self.st_t)
-        a_merge = m.addAction(tr("合并成一家…"))
-        a_merge.setEnabled(len(sel) > 1)
-        merged = [k for k in self.st.aliases if self.st.canon(k) == sel[0]["key"]] if len(sel) == 1 else []
-        a_split = m.addAction(tr("拆开（{0} 个合并进来的名字）", len(merged)))
-        a_split.setEnabled(bool(merged))
-        a_show = m.addAction(tr("看这家的订单"))
-        a_show.setEnabled(len(sel) == 1)
+        acts = {}
+        for k in ("show", "merge", "split"):
+            acts[m.addAction(self.s_act[k].text())] = k
+        self._sup_actions()
+        for a, k in acts.items():
+            a.setEnabled(self.s_act[k].isEnabled())
         got = m.exec(self.st_t.viewport().mapToGlobal(pos))
-        if got == a_merge:
-            names = [s["supplier"] for s in sorted(sel, key=lambda s: -s["n"])]
-            name, ok = QInputDialog.getItem(self.win, tr("合并成一家"), tr("用哪个名字"), names, 0, False)
-            if not ok:
-                return
-            target = next(s["key"] for s in sel if s["supplier"] == name)
-            self.st.merge_suppliers([s["key"] for s in sel], target)
-            self.refresh()
-        elif got == a_split:
-            for k in merged:
-                self.st.unmerge(k)
-            self.refresh()
-        elif got == a_show:
-            self._show_supplier(self.sups.index(sel[0]))
+        if got in acts:
+            self._sup_act(acts[got])
 
     def suggest_merge(self):
         if self.st is None:

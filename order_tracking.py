@@ -9,7 +9,8 @@
   而且每张单的修改记录都留着（谁在什么时候确认、到货、改金额）。
 订单字段（都是可选的）：
   date 下单日期 · store 门店（"1".."5" / "BMS"）· supplier 供应商（照写的）· buyer 谁下的 · amount 金额（不含税）
-  confirmed 确认日期 · arrived 到货日期 · expected 手动填的预计到货（空 = 按这家供应商以往的到货天数推算）
+  confirmed 确认日期 · arrived 到货日期 · expected 手动填的预计到货（空 = 发出订单后第 7 个工作日，ARRIVE_WORKDAYS）
+  reminders 发过的催确认邮件 [{at, by, to, from, subject, mid}]（2026-12-01）
   state 特殊情况（partial 部分到货 / stuck 卡住了 / cancel 已取消）· kind（deter = 洗涤用品批发商单，不跟踪确认 / 到货）
   note 备注 · ref 从 Excel 导入的位置（OTT!B12）· origin（excel / app / mail）
   shipped 发货日期 · mails 从邮件认出来的进展 [{k 类别, d 时间, s 主题, f 发件人}]（mail_match，2026-11-07）
@@ -39,6 +40,8 @@ _STORE_WORDS = (("FOIANO", "1"), ("CAPANNORI", "2"), ("MARLIA", "2"), ("FILIPPO"
 IVA = 0.22
 PENDING_DAYS = 2          # 发出 2 个工作日还没收到确认 → 「待确认」黄色
 PENDING_RED_DAYS = 4      # 4 个工作日（差不多一个星期）还没确认 → 红色（2026-11-21 用户：两天黄、再久红色，按最优解）
+REMIND_DAYS = PENDING_DAYS  # 发出 2 个工作日还没确认 → 可以发催确认邮件（2026-12-01 用户：先手动点，以后再自动发）
+ARRIVE_WORKDAYS = 7       # 下单（发出订单信）后 7 个工作日还没到货 = 超期（2026-12-01 用户：不再按供应商以往的到货天数算）
 BMS_ABBR = {"1": "FO", "2": "MA", "3": "FI", "4": "SM", "5": "SC"}   # BMS 单后面写凑单门店：BMS (FO, MA, SC)
 ORDER_NO_RE = re.compile(r"\b(?:FO|MA|FI|SM|SC|BMS|CT)-\d{4}-[0-9A-F]{4}\b")   # 程序发的订单号（mail_send.order_no）
 
@@ -58,6 +61,18 @@ def workdays_between(d0, d1):
         if d.weekday() < 5:
             n += 1
     return n
+
+
+def add_workdays(d0, n):
+    """d0 之后第 n 个工作日（周一到周五）"""
+    if not d0:
+        return None
+    d, k = d0, 0
+    while k < n:
+        d += timedelta(days=1)
+        if d.weekday() < 5:
+            k += 1
+    return d
 
 
 def store_label(o):
@@ -673,7 +688,6 @@ def rows(st, today=None):
     """界面用的一行一张单（算好状态、预计到货、超期、用了几天、供应商显示名）"""
     today = today or date.today()
     leads = lead_times(st)
-    dflt = default_lead(leads)
     # 供应商显示名：同一家（合并后的键）最常见的写法
     spell = {}
     for o in st.orders.values():
@@ -708,13 +722,17 @@ def rows(st, today=None):
         d0 = to_date(o.get("date"))
         conf, arr = to_date(o.get("confirmed")), to_date(o.get("arrived"))
         exp_manual = to_date(o.get("expected"))
-        lead = lead_of(leads, k)
-        exp = exp_manual or ((d0 + timedelta(days=round(lead if lead is not None else dflt))) if d0 else None)
+        lead = lead_of(leads, k)                        # 这家以往的到货天数：只在供应商评估里参考，不再用来判断超期
+        sday = sent_day(o) or d0
+        due = add_workdays(sday, ARRIVE_WORKDAYS)       # 2026-12-01 用户：发出后 7 个工作日还没到 = 超期
+        exp = exp_manual or due
+        limit = max(due, exp_manual) if (due and exp_manual) else (due or exp_manual)   # 供应商说好晚一点送的不算超期
         open_ = s in OPEN
-        overdue = bool(open_ and exp and today > exp)
-        wd = workdays_between(sent_day(o), today) if s == "ordered" else 0
+        overdue = bool(open_ and limit and today > limit)
+        wd = workdays_between(sday, today) if s == "ordered" else 0
         wait_level = 2 if wd >= PENDING_RED_DAYS else 1 if wd >= PENDING_DAYS else 0
         pending = bool(s == "ordered" and wait_level)
+        rems = [x for x in (o.get("reminders") or []) if isinstance(x, dict)]
         days = (arr - d0).days if (arr and d0) else ((today - d0).days if (d0 and open_) else None)
         m = st.meta.get(oid, {})
         last = max(m.values(), key=lambda w: w[0]) if m else None
@@ -731,7 +749,9 @@ def rows(st, today=None):
                     "shipped": to_date(o.get("shipped")), "mails": list(o.get("mails") or []),
                     "receipts": list(o.get("receipts") or []), "booking": dict(o.get("booking") or {}),
                     "from_file": any((m.get(k) or ("", "", ""))[2] == "file" for k in ("amount", "colli")),
-                    "late_by": (today - exp).days if overdue else 0,
+                    "late_by": workdays_between(limit, today) if overdue else 0,   # 超期几个工作日
+                    "sent_day": sday, "due": due, "reminders": rems,
+                    "remind": bool(s == "ordered" and wd >= REMIND_DAYS and oid in st.orders and o.get("origin") != "wholesale"),
                     "cen": bool(o.get("cen")), "share": False, "part_of": None,
                     "group": bool(gs.get(oid) and gs[oid]["members"]), "virtual": oid not in st.orders,
                     "shares": dict(o.get("_shares") or o.get("shares") or {}), "own": o.get("_own") or 0.0,
@@ -745,7 +765,7 @@ def rows(st, today=None):
             r.update({"share": True, "part_of": pid, "status": pr["status"], "expected": pr["expected"],
                       "expected_manual": pr["expected_manual"], "lead": pr["lead"], "overdue": pr["overdue"],
                       "late_by": pr["late_by"], "open": pr["open"], "pending": False, "wait_days": 0,
-                      "wait_level": 0})
+                      "wait_level": 0, "remind": False, "due": pr["due"], "sent_day": pr["sent_day"]})
     return out
 
 
@@ -795,6 +815,102 @@ def supplier_stats(rs):
         s["med"] = _median(xs)
         s["max"] = max(xs) if xs else None
     return sorted(out.values(), key=lambda s: -s["amount"])
+
+
+# ===================================================================== 供应商评估（2026-12-01 用户：供应商页面做成供应商评估）
+EVAL_MIN = 3              # 至少 3 张能看出准不准时的单（到货了的 + 已经超期的）才评级，少了写「数据不足」
+EVAL_GRADES = ((85, "优秀"), (70, "良好"), (50, "一般"), (0, "需改进"))
+EVAL_WEIGHTS = {"ontime": 0.5, "confirm": 0.2, "receipt": 0.3}
+CONFIRM_GOOD, CONFIRM_BAD = 1, 5     # 确认用时：1 个工作日内满分，5 个工作日以上 0 分
+
+
+def supplier_eval(rs, today=None, since=None):
+    """
+    每家供应商（BMS 凑单算一张，待登记 / 取消的不算）在 since 以后下的单：
+      n 单数 · amount 金额 · arrived 到货张数 · ontime 准时到货（发出后 7 个工作日内，或手动填的预计到货以前）·
+      late 晚到 + 现在超期还没到的 · ontime_rate 准时率 · lead_wd 平均到货用时（工作日）· confirm_wd 平均确认用时（工作日）·
+      checked 登记过收货的张数 · issues 收货有问题的（部分收货 / 拒收）· reminders 发过几次催确认 · open 未完成 · overdue 现在超期 ·
+      score 0–100 / grade（样本少于 EVAL_MIN 张 → None / 「数据不足」）
+    得分 = 准时率 50% + 确认速度 20% + 收货没问题 30%（哪一项没数据就按其他几项算）
+    """
+    today = today or date.today()
+    out = {}
+    for r in rs:
+        if r["status"] in NOT_ORDERED or r.get("share"):
+            continue
+        if since and r.get("date") and r["date"] < since:
+            continue
+        s = out.setdefault(r["sup_key"], {"key": r["sup_key"], "supplier": r["supplier"], "n": 0, "amount": 0.0,
+                                         "arrived": 0, "ontime": 0, "late": 0, "leads": [], "confirms": [],
+                                         "checked": 0, "issues": 0, "reminders": 0, "open": 0, "overdue": 0,
+                                         "last": None, "deter": 0, "names": set()})
+        s["n"] += 1
+        s["amount"] += float(r["amount"] or 0)
+        s["names"].add(str(r["raw_supplier"]).strip())
+        if r["date"] and (s["last"] is None or r["date"] > s["last"]):
+            s["last"] = r["date"]
+        if r["status"] == "deter":                     # 批发商的单不跟踪确认 / 到货
+            s["deter"] += 1
+            continue
+        s["open"] += int(bool(r["open"]))
+        s["overdue"] += int(bool(r["overdue"]))
+        s["reminders"] += len(r.get("reminders") or [])
+        d0 = r.get("sent_day") or r.get("date")
+        if r.get("confirmed") and d0 and r["confirmed"] >= d0:
+            s["confirms"].append(workdays_between(d0, r["confirmed"]))
+        arr = r.get("arrived")
+        if arr and d0 and r["status"] in ("arrived", "partial") and 0 <= (arr - d0).days <= 120:
+            s["arrived"] += 1
+            s["leads"].append(workdays_between(d0, arr))
+            limit = r.get("due")
+            if r.get("expected_manual") and r.get("expected") and (not limit or r["expected"] > limit):
+                limit = r["expected"]
+            if limit is None or arr <= limit:
+                s["ontime"] += 1
+            else:
+                s["late"] += 1
+        elif r["overdue"]:
+            s["late"] += 1                              # 还没到、已经超期：算晚到
+        recs = [x for x in (r.get("receipts") or []) if isinstance(x, dict)]
+        if recs:
+            s["checked"] += 1
+            if any(x.get("result") in ("partial", "refused") for x in recs):
+                s["issues"] += 1
+    res = []
+    for s in out.values():
+        sample = s["ontime"] + s["late"]
+        s["ontime_rate"] = s["ontime"] / sample if sample else None
+        s["lead_wd"] = sum(s["leads"]) / len(s["leads"]) if s["leads"] else None
+        s["confirm_wd"] = sum(s["confirms"]) / len(s["confirms"]) if s["confirms"] else None
+        s["issue_rate"] = s["issues"] / s["checked"] if s["checked"] else None
+        parts = []
+        if s["ontime_rate"] is not None:
+            parts.append((EVAL_WEIGHTS["ontime"], s["ontime_rate"]))
+        if s["confirm_wd"] is not None:
+            c = (CONFIRM_BAD - min(max(s["confirm_wd"], CONFIRM_GOOD), CONFIRM_BAD)) / (CONFIRM_BAD - CONFIRM_GOOD)
+            parts.append((EVAL_WEIGHTS["confirm"], c))
+        if s["issue_rate"] is not None:
+            parts.append((EVAL_WEIGHTS["receipt"], 1 - s["issue_rate"]))
+        if sample >= EVAL_MIN and parts:
+            s["score"] = round(100 * sum(w * v for w, v in parts) / sum(w for w, _v in parts))
+            s["grade"] = next(g for lo, g in EVAL_GRADES if s["score"] >= lo)
+        else:
+            s["score"], s["grade"] = None, ("批发商" if s["deter"] == s["n"] else "数据不足")
+        s["sample"] = sample
+        res.append(s)
+    return sorted(res, key=lambda s: -s["amount"])
+
+
+def eval_summary(evs):
+    """评估页顶上几张卡：评级了几家、总的准时率、平均确认用时、需改进几家"""
+    rated = [s for s in evs if s["score"] is not None]
+    ont = sum(s["ontime"] for s in evs)
+    smp = sum(s["ontime"] + s["late"] for s in evs)
+    cf = [x for s in evs for x in s["confirms"]]
+    return {"rated": len(rated), "total": len(evs), "ontime_rate": ont / smp if smp else None, "sample": smp,
+            "confirm_wd": sum(cf) / len(cf) if cf else None,
+            "bad": sum(1 for s in rated if s["grade"] == "需改进"),
+            "overdue": sum(s["overdue"] for s in evs)}
 
 
 def budget_rows(rs, st):

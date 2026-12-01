@@ -206,7 +206,7 @@ class TransitOrdersDialog(QDialog):
         if st is not None and not done:
             if r["overdue"]:
                 st.setForeground(QColor(T("err")))
-                st.setToolTip(tr("已超过预计到货 {0} 天", r["late_by"]))
+                st.setToolTip(tr("超期 {0} 个工作日（发出订单后 7 个工作日还没到）", r["late_by"]))
             elif r["status"] == "partial":
                 st.setForeground(QColor(T("warn")))
         ex = self.t.item(k, 4)
