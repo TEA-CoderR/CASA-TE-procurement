@@ -430,3 +430,45 @@ def test_fixed_template_greets_only_same_recipient_and_default_senders(tmp_path,
     d = CMD.order_mail_draft(cfg, st, "SB", fetch_body=False, today=date(2026, 11, 26))
     assert d["from"] == "INFO@BMSPSRL.COM" and "per il magazzino BMS PARTNERS SRL" in d["body"]
     assert "Contatto scarico: 0583-570716" in d["body"]
+
+
+def test_reminder_replies_to_order_mail_records_it_and_keeps_status(tmp_path, monkeypatch):
+    """2026-12-01：发出 2 个工作日没确认 → 催确认邮件：回复原来那封订单信，同一封信的几张单一起催，状态不变"""
+    from datetime import datetime
+    import commands as CMD
+    import credentials
+    import mail_match as MM
+    import settings as SET
+    monkeypatch.setattr(SET, "app_dir", lambda: str(tmp_path))
+    st = _st(tmp_path / "tr")
+    sent = {"at": "2026-11-24T10:00:00", "to": ["ordini@sais.it"], "from": "INFO@BMSPSRL.COM",
+            "subject": "Ordine SAIS 2PDV 2411 · n. BMS-2411-AAAA", "mid": "<orig@bmspsrl.com>"}
+    st.set("sB", {"date": "2026-11-24", "store": "BMS", "supplier": "SAIS", "no": "BMS-2411-AAAA", "sent": sent})
+    st.set("s1", {"date": "2026-11-24", "store": "1", "supplier": "SAIS", "no": "FO-2411-BBBB", "sent": sent})
+    st.set("s2", {"date": "2026-11-24", "store": "2", "supplier": "SAIS", "no": "MA-2411-CCCC", "sent": sent,
+                  "confirmed": "2026-11-25"})                     # 已经确认的不催
+    settings = {"mail": {"accounts": ACCS}}
+    d = CMD.remind_draft(settings, st, "s1", now=datetime(2026, 11, 27, 9))
+    assert d["ids"] == ["s1", "sB"] and d["from"] == "INFO@BMSPSRL.COM" and d["to"] == ["ordini@sais.it"]
+    assert d["subject"] == "R: Ordine SAIS 2PDV 2411 · n. BMS-2411-AAAA" and d["reply_to"] == "<orig@bmspsrl.com>"
+    assert "FO-2411-BBBB" in d["body"] and "BMS-2411-AAAA" in d["body"] and "ai nostri ordini" in d["body"]
+    assert "sollecit" not in d["subject"].lower() and d["wait_days"] == 3
+    # 供应商回信的主题（R: R: Ordine …）照样认成确认信，不会被当成催款信跳过
+    assert MM.kind_of({"subject": "R: " + d["subject"], "from": "x@sais.it"}, {"info@bmspsrl.com"}) == "confirm"
+    credentials.set("mail.info@bmspsrl.com", "pw")
+    _SMTP.sent = []
+
+    def no_imap(*a, **k):
+        raise OSError("offline")
+    res = CMD.send_reminder(settings, st, d["ids"], d["from"], d["to"], [], d["subject"], d["body"], [],
+                            reply_to=d["reply_to"], smtp_factory=_SMTP, imap_factory=no_imap)
+    assert res["n"] == 2 and len(_SMTP.sent) == 1
+    msg = _SMTP.sent[0]
+    assert msg["In-Reply-To"] == "<orig@bmspsrl.com>" and msg["To"] == "ordini@sais.it"
+    st.reload()
+    for k in ("s1", "sB"):
+        o = st.orders[k]
+        assert OT.status(o) == "ordered" and len(o["reminders"]) == 1 and o["mails"][-1]["k"] == "remind"
+    assert not st.orders["s2"].get("reminders")
+    with pytest.raises(RuntimeError):                              # 已经确认的单不用催
+        CMD.remind_draft(settings, st, "s2")

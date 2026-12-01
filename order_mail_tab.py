@@ -18,7 +18,7 @@ COLS = [("date", "日期", 132), ("kind", "类型", 56), ("from", "发件人", 1
 
 def kind_label(k):
     return {"order": tr("下单"), "confirm": tr("确认"), "ship": tr("发货"), "reply": tr("回信"),
-            "invoice": tr("发票")}.get(k, k or "")
+            "invoice": tr("发票"), "remind": tr("催确认")}.get(k, k or "")
 
 
 def _fmt(d):
