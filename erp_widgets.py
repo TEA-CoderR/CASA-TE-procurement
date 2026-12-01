@@ -1299,11 +1299,19 @@ class StepperDelegate(QStyledItemDelegate):
         view.viewport().installEventFilter(self)
 
     def eventFilter(self, obj, ev):
-        if ev.type() == QEvent.Leave and self._hover is not None:     # 鼠标离开表格：去掉悬停效果
-            self._hover = None
-            obj.setCursor(Qt.ArrowCursor)
-            obj.update()
-        return False
+        try:
+            vp = self.view.viewport()
+        except (RuntimeError, AttributeError):    # 表格已经关掉 / 还没建好
+            return False
+        if obj is vp:
+            if ev.type() == QEvent.Leave and self._hover is not None:     # 鼠标离开表格：去掉悬停效果
+                self._hover = None
+                obj.setCursor(Qt.ArrowCursor)
+                obj.update()
+            return False
+        # 编辑框的键盘（回车 = 确定、Esc = 取消、Tab）：交给 Qt 原来的处理。
+        # 以前这里一律 return False，回车不会确定，只有点别处才存（2026-12-01 修）
+        return super().eventFilter(obj, ev)
 
     # ---- 编辑框：交给原来的委托 ----
     def createEditor(self, parent, opt, idx):
@@ -3725,3 +3733,84 @@ class BandHeader(QHeaderView):
             txt = fm.elidedText(str(g), Qt.ElideRight, max(0, int(x2 - lx - 12)))
             p.drawText(QRectF(lx + 6, 0, x2 - lx - 12, h - 2), Qt.AlignLeft | Qt.AlignVCenter, txt)
         p.end()
+
+
+class WrapHeader(QHeaderView):
+    """
+    表头文字放不下时自动分行（像 Excel 的「自动换行」；2026-12-01 用户：列名放不下可以分行，看着舒服一点）。
+    最多 max_lines 行，表头高度跟着最高的那一格；拖列宽 / 藏列时跟着重算。
+    字号、留白用 set_metrics 设（表格缩放时跟着变）。用 WrapHeader.install(表格) 换上（在设列宽、排序之前）。
+    """
+    SORT_W = 14                   # 排序小箭头占的宽度
+
+    def __init__(self, parent=None, max_lines=3):
+        super().__init__(Qt.Horizontal, parent)
+        self.max_lines = max_lines
+        self.px, self.pad_v, self.pad_h = 12, 6, 8
+        self._h = None
+        self.setSectionsClickable(True)
+        self.setHighlightSections(False)
+        self.setTextElideMode(Qt.ElideNone)
+        self.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter | Qt.TextWordWrap)
+        self.sectionResized.connect(self._changed)
+        self.sectionCountChanged.connect(self._changed)
+
+    @classmethod
+    def install(cls, table, max_lines=3):
+        h = cls(table, max_lines)
+        old = table.horizontalHeader()
+        align = old.defaultAlignment()
+        table.setHorizontalHeader(h)              # 旧的表头这时被删掉，先记下它的对齐
+        h.setDefaultAlignment(align | Qt.TextWordWrap)
+        for c in range(table.columnCount()):
+            it = table.horizontalHeaderItem(c)
+            if it is not None:
+                a = it.textAlignment() or int(align)
+                it.setTextAlignment(Qt.Alignment(int(a)) | Qt.TextWordWrap)
+        h.model().headerDataChanged.connect(lambda *_a: h._changed())
+        h.set_metrics(12, 6, 8)
+        return h
+
+    def set_metrics(self, px, pad_v, pad_h):
+        self.px, self.pad_v, self.pad_h = int(px), int(pad_v), int(pad_h)
+        self.setStyleSheet(f"QHeaderView::section {{ font-size: {self.px}px; padding: {self.pad_v}px {self.pad_h}px; }}")
+        self._changed()
+
+    def _font(self):
+        f = QFont(self.font())
+        f.setPixelSize(self.px)
+        f.setWeight(QFont.DemiBold)
+        return f
+
+    def word_width(self, text):
+        """最长一个词的宽度（列至少这么宽，词不会被切开）"""
+        fm = QFontMetrics(self._font())
+        return max((fm.horizontalAdvance(w) for w in str(text or "").split()), default=0) + 2 * self.pad_h + self.SORT_W
+
+    def lines(self, logical):
+        m = self.model()
+        text = str(m.headerData(logical, Qt.Horizontal, Qt.DisplayRole) or "") if m is not None else ""
+        if not text:
+            return 1
+        from PySide6.QtCore import QRect
+        fm = QFontMetrics(self._font())
+        w = max(10, self.sectionSize(logical) - 2 * self.pad_h - self.SORT_W)
+        r = fm.boundingRect(QRect(0, 0, w, 100000), int(Qt.TextWordWrap), text)
+        return max(1, min(self.max_lines, round(r.height() / max(1, fm.lineSpacing()))))
+
+    def need_height(self):
+        n = max((self.lines(c) for c in range(self.count()) if not self.isSectionHidden(c)), default=1)
+        return n * QFontMetrics(self._font()).lineSpacing() + 2 * self.pad_v + 3
+
+    def sizeHint(self):
+        s = super().sizeHint()
+        if self._h is None:
+            self._h = self.need_height()
+        return QSize(s.width(), self._h)
+
+    def _changed(self, *_a):
+        old = self._h
+        self._h = None
+        if old != self.sizeHint().height():
+            self.updateGeometry()
+            self.geometriesChanged.emit()          # 表格按新的表头高度重新排
