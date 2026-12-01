@@ -5676,5 +5676,13 @@ TRANSLATIONS = {
     '最久超期 {0} 个工作日': ('Longest {0} working days overdue', 'Massimo ritardo {0} giorni lavorativi'),
     '{0} 合并进来的 {1} 个名字拆开，各算各的？': ('Separate the {1} names merged into {0}, each counted on its own?', 'Separare i {1} nomi uniti a {0}, ognuno contato a parte?'),
     '超期 {0} 个工作日（发出订单后 7 个工作日还没到）': ('{0} working days overdue (not received 7 working days after sending)', "In ritardo di {0} giorni lavorativi (non arrivato 7 giorni lavorativi dopo l'invio)"),
+    # 2026-12-01 预约平台改成上午 / 下午
+    '上午': ('Morning', 'Mattina'),
+    '下午': ('Afternoon', 'Pomeriggio'),
+    '{0:%d/%m} 上午、下午都约满了，换一天': ('{0:%d/%m}: morning and afternoon are both full, choose another day', '{0:%d/%m}: mattina e pomeriggio al completo, scegliere un altro giorno'),
+    '{0:%d/%m} 选上午或下午，司机这段时间内到': ('{0:%d/%m}: choose morning or afternoon; the driver arrives within that window', '{0:%d/%m}: scegliere mattina o pomeriggio; l\'autista arriva in quella fascia'),
+    '已约满': ('Full', 'Completo'),
+    '还可约 {0} 个': ('{0} places left', 'Ancora {0} posti'),
+    '请选一个卸货时段（或勾「暂不预约」）': ('Choose an unloading window (or tick «Do not book now»)', 'Scegliere una fascia di scarico (o spuntare «Non prenotare ora»)'),
     # ==== B 新加的翻译写在这一行上面 ====
 }

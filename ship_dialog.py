@@ -236,13 +236,22 @@ class ShipDialog(QDialog):
             self.slot_info.setText("⚠ " + str(err))
             return
         dur, slots = res
-        if not slots:
-            self.slot_info.setText(tr("{0:%d/%m} 没有可约的时间，换一天或换车型", day))
-            return
-        self.slot_info.setText(tr("{0:%d/%m} 可约 {1} 个时间 · 卸货约 {2} 分钟", day, len(slots), dur))
-        for k, t in enumerate(slots):
-            btn = QPushButton(t)
+        open_ = [s for s in slots if s.get("free") is None or s["free"] > 0]
+        if not open_:
+            self.slot_info.setText(tr("{0:%d/%m} 上午、下午都约满了，换一天", day) if slots
+                                   else tr("{0:%d/%m} 没有可约的时间，换一天或换车型", day))
+        elif slots[0].get("slot"):
+            self.slot_info.setText(tr("{0:%d/%m} 选上午或下午，司机这段时间内到", day))
+        else:
+            self.slot_info.setText(tr("{0:%d/%m} 可约 {1} 个时间 · 卸货约 {2} 分钟", day, len(slots), dur))
+        for k, s in enumerate(slots):
+            btn = QPushButton(BA.slot_text(s))
+            full = s.get("free") is not None and s["free"] <= 0
+            if s.get("free") is not None:
+                btn.setText(BA.slot_text(s) + "  · " + (tr("已约满") if full else tr("还可约 {0} 个", s["free"])))
+            btn.setProperty("slot_time", s.get("time"))
             btn.setCheckable(True)
+            btn.setEnabled(not full)
             btn.setObjectName("Chip")
             btn.setCursor(Qt.PointingHandCursor)
             self.slot_group.addButton(btn)
@@ -250,7 +259,7 @@ class ShipDialog(QDialog):
 
     def chosen_time(self):
         b = self.slot_group.checkedButton()
-        return b.text() if b else None
+        return b.property("slot_time") if b else None
 
     def result(self):
         return {"shipped": self.ship_day.date().toPython(), "ddt": self.ddt.text().strip(),
@@ -263,7 +272,7 @@ class ShipDialog(QDialog):
         x = self.result()
         if x["book"]:
             if not x["time"]:
-                self.err.setText("⚠ " + tr("请选一个卸货时间（或勾「暂不预约」）"))
+                self.err.setText("⚠ " + tr("请选一个卸货时段（或勾「暂不预约」）"))
                 return
             if not x["carrier"]:
                 self.err.setText("⚠ " + tr("请填承运商"))

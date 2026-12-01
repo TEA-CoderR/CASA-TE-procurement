@@ -129,3 +129,23 @@ def test_nothing_to_ask_no_network_and_short_reason():
                   "/api/erp/bookings?order=FO-0101-AAAA (Caused by NameResolutionError(getaddrinfo failed))")
     t = BA.net_reason(e)
     assert "DNS" in t and "order=" not in t
+
+
+def test_half_day_slots_with_places_left_and_shown_as_morning_afternoon():
+    """2026-12-01 用户：可约时间改成上午 / 下午两段，每段最多 5 个"""
+    BA.set_token("k" * 40)
+    slots = [{"slot": "am", "time": "09:00", "endTime": "13:00", "capacity": 5, "free": 0},
+             {"slot": "pm", "time": "13:00", "endTime": "18:00", "capacity": 5, "free": 3}]
+    s = FakeSession({("GET", "/api/erp/availability"): (200, {"durationMin": 30, "slots": slots})})
+    dur, got = BA.availability({}, "1", date(2026, 12, 2), "van", 2, session=s)
+    assert dur == 30 and [(x["slot"], x["free"]) for x in got] == [("am", 0), ("pm", 3)]
+    assert BA.slot_text(got[1]) == "下午 13:00–18:00"
+    # 老平台只回准确时间
+    s = FakeSession({("GET", "/api/erp/availability"): (200, {"durationMin": 30, "slots": [{"time": "10:15"}]})})
+    _, old = BA.availability({}, "1", date(2026, 12, 2), "van", 2, session=s)
+    assert old[0]["free"] is None and BA.slot_text(old[0]) == "10:15"
+    # 订单上记的预约：一行写上午 / 下午
+    bk = BA.record({"id": 1, "status": "confirmed", "date": "2026-12-02", "time": "09:00", "endTime": "13:00",
+                    "slot": "am", "carrierName": "BRT"})
+    assert BA.text(bk).startswith("02/12 上午 09:00–13:00 · BRT")
+    assert BA.text({"date": "2026-11-24", "time": "09:30", "carrier": "SDA"}) == "24/11 09:30 · SDA"
