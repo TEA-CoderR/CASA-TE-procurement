@@ -313,12 +313,16 @@ def pick_list(lists, store, run_at, run_id=""):
     平台上这家店的清单里，这次比价用的那张（最近的一张）：
       已经有比价结果的（feedback.run = 哪次比价）：同一次（修改分配 / 换方案）或更新的一次比价才写；
       还只有检查结果的：检查写回在这次比价之前才写（打开以前的历史记录改分配，不会写到这周的清单上）。
+    结果是按实际订单写的（source = office，这周没用扫码枪清单）不算：再推照样走实际订单那条路（_publish_office）。
+    以前当成扫码枪清单来合，每个订单商品都标成「采购部加的」，扫了没订的零散商品多出没名字的行（2026-12-01 FOIANO / S.FILIPPO）。
     """
     best = None
     for lst in lists or []:
         if str(lst.get("entityCode")) != str(store) or not lst.get("feedback"):
             continue
         fb = lst.get("feedback") or {}
+        if fb.get("source") == "office":
+            continue
         at = _local(lst.get("feedbackAt"))
         done = str(fb.get("run") or "")
         if done:
