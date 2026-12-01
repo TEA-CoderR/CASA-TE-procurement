@@ -4,7 +4,7 @@
 """
 import json
 
-COMPANY_DEFAULTS_VER = 32          # v3.3.36 发布时同步
+COMPANY_DEFAULTS_VER = 33          # v3.3.37 发布时同步
 
 COMPANY_DEFAULTS = json.loads(r'''
 {
@@ -1819,7 +1819,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "transit_dlg_cols_hidden": [],
   "transit_dlg_cols_hidden_ver": 1,
   "transit_dlg_columns_ver": 1,
-  "written_at": "12-01 18:54"
+  "written_at": "12-01 19:06"
  },
  "update_auto": true,
  "volantino": {
