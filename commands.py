@@ -1812,3 +1812,62 @@ def undo_move_stray(st, undo, via="desktop", actor=None):
     if undo:
         st.set_many([(oid, {"file": p}) for oid, p in undo])
     audit(actor or st.me, via, "undo_move_stray_files", None, {"orders": len(undo)})
+
+
+# ===================================================================== 同步订单文件里人手改的（2026-12-01）
+def order_file_changes(st, days=30, today=None):
+    """
+    订单跟踪里最近 days 天总仓采购生成的订单文件，哪几家供应商的文件在 Excel 里存过（只看修改时间，不打开文件）
+    → [{"meta": 记录路径, "supplier", "day", "files": [改过的文件]}]
+    """
+    from datetime import date, timedelta
+    import order_resync as RS
+    today = today or date.today()
+    since = (today - timedelta(days=days)).isoformat()
+    paths = sorted({str(o.get("file")) for o in st.orders.values()
+                    if o.get("origin") == RS.SOURCE and o.get("file") and str(o.get("date") or "") >= since
+                    and o.get("state") != "cancel"})
+    out = []
+    for mp in RS.metas_for(paths):
+        try:
+            m = RS.load_meta(mp)
+        except (OSError, ValueError):
+            continue
+        ch = RS.changed_files(m)
+        if ch:
+            out.append({"meta": mp, "supplier": m["supplier"], "day": m.get("day"), "files": ch})
+    return out
+
+
+def order_file_scan(st, metas):
+    """几家供应商一起读：[(scan 结果 或 None, 出错文字)]，每个结果多两项：blocked（不能自动改去向的）、resend（要重新发的去向）"""
+    import order_resync as RS
+    out = []
+    for mp in metas:
+        try:
+            res = RS.scan(mp)
+            res["blocked"] = RS.blocked(res, st)
+            res["resend"] = RS.sent_changed(res, st)
+            out.append((res, ""))
+        except Exception as e:
+            out.append((None, f"{os.path.basename(mp)}：{e}"))
+    return out
+
+
+def order_file_sync(st, res, via="desktop", actor=None):
+    """同步一家供应商：重新生成要发的文件 + 汇总文件，订单跟踪的待登记跟着改（带审计）→ apply 的结果（含 undo）"""
+    import order_resync as RS
+    out = RS.apply(res, st, actor=actor or st.me)
+    m = res["meta"]
+    audit(actor or st.me, via, "order_file_sync",
+          {"supplier": m["supplier"], "day": m.get("day"), "meta": m["_path"],
+           "moves": [[str(a) for a in mv] for mv in res["moves"]], "cells": len(res["cells"])},
+          {"files": [os.path.basename(p) for p in out["files"]], "orders": out["orders"]})
+    return out
+
+
+def order_file_sync_undo(st, undos, via="desktop", actor=None):
+    import order_resync as RS
+    for u in undos:
+        RS.undo(u, st)
+    audit(actor or st.me, via, "order_file_sync_undo", {"n": len(undos)}, None)
