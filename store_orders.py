@@ -461,23 +461,25 @@ PDV_ROW_BLOCK = 100000      # 门店采购 SCHEDA 有几页 GRIGLIA 时，第 k 
 
 def _find_header(ws):
     """商品表头（Cod.Art. / Codice EAN / Colli …那一行）：({键: 列}, 行号)；找不到 ({}, None)"""
+    # 2026-12-01：VENERDI 的 SCHEDA PTS SRL 不是标准模板：「Cod。Art」（中文句号）、「EAN」、「Confezioni per cartone」、
+    # 「Codice Prodotto」→ 整张表读不了。同样意思的几种写法都认（只认整格，不猜）
     for i, row in enumerate(ws.iter_rows(min_row=1, max_row=15, values_only=True), 1):
         found = {}
         for c, v in enumerate(row, 1):
-            n = _norm(v).replace(" ", "")
-            if n == "COD.ART.":
+            n = _norm(v).replace(" ", "").replace("。", ".").replace("．", ".")
+            if n in ("COD.ART.", "COD.ART", "CODART", "CODARTICOLO", "CODICEARTICOLO"):
                 found["code"] = c
-            elif n == "CODICEEAN":
+            elif n in ("CODICEEAN", "EAN", "CODEAN", "CODICEABARRE", "BARCODE"):
                 found["ean"] = c
             elif n.startswith("DESCRIZIONE"):
                 found["desc"] = c
-            elif n == "PZ*COLLI":
+            elif n in ("PZ*COLLI", "PZ*COLLO", "CONFEZIONIPERCARTONE", "PZPERCARTONE", "PEZZIPERCARTONE"):
                 found["pack"] = c
             elif n == "COLLI":
                 found["colli"] = c
             elif n == "PREZZONETTO":
                 found["price"] = c
-            elif n.startswith("CODICEFORN") or n in ("COD.FORN.", "CODFORN", "COD.FORNITORE"):
+            elif n.startswith("CODICEFORN") or n in ("COD.FORN.", "CODFORN", "COD.FORNITORE", "CODICEPRODOTTO", "COD.PROD."):
                 found["sup_code"] = c          # 供应商自己的货号（Codice Fornitore）
         if "colli" in found and ("ean" in found or "code" in found):
             return found, i
@@ -584,6 +586,8 @@ def parse_scheda(path, overrides=None):
         for sid, sheet in info["sheets"].items():
             if sheet == first:
                 continue
+            if (wb[sheet].max_row or 0) <= hdr:
+                info["warnings"].append(f"{sheet} 页是空的（只有 {first} 页有商品），这家店的数据没读到")
             # 同一个编号可能出现好几行（例如 ASS. 整箱一行 + 各个颜色一行，编号、EAN 都一样）：
             # 同一行号上编号对得上就用同一行；对不上才按编号找，第 n 次出现对第 n 次出现（不能都对到第一行）
             row_keys, key_rows = {}, {}

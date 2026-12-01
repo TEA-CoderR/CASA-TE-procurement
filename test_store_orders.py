@@ -548,3 +548,16 @@ def test_pdv_order_file_has_extra_columns_on_every_grid(tmp_path):
         assert [ws.cell(row, c).value for c in range(12, 16)] == [3, arr, 12, "14/11/2026"]
     assert wb["GRIGLIA ESTIVI"]["H6"].value == 2
     assert wb["GRIGLIA ESTIVI"].cell(7, 12).value is None          # 数据库没有的商品留空
+
+
+def test_header_of_non_standard_scheda_is_found():
+    """2026-12-01 VENERDI SCHEDA PTS SRL：「Cod。Art」（中文句号）/ EAN / Confezioni per cartone / Codice Prodotto → 以前整张读不了"""
+    from openpyxl import Workbook
+    ws = Workbook().active
+    for _ in range(4):
+        ws.append(["DETTAGLIO  ORDINE "])
+    ws.append(["NO.", "Immagine", "Cod。Art", "Codice Prodotto", "EAN", "Descrizione Prodotto", "Confezioni per cartone",
+               "Colli", "Qtà Ordine", "PREZZO\n NETTO", "IMPORTO"])
+    cols, hdr = S._find_header(ws)
+    assert hdr == 5
+    assert cols == {"code": 3, "sup_code": 4, "ean": 5, "desc": 6, "pack": 7, "colli": 8, "price": 10}
