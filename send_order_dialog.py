@@ -310,3 +310,141 @@ class SendOrderDialog(QDialog):
         if self.on_sent:
             self.on_sent(self.result_info)
         self.accept()
+
+
+# ===================================================================== 催确认邮件（2026-12-01）
+def open_remind(parent, st, settings, oid, on_sent=None):
+    """发出 2 个工作日还没确认的单：催确认邮件窗口（回复原来那封订单信），看过、点「发送」才发"""
+    import commands as CMD
+    from erp_widgets import BusyDialog
+    d, err = BusyDialog.run(parent, tr("发送催确认邮件"), tr("正在准备邮件…"), lambda: CMD.remind_draft(settings, st, oid))
+    if err:
+        QMessageBox.warning(parent, tr("发送催确认邮件"), str(err))
+        return None
+    dlg = RemindDialog(parent, st, settings, d, on_sent=on_sent)
+    dlg.exec()
+    return dlg.result_info
+
+
+class RemindDialog(QDialog):
+    """上：供应商 · 几张单 · 等了几个工作日 · 催过几次；中：发件 · 收件 · 抄送 · 主题 · 正文 · 附件；下：取消 · 发送"""
+
+    def __init__(self, parent, st, settings, d, on_sent=None):
+        super().__init__(parent)
+        import mail_send as MS
+        from erp_widgets import tip_label
+        self.st, self.settings, self.d, self.on_sent = st, settings, d, on_sent
+        self.result_info = None
+        self.setWindowTitle(tr("发送催确认邮件"))
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 16)
+        lay.setSpacing(12)
+        title = QLabel(tr("催确认 · {0}", d["supplier"]))
+        title.setStyleSheet("font-size:15px; font-weight:700;")
+        lay.addWidget(title)
+        names = [MS.STORE_LABEL.get(s, s) for s in d["stores"]]
+        nos = " · ".join(dict.fromkeys(d["nos"].values()))
+        sub = QLabel(tr("{0} 张单：{1} · 订单号 {2} · 发出 {3} 个工作日还没确认", len(d["ids"]), " · ".join(names), nos,
+                        d["wait_days"]))
+        sub.setObjectName("Faint")
+        sub.setWordWrap(True)
+        lay.addWidget(sub)
+        if d["reminders"]:
+            last = str(d["reminders"][-1].get("at") or "")[:16].replace("T", " ")
+            warn = QLabel(tr("已经催过 {0} 次（上次 {1} · {2}）", len(d["reminders"]), last, d["reminders"][-1].get("by") or ""))
+            warn.setStyleSheet(f"color:{T('warn')}; font-weight:600;")
+            lay.addWidget(warn)
+        g = QGridLayout()
+        g.setHorizontalSpacing(10)
+        g.setVerticalSpacing(8)
+
+        def lab(text, tip, r):
+            w = tip_label(text, tip) if tip else QLabel(text)
+            g.addWidget(w, r, 0, Qt.AlignRight | Qt.AlignVCenter)
+        lab(tr("发件"), tr("用发订单的那个邮箱发（回复原来那封订单信，供应商那边在同一个邮件对话里）"), 0)
+        self.e_from = QComboBox()
+        for a in d["accounts"]:
+            self.e_from.addItem(a["address"], a["address"])
+        self.e_from.setCurrentIndex(max(0, self.e_from.findData(d["from"])))
+        g.addWidget(self.e_from, 0, 1)
+        lab(tr("收件"), tr("原来那封订单信的收件人；不是程序发的单用通讯录里的地址。几个地址用逗号隔开"), 1)
+        self.e_to = QLineEdit(", ".join(d["to"]))
+        self.e_to.setPlaceholderText(tr("填供应商的邮箱"))
+        g.addWidget(self.e_to, 1, 1)
+        lab(tr("抄送"), tr("公司里平时一起收订单信的同事"), 2)
+        self.e_cc = QLineEdit(", ".join(d["cc"]))
+        g.addWidget(self.e_cc, 2, 1)
+        lab(tr("主题"), tr("「R:」+ 原来订单信的主题：供应商回信时主题里有订单号，邮件核对能对到这张单。"
+                         "不要写「Sollecito」（程序会把带这个词的信当成催款信跳过）"), 3)
+        self.e_subj = QLineEdit(d["subject"])
+        g.addWidget(self.e_subj, 3, 1)
+        g.setColumnStretch(1, 1)
+        lay.addLayout(g)
+        self.e_body = QPlainTextEdit(d["body"])
+        self.e_body.setMinimumHeight(170)
+        lay.addWidget(self.e_body, 1)
+        self.att = []
+        for path, name, ok in d["files"]:
+            row = QHBoxLayout()
+            cb = QCheckBox("📎 " + name)
+            cb.setChecked(ok)
+            cb.setEnabled(ok)
+            cb.setToolTip(path if ok else tr("这台电脑上找不到订单文件，不带附件也可以发：\n{0}", path))
+            row.addWidget(cb)
+            if not ok:
+                miss = QLabel(tr("这台电脑上找不到"))
+                miss.setObjectName("Faint")
+                row.addWidget(miss)
+            row.addStretch()
+            lay.addLayout(row)
+            self.att.append((cb, path, name))
+        foot = QHBoxLayout()
+        self.status = QLabel("")
+        self.status.setStyleSheet(f"color:{T('err')};")
+        foot.addWidget(self.status, 1)
+        cancel = QPushButton(tr("取消"))
+        cancel.clicked.connect(self.reject)
+        self.b_send = QPushButton(tr("发送"))
+        self.b_send.setObjectName("Primary")
+        self.b_send.setDefault(True)
+        self.b_send.clicked.connect(self._send)
+        foot.addWidget(cancel)
+        foot.addWidget(self.b_send)
+        lay.addLayout(foot)
+        self.resize(720, 580)
+        from erp_widgets import fit_to_screen
+        fit_to_screen(self)
+
+    def _send(self):
+        import mail_send as MS
+        import commands as CMD
+        from erp_widgets import BusyDialog
+        to, cc = MS.split_addrs(self.e_to.text()), MS.split_addrs(self.e_cc.text())
+        bad = [a for a in to + cc if not MS.valid_address(a)]
+        if not to:
+            self.status.setText(tr("请填收件人"))
+            return
+        if bad:
+            self.status.setText(tr("这几个地址不对：{0}", ", ".join(bad)))
+            return
+        subj = self.e_subj.text().strip()
+        if not subj:
+            self.status.setText(tr("请填主题"))
+            return
+        files = [(p, n) for cb, p, n in self.att if cb.isChecked()]
+        frm = self.e_from.currentData()
+        msg = tr("用 {0} 发给：\n{1}\n抄送：{2}\n附件：{3}\n\n订单状态不变（还是「已下单」），单上记下催过一次，同事都看得到。\n"
+                 "邮件发出去撤不回，确定发送？", frm, ", ".join(to), ", ".join(cc) or "—",
+                 ", ".join(n for _p, n in files) or tr("（没有附件）"))
+        if QMessageBox.question(self, tr("发送催确认邮件"), msg) != QMessageBox.Yes:
+            return
+        res, err = BusyDialog.run(self, tr("发送催确认邮件"), tr("正在发送…"), lambda: CMD.send_reminder(
+            self.settings, self.st, self.d["ids"], frm, to, cc, subj, self.e_body.toPlainText(), files,
+            reply_to=self.d.get("reply_to")))
+        if err:
+            self.status.setText(tr("没发出去：{0}", err))
+            return
+        self.result_info = dict(res, to=to, ids=self.d["ids"])
+        if self.on_sent:
+            self.on_sent(self.result_info)
+        self.accept()
