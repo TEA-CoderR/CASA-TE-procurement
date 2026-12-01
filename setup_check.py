@@ -51,6 +51,8 @@ def items(settings, db_ok=None):
         sync = (False, tr("没找到同步文件夹"))
     elif miss:
         sync = (False, tr("找不到：{0}", "、".join(miss)))
+    elif SP.outside(s):                   # 2026-12-01：订单文件生成在本机别处，别的电脑看不到
+        sync = (False, tr("不在同步文件夹：{0}（生成的订单文件别人看不到）", "、".join(tr(x["label"]) for x in SP.outside(s))))
     else:
         sync = (True, SP.root(s))
     out.append({"key": "sync", "label": tr("同步文件夹"), "need": True, "ok": sync[0], "detail": sync[1], "cat": "conn"})

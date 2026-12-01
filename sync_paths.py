@@ -12,6 +12,7 @@
 用户单独选过、而且文件夹在的不动（= 单独设置）。不依赖界面。
 """
 import os
+import re
 
 SYNC_NAME = os.path.join("SynologyDrive", "SynologyDrive")
 
@@ -37,15 +38,74 @@ def looks_like_root(p):
 
 
 def find_root(home=None, drives=None):
-    """自动找同步文件夹：各个盘符下 / 用户文件夹下的 SynologyDrive\\SynologyDrive；找不到 None"""
+    """
+    自动找同步文件夹：各个盘符下 / 用户文件夹下的 SynologyDrive\\SynologyDrive，或者只有一层 SynologyDrive
+    （2026-12-01 查订单跟踪：同事电脑上是 D:\\SynologyDrive\\2 Griglia… 和 C:\\Users\\…\\SynologyDrive\\2 Griglia…）；找不到 None
+    """
     home = home or os.path.expanduser("~")
     if drives is None:
         drives = [f"{c}:\\" for c in "DEFGHCIJKLMNOPQRSTUVWXYZ"] if os.name == "nt" else []
     for base in list(drives) + [home]:
-        p = os.path.join(base, SYNC_NAME)
-        if looks_like_root(p):
-            return os.path.normpath(p)
+        for name in (SYNC_NAME, "SynologyDrive"):
+            p = os.path.join(base, name)
+            if looks_like_root(p):
+                return os.path.normpath(p)
     return None
+
+
+# ---------- 别的电脑记下的路径 → 这台电脑的（2026-12-01 用户：订单文件只有生成的那个人电脑上找得到） ----------
+# 订单跟踪里记的是生成那台电脑上的整条路径；每台电脑同步文件夹的位置不一样，按同步文件夹里第一层的文件夹名换过来
+TOP_NAMES = ("2 Griglia per gli ordini", "Ordine DETERSIVI")
+_ROOT = {"path": ""}
+
+
+def set_root(path):
+    """程序打开时记下这台电脑的同步文件夹（local_path 用）"""
+    _ROOT["path"] = path if _isdir(path) else ""
+
+
+def local_path(path, root_dir=None):
+    """
+    别的电脑上的路径 → 这台电脑上同一个文件（在同步文件夹里才换得过来）。本来就在 / 换不过来 → 原样返回。
+    例：C:\\Users\\matteo\\SynologyDrive\\2 Griglia per gli ordini\\04 …\\x.xlsx → D:\\SynologyDrive\\SynologyDrive\\2 Griglia…\\x.xlsx
+    """
+    if not path:
+        return path
+    p = str(path)
+    if os.path.exists(p):
+        return p
+    r = root_dir or _ROOT["path"]
+    if not r:
+        return p
+    parts = [x for x in re.split(r"[\\/]+", p) if x]
+    low = [x.casefold() for x in parts]
+    for name in TOP_NAMES:
+        k = name.casefold()
+        if k in low:
+            q = os.path.join(r, *parts[low.index(k):])
+            if os.path.exists(q):
+                return q
+    return p
+
+
+def inside(path, root_dir):
+    """path 在同步文件夹里面"""
+    if not path or not root_dir:
+        return False
+    a = os.path.normcase(os.path.normpath(os.path.abspath(path)))
+    b = os.path.normcase(os.path.normpath(os.path.abspath(root_dir)))
+    return a == b or a.startswith(b.rstrip("\\/") + os.sep)
+
+
+SHARED_KEYS = ("store_orders", "store_pdv", "deter")    # 会生成订单文件的：一定要在同步文件夹里（别人才看得到）
+
+
+def outside(settings):
+    """会生成订单文件、却不在同步文件夹里的那几项 [{key, label, path}]（同步文件夹没设好 → []，那边另外提示）"""
+    r = root(settings)
+    if not r:
+        return []
+    return [x for x in status(settings) if x["key"] in SHARED_KEYS and x["ok"] and not inside(x["path"], r)]
 
 
 def _get(settings, path):
