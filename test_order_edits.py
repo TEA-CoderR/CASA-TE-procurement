@@ -182,3 +182,50 @@ def test_total_row_formula_is_not_an_order_line(tmp_path, monkeypatch):
     assert "@7" not in OE.expected(data["state"], "MEGA.xlsx")
     e = {"kind": "manual", "file": "MEGA.xlsx", "key": "@7", "ean": "", "new": 3, "row": None}
     assert OE.plan(data, [e])[2] == {}
+
+
+def test_compare_and_rewrite_with_other_barcode_of_same_product(tmp_path, monkeypatch):
+    """2026-12-01：主订单的条码报价里没有、同一个商品的另一个条码有 → 按那个条码比价、写进那一行；
+    修改分配、发信前核对订单文件都按它对上（不能当成「以前留下的」拦住）"""
+    import reorder_service as RS
+    import service
+    import commands as CMD
+    monkeypatch.setattr(service, "_save_history", lambda *a, **k: None)
+    monkeypatch.setattr(service, "_backup_inputs", lambda *a, **k: None)
+    monkeypatch.setattr(service, "track_orders", lambda *a, **k: None)
+    monkeypatch.setattr(service, "_publish_store_result", lambda *a, **k: None)
+    monkeypatch.setattr(service, "calculate_formulas", lambda p, *a, **k: p)
+    monkeypatch.setattr(service, "convert_to_xlsx", lambda p, *a, **k: p)
+    monkeypatch.setattr(service, "fill_missing_suppliers", lambda *a, **k: 0)
+    monkeypatch.setattr(service, "barcode_links", lambda eans, *a, **k: {"6621960003494": ["5500027896693", "5000204238242"]})
+    root = tmp_path / "2026-11-29" / "S.MARCO"
+    for d in ("ORDINE", "distribuire", "eliminare", "_备份"):
+        (root / d).mkdir(parents=True)
+    main = root / "ORDINE" / "确认订单.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.append(RS.ORDER_HEADERS)
+    ws.append(["6621960003494", "PRONTO TRIGGER ALOE VERA ML.50", 2, 24, "185771", 12, "S.MARCO"])
+    ws.append(["8000000000011", "SAPONE", 1, 6, "1", 6, "S.MARCO"])
+    wb.save(main)
+    RS.save_snapshot(str(main), 5, {5: {"185771": {"inv": 0, "daily": 1, "cycle": 30, "ean": "6621960003494"}}})
+    _quote(root / "distribuire" / "MEGA.xlsx", [["5000204238242", "PRONTO TRIGGER 500ML ALOE", 12, 2.5, None],
+                                                ["8000000000011", "SAPONE", 6, 1.0, None]])
+    logs = []
+    s = service.run_process(str(main), str(root / "eliminare"), str(root / "distribuire"), logs.append,
+                            settings={})
+    assert s["ok"], s.get("error")
+    st = s["state"]
+    assert st["ean_alias"] == {"MEGA.xlsx": {"6621960003494": "5000204238242"}}
+    assert st["assignment"] == {2: "MEGA.xlsx", 3: "MEGA.xlsx"} and s["missing"] == 0, "\n".join(map(str, logs))
+    w = load_workbook(root / "distribuire" / "MEGA.xlsx").active
+    assert [w.cell(r, 5).value for r in (2, 3)] == [2, 1]                  # 写在批发商报价那个条码的行
+    assert service.linked_lines(st["rows"], st["assignment"], st["ean_alias"])[0]["quote_ean"] == "5000204238242"
+    order = next((root / "Ordini").glob("*.xlsx"))
+    assert OE.find(s, check_all=True) == []                                # 订单文件和程序对得上
+    CMD._check_attachments([(str(order), "Ordine.xlsx")])                  # 发信前核对不拦
+    # 修改分配（改数量：36 件 = 3 箱）照样写到那一行
+    out, _n = service.rewrite_assignment(s, dict(st["assignment"]), {}, lambda *a: None, qty={2: 36})
+    w = load_workbook(root / "distribuire" / "MEGA.xlsx").active
+    assert [w.cell(r, 5).value for r in (2, 3)] == [3, 1]
+    assert OE.find(out, check_all=True) == []

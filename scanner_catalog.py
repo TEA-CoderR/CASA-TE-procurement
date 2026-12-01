@@ -622,6 +622,10 @@ def store_data(settings, rows, quotes, log=print, stores=STORE_IDS, with_ctx=Fal
         ctx = advice_context(settings, db, log)
         algo = SA.algo_for(p["algo"], ctx)
         best = PC.best_quotes(quotes or {})
+        try:                         # 同一个商品几个条码：另一个条码有报价也算（箱规和检查清单一样，2026-12-01）
+            best, _via = PC.link_barcodes(best, R.barcode_groups(db, [e for e in want if e not in best]), want)
+        except Exception as e:
+            log(f"⚠ 扫码枪门店数据：同一商品的其他条码没查到（{e}）")
         codes = R.codes_from_eans(db, want)
         by_code = {}
         for e, c in codes.items():

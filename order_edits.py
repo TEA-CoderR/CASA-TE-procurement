@@ -328,6 +328,9 @@ def find(data, log=None, check_all=False, paths=None, strict=False):
             log(tr("⚠ 订单文件 {0} 没读出来：{1}", os.path.basename(path), e))
             continue
         exp = expected(st, f)
+        via = ((st.get("ean_alias") or {}).get(f) or {})
+        if via:                                    # 报价里是同一商品的另一个条码：按主订单的条码对
+            a, b = _linked_keys(a, via), _linked_keys(b, via)
         for k in sorted(set(a) | set(b) | set(exp), key=lambda k: ((b.get(k) or a.get(k) or {"row": 10 ** 9})["row"], k)):
             x, y = a.get(k), b.get(k)
             work, new, want = (x or {}).get("box", 0.0), (y or {}).get("box", 0.0), exp.get(k, 0.0)
@@ -346,6 +349,19 @@ def find(data, log=None, check_all=False, paths=None, strict=False):
                 if hit:
                     e["row"] = hit[-1]["row"]
             out.append(e)
+    return out
+
+
+def _linked_keys(items, via):
+    """订单文件读出来的 {条码: …}：报价里的条码换成主订单的条码（via = {主订单条码: 报价里的条码}）"""
+    back = {alt: e for e, alt in via.items()}
+    out = {}
+    for k, v in items.items():
+        e = back.get(k)
+        if e and e not in items:
+            out[e] = dict(v, ean=e, quote_ean=k)
+        else:
+            out[k] = v
     return out
 
 

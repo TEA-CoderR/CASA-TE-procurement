@@ -700,6 +700,15 @@ def fill(win, s):
         rows.append((str(len(pch)), tr("{0} 个商品按批发商箱规换算", len(pch)),
                      tr("订到的件数和门店要的不一样（取最接近的整箱）"), "accent",
                      lambda p=pch: _pack_dialog(win, p, (st.get("labels") or s.get("supplier_labels") or {}))))
+    try:
+        from service import linked_lines
+        lk_ = linked_lines(st.get("rows") or [], st.get("assignment") or {}, st.get("ean_alias") or {})
+    except Exception:
+        lk_ = []
+    if lk_:                                       # 同一商品另一个条码有报价（2026-12-01）
+        rows.append((str(len(lk_)), tr("{0} 个商品按另一个条码订", len(lk_)),
+                     tr("报价里是同一商品的另一个条码"), "accent",
+                     lambda p=lk_: _linked_dialog(win, p, (st.get("labels") or s.get("supplier_labels") or {}))))
     lost = [c for c in (s.get("changes") or []) if c.get("new") is None]
     if lost:
         rows.append((str(len(lost)), tr("{0} 个商品这次不采购", len(lost)), tr("放弃了供应商，只有它有货"), "err",
@@ -857,6 +866,42 @@ def _big_dialog(win, items, labels):
     bb.rejected.connect(d.reject)
     v.addWidget(bb)
     d.resize(900, 420)
+    fit_to_screen(d)
+    d.exec()
+
+
+def _linked_dialog(win, items, labels):
+    """报价里是同一商品另一个条码的商品：主订单条码 → 批发商报价 / 订单文件里的条码（2026-12-01）"""
+    from PySide6.QtWidgets import QDialog, QVBoxLayout, QTableWidget, QTableWidgetItem, QHeaderView, QDialogButtonBox
+    from erp_widgets import TableSortFilter, fit_to_screen
+    d = QDialog(win)
+    d.setWindowTitle(tr("按另一个条码订"))
+    v = QVBoxLayout(d)
+    heads = [tr("条码"), tr("商品"), tr("供应商"), tr("报价条码")]
+    t = QTableWidget(0, len(heads))
+    t.setHorizontalHeaderLabels(heads)
+    t.setToolTip(tr("数据库里是同一个商品的条码：批发商报价、订单文件里写的是「报价条码」"))
+    t.verticalHeader().setVisible(False)
+    t.setEditTriggers(QTableWidget.NoEditTriggers)
+    t.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+    rows = [[x["ean"], x["articolo"], labels.get(x["supplier"]) or x["supplier"], x["quote_ean"]] for x in items]
+
+    def fill(i, k):
+        if t.rowCount() <= k:
+            t.setRowCount(k + 1)
+        for c in range(len(heads)):
+            t.setItem(k, c, QTableWidgetItem(str(rows[i][c])))
+
+    ctl = TableSortFilter(t, lambda: len(rows), lambda i, c: str(rows[i][c]), fill, key=lambda i, c: rows[i][c])
+    ctl.render()
+    d._ctl = ctl
+    t.setColumnWidth(1, 320)
+    v.addWidget(t)
+    bb = QDialogButtonBox(QDialogButtonBox.Close)
+    bb.button(QDialogButtonBox.Close).setText(tr("关闭"))
+    bb.rejected.connect(d.reject)
+    v.addWidget(bb)
+    d.resize(760, 420)
     fit_to_screen(d)
     d.exec()
 
