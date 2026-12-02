@@ -502,6 +502,12 @@ class SettingsPage:
         self.img_size.setEnabled(self.img_box.isChecked())
         self.img_size.currentIndexChanged.connect(self._image_size_changed)
         r.addWidget(self.img_size)
+        self.img_backup = QCheckBox(tr("用备用图") + " ⓘ")
+        self.img_backup.setChecked(bool(self.settings.get("image_backup", True)))
+        self.img_backup.setToolTip(tr("公司图片服务器上没有主图时，改用备用图（scheda 文件夹里的，可能不清晰）；主图传上去以后自动换成主图"))
+        self.img_backup.setEnabled(self.img_box.isChecked())
+        self.img_backup.toggled.connect(self._image_backup_toggled)
+        r.addWidget(self.img_backup)
         r.addStretch()
         v.addLayout(r)
         return c
@@ -1089,6 +1095,13 @@ class SettingsPage:
         import product_images as PI
         PI.store(self.settings)
         self.img_size.setEnabled(bool(on))
+        self.img_backup.setEnabled(bool(on))
+
+    def _image_backup_toggled(self, on):
+        self.settings["image_backup"] = bool(on)
+        save_settings(self.settings)
+        import product_images as PI
+        PI.store(self.settings)
 
     def _image_size_changed(self, _i):
         self.settings["image_size"] = self.img_size.currentData() or "m"

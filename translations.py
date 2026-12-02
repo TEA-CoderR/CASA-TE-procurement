@@ -5496,6 +5496,10 @@ TRANSLATIONS = {
     '没有条码 · 手动填箱数': ('No barcode · enter boxes by hand', 'Senza EAN · colli a mano'),
     '没有条码的商品（例如展示架）在数据库里没有记录，没有商品详情': ('Items without barcode (e.g. displays) are not in the database, so there is no product card', 'Gli articoli senza EAN (es. espositori) non sono nel database: nessuna scheda prodotto'),
     '没有条码的商品（例如展示架），系统不算建议量；要订自己填箱数': ('Item without barcode (e.g. a display): no suggestion is calculated; enter the boxes yourself to order it', 'Articolo senza EAN (es. espositore): nessun suggerimento calcolato; per ordinarlo inserire i colli a mano'),
+    # 2026-12-02 商品图片：主图取不到时用备用图
+    '用备用图': ('Use backup images', 'Usa immagini di riserva'),
+    '公司图片服务器上没有主图时，改用备用图（scheda 文件夹里的，可能不清晰）；主图传上去以后自动换成主图': ('When the company image server has no main image, use the backup image (from the scheda folder, may be blurry); switches to the main image automatically once it is uploaded', "Se sul server immagini aziendale manca l'immagine principale, usa quella di riserva (cartella scheda, può essere poco nitida); passa da sola all'immagine principale appena viene caricata"),
+    '备用图，可能不清晰': ('Backup image, may be blurry', 'Immagine di riserva, può essere poco nitida'),
     # ==== A 新加的翻译写在这一行上面 ====
     # 2026-11-28 B：DETERSIVO 门店订货明细、修改分配显示供应商名称
     '门店订货明细': ('Store order detail', 'Dettaglio ordine PDV'),

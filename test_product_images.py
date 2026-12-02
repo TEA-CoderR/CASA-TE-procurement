@@ -102,3 +102,124 @@ def test_double_click_thumb_opens_preview_only(tmp_path, monkeypatch):
     dbl(200)
     assert len(shown) == 2 and opened == [(0, 0)]
     t.close()
+
+
+def _png_bytes():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtGui import QImage, QColor
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    img = QImage(8, 8, QImage.Format_RGB32)
+    img.fill(QColor("red"))
+    ba = QByteArray()
+    buf = QBuffer(ba)
+    buf.open(QIODevice.WriteOnly)
+    img.save(buf, "PNG")
+    return bytes(ba)
+
+
+class _Srv:
+    """假的图片服务器：{网址: 字节}，没有的回 404；down=True 全部回 503"""
+
+    def __init__(self, files=None):
+        self.files, self.down, self.asked = dict(files or {}), False, []
+
+    def get(self, url, timeout=0):
+        self.asked.append(url)
+
+        class R:
+            pass
+        r = R()
+        if self.down:
+            r.status_code, r.content = 503, b""
+        elif url in self.files:
+            r.status_code, r.content = 200, self.files[url]
+        else:
+            r.status_code, r.content = 404, b""
+        return r
+
+
+def test_backup_image_used_when_main_missing_and_replaced_later(tmp_path):
+    """主图 404 → 取 scheda 备用图；一天后回主地址再问，主图传上去了就换成主图、删掉备用图"""
+    e = "8002910029470"
+    main, back = PI.DEFAULT_URL.format(ean=e), PI.BACKUP_URL.format(ean=e)
+    st = PI.ImageStore(str(tmp_path), enabled=True, backup_url=PI.BACKUP_URL)
+    got = []
+    st.ready.connect(got.append)
+    st._session = _Srv({back: _png_bytes()})
+    st._fetch(e)
+    assert st.path(e) == st._braw(e) and st.is_backup(e) and got == [e]
+    assert not st.known_missing(e)                                     # 有备用图：不算「没有图」
+    assert not st._recheck_due(e)                                      # 今天刚问过主地址
+
+    # 一天内：显示备用图，不回主地址问
+    st._session = _Srv({main: _png_bytes()})
+    assert st.pixmap(e, 30, 1.0) is not None
+    st._pool.shutdown(wait=True)
+    assert st._session.asked == [] and st.is_backup(e)
+
+    # 一天后（新打开程序）：显示备用图的同时回主地址问，主图有了 → 换成主图
+    old = time.time() - (PI.MISS_DAYS + 1) * 86400
+    os.utime(st._bchk(e), (old, old))
+    st2 = PI.ImageStore(str(tmp_path), enabled=True, backup_url=PI.BACKUP_URL)
+    st2._session = _Srv({main: _png_bytes()})
+    assert st2.pixmap(e, 30, 1.0) is not None                          # 先照样显示备用图
+    st2._pool.shutdown(wait=True)
+    assert st2._session.asked == [main]
+    assert st2.path(e) == st2._raw(e) and not st2.is_backup(e)
+    assert not os.path.exists(st2._braw(e)) and not os.path.exists(st2._bchk(e))
+    assert st2._ver.get(e) == 1                                        # 内存里的旧小图不再用
+
+
+def test_backup_recheck_main_still_missing_keeps_backup(tmp_path):
+    e = "8002910029470"
+    back = PI.BACKUP_URL.format(ean=e)
+    st = PI.ImageStore(str(tmp_path), enabled=True, backup_url=PI.BACKUP_URL)
+    st._session = _Srv({back: _png_bytes()})
+    st._fetch(e)
+    old = time.time() - (PI.MISS_DAYS + 1) * 86400
+    os.utime(st._bchk(e), (old, old))
+    st._session = _Srv({})
+    st._fetch(e)                                                       # 回主地址问：还是没有
+    assert st._session.asked == [PI.DEFAULT_URL.format(ean=e)]         # 备用图已经有了，不重新下载
+    assert st.is_backup(e) and not st._recheck_due(e) and e not in st._failed
+
+
+def test_backup_not_tried_when_server_refuses_or_switched_off(tmp_path):
+    e = "8002910029470"
+    back = PI.BACKUP_URL.format(ean=e)
+    st = PI.ImageStore(str(tmp_path), enabled=True, backup_url=PI.BACKUP_URL)
+    st._session = _Srv({back: _png_bytes()})
+    st._session.down = True
+    st._fetch(e)                                                       # 主地址出错（不是 404）：不去取备用图
+    assert st.path(e) is None and not st.known_missing(e)
+    off = PI.ImageStore(str(tmp_path / "off"), enabled=True)            # 设置里关了备用图
+    off._session = _Srv({back: _png_bytes()})
+    off._fetch(e)
+    assert off.path(e) is None and off.known_missing(e) and back not in off._session.asked
+    # 两个都没有：记「没有图」，一天内不再问
+    st._session = _Srv({})
+    st._fetch("8002910029471")
+    assert st.known_missing("8002910029471")
+
+
+def test_backup_setting_and_switching_hides_backup(tmp_path):
+    assert PI.backup_url({}) == "https://img.casaete.top/scheda/{ean}/01.webp"
+    assert PI.backup_url({"image_backup": False}) is None
+    assert PI.backup_url({"image_backup_url": "https://x/{ean}.webp"}) == "https://x/{ean}.webp"
+    e = "8002910029470"
+    st = PI.ImageStore(str(tmp_path), enabled=True, backup_url=PI.BACKUP_URL)
+    st._session = _Srv({PI.BACKUP_URL.format(ean=e): _png_bytes()})
+    st._fetch(e)
+    assert st.path(e)
+    st.set_backup(None)                                                # 关掉：不再显示备用图
+    assert st.path(e) is None and not st.is_backup(e)
+    st.set_backup(PI.BACKUP_URL)
+    assert st.path(e) == st._braw(e)
+
+
+def test_short_ean_backup_tries_padded_folder(tmp_path):
+    e = "83887775320"
+    st = PI.ImageStore(str(tmp_path), enabled=True, backup_url=PI.BACKUP_URL)
+    st._session = _Srv({PI.BACKUP_URL.format(ean=e.zfill(13)): _png_bytes()})
+    st._fetch(e)
+    assert st.is_backup(e)
