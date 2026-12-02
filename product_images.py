@@ -9,6 +9,14 @@
   · 服务器上没有的（404）记一个标记，7 天内不再问；网络出错只在这次运行里不再试。
   · Qt 读不了 webp 时用 Pillow 转（打包时要带上 Pillow）。
 设置：settings["show_images"]（默认开），settings["image_url"]（图片地址模板，默认上面那个）。
+
+备用图（2026-12-02 用户「主图取不到就去 scheda 取，备用的、可能不清晰」）：
+  主地址 404（服务器上没有这张主图）→ 再去 https://img.casaete.top/scheda/<条码>/01.webp 取。
+  settings["image_backup"]（默认开）、settings["image_backup_url"]（备用地址模板，默认上面那个）。
+  · 备用图单独存成 <条码>.b.webp / .b.png，主图永远优先；
+  · 用着备用图的商品，每天（MISS_DAYS）回主地址再问一次（记在 <条码>.bchk 的修改时间），
+    主图传上去以后自动换成主图、删掉备用图，不会让备用图长期占位；
+  · 主地址被拒绝 / 限流 / 网络出错（不是 404）时不去取备用图，下次打开再试主图。
 """
 import os
 import time
@@ -20,6 +28,7 @@ from PySide6.QtGui import QImage, QPixmap, QPainter, QColor
 from PySide6.QtWidgets import QStyledItemDelegate, QStyle, QStyleOptionViewItem, QApplication, QToolTip
 
 DEFAULT_URL = "https://img.casaete.top/prodotti/{ean}/01.webp"
+BACKUP_URL = "https://img.casaete.top/scheda/{ean}/01.webp"      # 主图取不到时的备用图（可能不清晰）
 MEM_MB = 60               # 内存里缓存的小图最多多少 MB
 MISS_DAYS = 1          # 服务器上没有图（404）：一天以后再问一次（图会陆续传上去）
 MISS_VER = 2           # 2026-10-31：以前把 403（服务器拒绝 / 限流）也记成「没有图」7 天，作废一次重新问
@@ -58,6 +67,14 @@ def candidates(ean):
     return out
 
 
+def backup_url(settings=None):
+    """备用图地址：设置里关了返回 None"""
+    s = settings or {}
+    if not s.get("image_backup", True):
+        return None
+    return s.get("image_backup_url") or BACKUP_URL
+
+
 def _decode(data):
     """图片字节 → QImage（先用 Qt，读不了 webp 再用 Pillow）"""
     img = QImage.fromData(data)
@@ -78,12 +95,16 @@ def _decode(data):
 class ImageStore(QObject):
     ready = Signal(str)        # 某个条码的图准备好了（主线程收到）
 
-    def __init__(self, cache_dir, url=DEFAULT_URL, enabled=True):
+    def __init__(self, cache_dir, url=DEFAULT_URL, enabled=True, backup_url=None):
         super().__init__()
         self.dir = cache_dir
         self._used = set()
         self.url = url or DEFAULT_URL
         self.enabled = enabled
+        self.backup_url = backup_url or None         # None = 不用备用图
+        self._ver = {}             # 条码 → 第几版图（主图换掉备用图后 +1，内存里的旧小图就不用了）
+        self._rechecked = set()    # 这次打开程序已经安排过「回主地址再问一次」的条码
+        self._checking = set()     # 正在回主地址再问（期间照样显示备用图）
         os.makedirs(self.dir, exist_ok=True)
         self._clear_old_misses()
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="img")
@@ -121,9 +142,71 @@ class ImageStore(QObject):
     def _raw(self, ean):
         return os.path.join(self.dir, f"{ean}.webp")
 
-    def path(self, ean):
-        """本地缓存的图（原图），没有返回 None"""
+    def _bpng(self, ean):
+        return os.path.join(self.dir, f"{ean}.b.png")
+
+    def _braw(self, ean):
+        return os.path.join(self.dir, f"{ean}.b.webp")
+
+    def _bchk(self, ean):
+        """用着备用图时：上次回主地址问的时间（看修改时间）"""
+        return os.path.join(self.dir, f"{ean}.bchk")
+
+    def _main_path(self, ean):
         for p in (self._raw(ean), self._png(ean)):
+            if os.path.exists(p):
+                return p
+        return None
+
+    def _backup_path(self, ean):
+        for p in (self._braw(ean), self._bpng(ean)):
+            if os.path.exists(p):
+                return p
+        return None
+
+    def set_backup(self, url):
+        """设置里开 / 关备用图：换了就把内存里记的（哪些没图、缩好的小图）清掉，重新按新设置取"""
+        url = url or None
+        if url == self.backup_url:
+            return
+        self.backup_url = url
+        with self._lock:
+            self._failed.clear()
+            self._rechecked.clear()
+            self._mem.clear()
+            self._mem_bytes = 0
+
+    def is_backup(self, ean):
+        """现在显示的是备用图（没有主图、有备用图、备用图开着）"""
+        e = norm_ean(ean)
+        return bool(e and self.backup_url and not self._main_path(e) and self._backup_path(e))
+
+    def _recheck_due(self, ean):
+        p = self._bchk(ean)
+        try:
+            return not os.path.exists(p) or time.time() - os.path.getmtime(p) >= MISS_DAYS * 86400
+        except OSError:
+            return True
+
+    def _maybe_recheck(self, ean):
+        """显示的是备用图：每天回主地址问一次（主图传上去了就换掉备用图）。每次打开程序每个条码最多安排一次"""
+        if ean in self._rechecked:
+            return
+        self._rechecked.add(ean)
+        if not self._recheck_due(ean):
+            return
+        with self._lock:
+            if ean in self._pending or ean in self._checking:
+                return
+            self._checking.add(ean)
+        self._pool.submit(self._fetch, ean)
+
+    def path(self, ean):
+        """本地缓存的图（原图；没有主图时用备用图），没有返回 None"""
+        cands = [self._raw(ean), self._png(ean)]
+        if self.backup_url:
+            cands += [self._braw(ean), self._bpng(ean)]
+        for p in cands:
             if os.path.exists(p):
                 if p not in self._used:            # 这次打开程序第一次用：摸一下，自动清理从最久没用的图删起
                     self._used.add(p)
@@ -160,7 +243,7 @@ class ImageStore(QObject):
             except Exception:
                 dpr = 1.0
         dpr = max(1.0, float(dpr or 1.0))
-        key = (e, size, dpr)
+        key = (e, size, dpr, self._ver.get(e, 0))
         pm = self._mem.get(key)
         if pm is not None:
             return pm
@@ -183,6 +266,8 @@ class ImageStore(QObject):
                 self._mem_bytes = 0
             self._mem[key] = pm
             self._mem_bytes += nb
+            if self.backup_url and ".b." in os.path.basename(p):
+                self._maybe_recheck(e)              # 显示的是备用图：到时候回主地址再问
             return pm
         self.request(e)
         return None
@@ -213,37 +298,54 @@ class ImageStore(QObject):
             self._session = s
         return self._session
 
-    def _fetch(self, ean):
-        ok, missing = False, False
-        try:
-            for name in candidates(ean):
-                r = self._http().get(self.url.format(ean=name), timeout=8)
-                if r.status_code == 200 and r.content:
-                    if not QImage.fromData(r.content).isNull():
-                        dst, data = self._raw(ean), r.content          # Qt 能直接读：原样存（原图、最小）
-                    else:
-                        img = _decode(r.content)                       # 只能用 Pillow 读：转成原尺寸 PNG
-                        if img is None:
-                            break
-                        dst, data = self._png(ean), None
-                    tmp = dst + ".tmp"
-                    if data is not None:
-                        with open(tmp, "wb") as f:
-                            f.write(data)
-                    else:
-                        img.save(tmp, "PNG")
-                    os.replace(tmp, dst)
-                    ok = True
-                    break
-                elif r.status_code == 404:                    # 真没有：记下来，一天内不再问
-                    missing = True
-                    continue
-                elif r.status_code in (403, 429) or r.status_code >= 500:
-                    missing = False                            # 服务器拒绝 / 限流 / 出错：不记，下次打开再试
-                    break
+    def _get(self, tmpl, ean, raw, png):
+        """按地址模板下载一张图存到 raw（Qt 能读的原样存）或 png（Pillow 转）。返回 ok / missing（404）/ error"""
+        missing = False
+        for name in candidates(ean):
+            r = self._http().get(tmpl.format(ean=name), timeout=8)
+            if r.status_code == 200 and r.content:
+                if not QImage.fromData(r.content).isNull():
+                    dst, other, data = raw, png, r.content         # Qt 能直接读：原样存（原图、最小）
                 else:
-                    break
-            if not ok and missing:
+                    img = _decode(r.content)                       # 只能用 Pillow 读：转成原尺寸 PNG
+                    if img is None:
+                        return "error"
+                    dst, other, data = png, raw, None
+                tmp = dst + ".tmp"
+                if data is not None:
+                    with open(tmp, "wb") as f:
+                        f.write(data)
+                else:
+                    img.save(tmp, "PNG")
+                os.replace(tmp, dst)
+                _remove(other)
+                return "ok"
+            elif r.status_code == 404:                    # 真没有：再试补 0 的条码
+                missing = True
+                continue
+            else:                                          # 服务器拒绝 / 限流 / 出错：不当成没有
+                return "error"
+        return "missing" if missing else "error"
+
+    def _fetch(self, ean):
+        ok = False
+        try:
+            res = self._get(self.url, ean, self._raw(ean), self._png(ean))
+            if res == "ok":                                # 有主图了：备用图不要了
+                ok = True
+                for p in (self._braw(ean), self._bpng(ean), self._bchk(ean), self._miss(ean)):
+                    _remove(p)
+            elif res == "missing" and self.backup_url:     # 主图没有：用备用图
+                had = self._backup_path(ean)
+                b = "ok" if had else self._get(self.backup_url, ean, self._braw(ean), self._bpng(ean))
+                if b == "ok":
+                    with open(self._bchk(ean), "w") as f:   # 记下这次问过主地址，一天后再问
+                        f.write("")
+                    ok = not had                            # 新下载的备用图要通知界面重画
+                elif b == "missing":
+                    with open(self._miss(ean), "w") as f:
+                        f.write("")
+            elif res == "missing":                         # 真没有：记下来，一天内不再问
                 with open(self._miss(ean), "w") as f:
                     f.write("")
         except Exception:
@@ -251,10 +353,21 @@ class ImageStore(QObject):
         finally:
             with self._lock:
                 self._pending.discard(ean)
-                if not ok:
+                self._checking.discard(ean)
+                if ok:
+                    self._ver[ean] = self._ver.get(ean, 0) + 1
+                elif not self._main_path(ean) and not (self.backup_url and self._backup_path(ean)):
                     self._failed.add(ean)
         if ok:
             self.ready.emit(ean)
+
+
+def _remove(p):
+    try:
+        if os.path.exists(p):
+            os.remove(p)
+    except OSError:
+        pass
 
 
 _STORE = None
@@ -267,9 +380,10 @@ def store(settings=None):
         from settings import app_dir
         s = settings or {}
         _STORE = ImageStore(os.path.join(app_dir(), "cache", "images"), s.get("image_url") or DEFAULT_URL,
-                            bool(s.get("show_images", True)))
+                            bool(s.get("show_images", True)), backup_url(s))
     elif settings is not None:
         _STORE.enabled = bool(settings.get("show_images", True))
+        _STORE.set_backup(backup_url(settings))
     return _STORE
 
 
@@ -346,8 +460,11 @@ class ThumbDelegate(QStyledItemDelegate):
                     k = min(1.0, HOVER / max(img.width(), img.height(), 1))
                     url = "file:///" + p.replace("\\", "/").lstrip("/")
                     from i18n import tr
+                    note = tr("双击放大")
+                    if self.store.is_backup(e):
+                        note = tr("备用图，可能不清晰") + " · " + note
                     html = (f'<img src="{url}" width="{int(img.width() * k)}" height="{int(img.height() * k)}">'
-                            f'<br><span style="color:gray">{tr("双击放大")}</span>')
+                            f'<br><span style="color:gray">{note}</span>')
                     QToolTip.showText(ev.globalPos(), html, view)
                     return True
         except Exception:
@@ -527,7 +644,11 @@ def preview(parent, ean, settings=None, title=None):
         return
     dlg = QDialog(parent.window() if hasattr(parent, "window") else None)
     name = " ".join(str(title or "").split())
-    dlg.setWindowTitle(f"{name} · {norm_ean(ean)}" if name else str(norm_ean(ean)))
+    t = f"{name} · {norm_ean(ean)}" if name else str(norm_ean(ean))
+    if st.is_backup(ean):
+        from i18n import tr
+        t += " · " + tr("备用图，可能不清晰")
+    dlg.setWindowTitle(t)
     lay = QVBoxLayout(dlg)
     lay.setContentsMargins(12, 12, 12, 12)
     lb = QLabel()
