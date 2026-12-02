@@ -178,6 +178,17 @@ class _CandDelegate(QStyledItemDelegate):
         except RuntimeError:
             pass
 
+    def editorEvent(self, ev, model, opt, idx):
+        """双击卡片左边的小图：放大看大图"""
+        import product_images as PI
+        d = idx.data(Qt.UserRole)
+        if d and not idx.data(SEP):
+            r = opt.rect.adjusted(2, 2, -2, -2)
+            box = QRect(r.left() + 6, r.top() + (r.height() - self.IMG) // 2 - 4, self.IMG + 8, self.IMG + 8)
+            if PI.open_on_double_click(ev, box, d.get("ean"), self.view, d.get("name")):
+                return True
+        return super().editorEvent(ev, model, opt, idx)
+
     def sizeHint(self, opt, idx):
         if idx.data(SEP):
             return QSize(opt.rect.width(), 28)

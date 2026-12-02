@@ -268,12 +268,13 @@ def store(settings=None):
 class ThumbDelegate(QStyledItemDelegate):
     """
     表格里在格子左边画一张小图（条码取自 ean_col 那一列）。只画看得见的行，所以只下载看得见的商品的图。
-    鼠标停在小图上弹出大图（HOVER）。size 不给 = 按设置的图片大小。
+    鼠标停在小图上弹出大图（HOVER）；双击小图放大看原图（preview）。size 不给 = 按设置的图片大小。
     """
 
     def __init__(self, view, ean_col, size=None, settings=None):
         super().__init__(view)
         self.view, self.ean_col, self.size = view, ean_col, size or thumb_size(settings)
+        self.settings = settings
         self.store = store(settings)
         self.store.ready.connect(self._ready)
 
@@ -291,7 +292,7 @@ class ThumbDelegate(QStyledItemDelegate):
         if not self.store.enabled or not norm_ean(ean):
             return super().paint(p, opt, idx)
         r = opt.rect
-        box = QRect(r.left() + 4, r.top() + (r.height() - self.size) // 2, self.size, self.size)
+        box = self.image_box(r)
         bg = QStyleOptionViewItem(opt)
         self.initStyleOption(bg, idx)
         w = opt.widget
@@ -315,6 +316,18 @@ class ThumbDelegate(QStyledItemDelegate):
     def _ean(self, idx):
         return idx.sibling(idx.row(), self.ean_col).data() if self.ean_col is not None else idx.data()
 
+    def image_box(self, r):
+        """格子 r 里小图画在哪"""
+        return QRect(r.left() + 4, r.top() + (r.height() - self.size) // 2, self.size, self.size)
+
+    def editorEvent(self, ev, model, opt, idx):
+        """双击小图：放大看大图（只有图、没有文字的「图片」列，双击整格都算）"""
+        text = idx.data(Qt.DisplayRole) if self.ean_col is not None else ""
+        box = opt.rect if not str(text or "").strip() else self.image_box(opt.rect).adjusted(-4, -4, 6, 4)
+        if open_on_double_click(ev, box, self._ean(idx), self.view, text, self.settings):
+            return True
+        return super().editorEvent(ev, model, opt, idx)
+
     def helpEvent(self, ev, view, opt, idx):
         """鼠标停在小图上：弹出大图（只用本机已经下载好的原图）"""
         try:
@@ -325,7 +338,9 @@ class ThumbDelegate(QStyledItemDelegate):
                 if not img.isNull():
                     k = min(1.0, HOVER / max(img.width(), img.height(), 1))
                     url = "file:///" + p.replace("\\", "/").lstrip("/")
-                    html = f'<img src="{url}" width="{int(img.width() * k)}" height="{int(img.height() * k)}">'
+                    from i18n import tr
+                    html = (f'<img src="{url}" width="{int(img.width() * k)}" height="{int(img.height() * k)}">'
+                            f'<br><span style="color:gray">{tr("双击放大")}</span>')
                     QToolTip.showText(ev.globalPos(), html, view)
                     return True
         except Exception:
@@ -398,9 +413,51 @@ def set_label_image(label, ean, size=150, settings=None):
         label.mousePressEvent = lambda ev, lb=label: preview(lb, getattr(lb, "_img_ean", None), settings)
 
 
-def preview(parent, ean, settings=None):
-    """放大看商品图（按原图，最大 PREVIEW 像素，高分屏也清楚）"""
+def _ev_pos(ev):
+    """鼠标事件的位置（新旧 PySide6 写法不一样）"""
+    return ev.position().toPoint() if hasattr(ev, "position") else ev.pos()
+
+
+def _ev_global(ev):
+    return ev.globalPosition().toPoint() if hasattr(ev, "globalPosition") else ev.globalPos()
+
+
+def open_on_double_click(ev, box, ean, view, title=None, settings=None):
+    """
+    所有表格 / 列表的商品小图共用（用户 12-02「所有列表的图片列里面的图片双击都需要可以放大」）：
+    在 box 里左键双击 → 放大看原图，返回 True（这次双击就不再当成「打开商品 / 编辑」）。
+    图还没下载好：鼠标旁边提示一句并开始下载。不在图上、没条码、关了图片 → False，照原来处理双击。
+    在委托的 editorEvent 里调用：return True 时 Qt 不再发 doubleClicked。
+    """
+    from PySide6.QtCore import QEvent, QTimer
+    try:
+        if ev.type() != QEvent.MouseButtonDblClick or ev.button() != Qt.LeftButton:
+            return False
+        st = store(settings)
+        e = norm_ean(ean)
+        if not st.enabled or not e or not box.contains(_ev_pos(ev)):
+            return False
+        if not st.path(e):
+            from i18n import tr
+            st.request(e)
+            QToolTip.showText(_ev_global(ev), tr("这个商品还没有图片（图片服务器上没有，或者还在下载）"), view)
+            return True
+
+        def show():                               # 等这次鼠标事件处理完再弹窗（不在委托里开对话框的事件循环）
+            try:
+                preview(view, e, settings, title)
+            except RuntimeError:                  # 表格已经关掉
+                pass
+        QTimer.singleShot(0, show)
+        return True
+    except Exception:
+        return False
+
+
+def preview(parent, ean, settings=None, title=None):
+    """放大看商品图（按原图，最大 PREVIEW 像素、不超出屏幕，高分屏也清楚）。点一下图或按 Esc 关掉"""
     from PySide6.QtWidgets import QDialog, QVBoxLayout, QLabel
+    from PySide6.QtGui import QGuiApplication
     st = store(settings)
     p = st.path(norm_ean(ean)) if ean else None
     if not p:
@@ -409,9 +466,18 @@ def preview(parent, ean, settings=None):
     if img.isNull():
         return
     side = min(PREVIEW, max(img.width(), img.height()))
+    try:
+        scr = (parent.screen() if hasattr(parent, "screen") else None) or QGuiApplication.primaryScreen()
+        av = scr.availableGeometry()
+        side = min(side, max(120, av.height() - 120), max(120, av.width() - 80))      # 1366×768 笔记本上也放得下
+    except Exception:
+        pass
     pm = st.pixmap(ean, side, parent.devicePixelRatioF() if hasattr(parent, "devicePixelRatioF") else None)
+    if pm is None:
+        return
     dlg = QDialog(parent.window() if hasattr(parent, "window") else None)
-    dlg.setWindowTitle(str(ean))
+    name = " ".join(str(title or "").split())
+    dlg.setWindowTitle(f"{name} · {norm_ean(ean)}" if name else str(norm_ean(ean)))
     lay = QVBoxLayout(dlg)
     lay.setContentsMargins(12, 12, 12, 12)
     lb = QLabel()
