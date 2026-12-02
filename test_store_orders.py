@@ -561,3 +561,54 @@ def test_header_of_non_standard_scheda_is_found():
     cols, hdr = S._find_header(ws)
     assert hdr == 5
     assert cols == {"code": 3, "sup_code": 4, "ean": 5, "desc": 6, "pack": 7, "colli": 8, "price": 10}
+
+
+def test_items_without_barcode_are_read_and_written(tmp_path):
+    """
+    2026-12-02 用户：SCHEDA FACCO「EXPO. DIAVOLINA ACCENDIFUOCO 40 CUBI」这种展示架没有 Cod.Art.、没有条码（只有供应商货号），
+    以前程序跳过 → 要自己在订单文件里填。现在读进来（没有建议量、不算「数据库找不到」），手动填的箱数写进订单文件；
+    只有分类名的行、合计行不算商品；最右边还有一列「Codice Prodotto」时货号认左边的 Codice Fornitore
+    """
+    from openpyxl import Workbook, load_workbook
+    p = str(tmp_path / "SCHEDA FACCO 0726.xlsx")
+    wb = Workbook()
+    wb.active.title = "SCHEDA ANAGRAFICA FORNITORI "
+    for name, swap in (("FOIANO", False), ("MARLIA", True)):
+        ws = wb.create_sheet(name)
+        ws.append(["NO.", "Codice Fornitore", "Codice EAN", "Descrizione Prodotto", "PZ*COLLI", "Colli", "PREZZO NETTO",
+                   "Codice Prodotto"])
+        rows = [[1, "15300", 8002840153009, "DIAVOLINA 40 CUBI", 24, None, 1.104],
+                [2, "15380", None, "EXPO. DIAVOLINA ACCENDIFUOCO 40 CUBI", "270", None, 1.104],
+                [3, None, None, "EFFETTI SPECIALI", None, None, None],
+                [4, None, None, "ESPOSITORE OCCHIALI 300PZ", None, None, 600],
+                [5, None, None, "TOTALE", None, None, 99]]
+        if swap:                                   # 别的门店页顺序不一样：按货号 + 品名对上
+            rows[1], rows[3] = rows[3], rows[1]
+        for r in rows:
+            ws.append(r)
+    wb.save(p)
+    sc = S.parse_scheda(p)
+    assert sc["cols"]["sup_code"] == 2
+    got = [(it["row"], it["sup_code"], it["desc"], it.get("nobar", False)) for it in sc["items"]]
+    assert got == [(2, "15300", "DIAVOLINA 40 CUBI", False), (3, "15380", "EXPO. DIAVOLINA ACCENDIFUOCO 40 CUBI", True),
+                   (5, "", "ESPOSITORE OCCHIALI 300PZ", True)]
+    assert sc["rowmap"] == {2: {3: 5, 5: 3}}          # 同一行号对得上的不进 rowmap
+    assert sc["items"][1]["pack"] == 270
+    # 系统不给建议（没有销量），也不算「找不到」
+    for it in sc["items"]:
+        it["db_code"] = it["code"] or None
+    assert S.base_colli(sc, {1: {}, 2: {}, "_algo": None}, [1, 2]) == {1: {}, 2: {}}
+    out = str(tmp_path / "o.xlsx")
+    S.write_order_file(sc, {1: {3: 1}, 2: {3: 2, 5: 1}}, out)
+    wb2 = load_workbook(out)
+    assert [wb2["FOIANO"].cell(r, 6).value for r in range(2, 7)] == [None, 1, None, None, None]
+    assert [wb2["MARLIA"].cell(r, 6).value for r in range(2, 7)] == [None, 1, None, 2, None]
+    assert S.read_colli(sc, out) == {1: {2: 0, 3: 1, 5: 0}, 2: {2: 0, 3: 2, 5: 1}}
+
+
+def test_nobar_item_rule():
+    assert S.nobar_item("EXPO. DIAVOLINA", "15380", None, None)
+    assert S.nobar_item("Cuocipopcorn per microonde", "", 10, 5.9)
+    assert not S.nobar_item("EFFETTI SPECIALI", "", None, None)       # 分类名
+    assert not S.nobar_item("", "EFFETTI SPECIALI", None, None)       # 没有品名
+    assert not S.nobar_item("TOTALE", "", None, 120)
