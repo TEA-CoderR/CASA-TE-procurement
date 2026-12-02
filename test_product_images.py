@@ -60,12 +60,13 @@ def test_403_not_marked_missing_and_old_markers_cleared(tmp_path):
     assert st.known_missing("8002910029472")                           # 真没有：记一天
 
 
-def test_double_click_thumb_opens_preview(tmp_path, monkeypatch):
-    """双击表格里的小图 → 放大看大图；双击名称文字 → 照原来（打开商品等）"""
+def test_double_click_thumb_opens_preview_only(tmp_path, monkeypatch):
+    """双击表格里的小图 → 只放大看大图（表格自己的双击，例如打开商品详情，不能也跟着开）；双击名称文字 → 照原来"""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication, QTableWidget, QTableWidgetItem, QStyleOptionViewItem
-    from PySide6.QtGui import QImage, QColor, QMouseEvent
-    from PySide6.QtCore import QEvent, QPointF, Qt, QRect
+    from PySide6.QtWidgets import QApplication, QTableWidget, QTableWidgetItem
+    from PySide6.QtGui import QImage, QColor
+    from PySide6.QtCore import Qt, QPoint
+    from PySide6.QtTest import QTest
     app = QApplication.instance() or QApplication([])
     st = PI.ImageStore(str(tmp_path), enabled=True)
     monkeypatch.setattr(PI, "_STORE", st)
@@ -73,21 +74,31 @@ def test_double_click_thumb_opens_preview(tmp_path, monkeypatch):
     img = QImage(50, 50, QImage.Format_RGB32)
     img.fill(QColor("red"))
     img.save(st._png(ean))
-    shown = []
+    shown, opened = [], []
     monkeypatch.setattr(PI, "preview", lambda parent, e, settings=None, title=None: shown.append((e, title)))
     t = QTableWidget(1, 2)
     t.setItem(0, 0, QTableWidgetItem("SAPONE"))
     t.setItem(0, 1, QTableWidgetItem(ean))
-    d = PI.ThumbDelegate(t, 1, 40, {})
-    opt = QStyleOptionViewItem()
-    opt.rect = QRect(0, 0, 300, 48)
-    idx = t.model().index(0, 0)
+    t.setColumnWidth(0, 300)
+    t.verticalHeader().setDefaultSectionSize(48)
+    t.setItemDelegateForColumn(0, PI.ThumbDelegate(t, 1, 40, {}))
+    t.cellDoubleClicked.connect(lambda k, c: opened.append((k, c)))
+    t.resize(500, 200)
+    t.show()
+    app.processEvents()
+    r = t.visualRect(t.model().index(0, 0))
 
     def dbl(x):
-        return QMouseEvent(QEvent.MouseButtonDblClick, QPointF(x, 24), QPointF(x, 24), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
-    assert not d.editorEvent(dbl(200), t.model(), opt, idx)          # 名称文字上：不放大
-    assert d.editorEvent(dbl(20), t.model(), opt, idx)               # 小图上：放大
-    app.processEvents()
-    assert shown == [(ean, "SAPONE")]
+        p = QPoint(r.left() + x, r.center().y())
+        QTest.mouseClick(t.viewport(), Qt.LeftButton, Qt.NoModifier, p)
+        QTest.mouseDClick(t.viewport(), Qt.LeftButton, Qt.NoModifier, p)
+        app.processEvents()
+
+    dbl(20)                                                             # 小图上：只放大
+    assert shown == [(ean, "SAPONE")] and opened == []
+    dbl(200)                                                            # 名称文字上：照原来（不放大）
+    assert shown == [(ean, "SAPONE")] and opened == [(0, 0)]
     t.item(0, 0).setText("")                                            # 只有图的「图片」列：整格都算
-    assert d.editorEvent(dbl(200), t.model(), opt, idx)
+    dbl(200)
+    assert len(shown) == 2 and opened == [(0, 0)]
+    t.close()

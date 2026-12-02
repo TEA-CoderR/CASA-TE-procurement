@@ -224,16 +224,11 @@ class _ProductDelegate(QStyledItemDelegate):
     def helpEvent(self, ev, view, opt, idx):
         return self._thumb.helpEvent(ev, view, opt, idx)
 
-    def editorEvent(self, ev, model, opt, idx):
-        """双击左边的小图：放大看大图"""
-        import product_images as PI
+    def image_hit(self, r, idx):
+        """双击左边的小图：放大看大图（product_images.hook_double_click 用）"""
         from PySide6.QtCore import QRect
-        r = opt.rect
         box = QRect(r.left() + 16, r.top() + (r.height() - self.SIZE) // 2 - 4, self.SIZE + 10, self.SIZE + 8)
-        ean = idx.sibling(idx.row(), self.ean_col).data()
-        if PI.open_on_double_click(ev, box, ean, self.view, idx.data(Qt.DisplayRole), self._thumb.settings):
-            return True
-        return super().editorEvent(ev, model, opt, idx)
+        return box, idx.sibling(idx.row(), self.ean_col).data(), idx.data(Qt.DisplayRole)
 
     def paint(self, p, opt, idx):
         from PySide6.QtWidgets import QStyleOptionViewItem, QStyle, QApplication

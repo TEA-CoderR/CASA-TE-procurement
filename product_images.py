@@ -275,6 +275,7 @@ class ThumbDelegate(QStyledItemDelegate):
         super().__init__(view)
         self.view, self.ean_col, self.size = view, ean_col, size or thumb_size(settings)
         self.settings = settings
+        hook_double_click(view, settings)
         self.store = store(settings)
         self.store.ready.connect(self._ready)
 
@@ -320,13 +321,11 @@ class ThumbDelegate(QStyledItemDelegate):
         """格子 r 里小图画在哪"""
         return QRect(r.left() + 4, r.top() + (r.height() - self.size) // 2, self.size, self.size)
 
-    def editorEvent(self, ev, model, opt, idx):
-        """双击小图：放大看大图（只有图、没有文字的「图片」列，双击整格都算）"""
+    def image_hit(self, rect, idx):
+        """双击放大用：(小图所在的框, 条码, 标题)。只有图、没有文字的「图片」列，整格都算"""
         text = idx.data(Qt.DisplayRole) if self.ean_col is not None else ""
-        box = opt.rect if not str(text or "").strip() else self.image_box(opt.rect).adjusted(-4, -4, 6, 4)
-        if open_on_double_click(ev, box, self._ean(idx), self.view, text, self.settings):
-            return True
-        return super().editorEvent(ev, model, opt, idx)
+        box = rect if not str(text or "").strip() else self.image_box(rect).adjusted(-4, -4, 6, 4)
+        return box, self._ean(idx), text
 
     def helpEvent(self, ev, view, opt, idx):
         """鼠标停在小图上：弹出大图（只用本机已经下载好的原图）"""
@@ -422,12 +421,55 @@ def _ev_global(ev):
     return ev.globalPosition().toPoint() if hasattr(ev, "globalPosition") else ev.globalPos()
 
 
+class _DoubleClickImage(QObject):
+    """
+    装在表格的 viewport 上：双击落在某格的商品小图上 → 放大看大图，并把这次双击吃掉，
+    表格自己的双击（打开商品详情、编辑、调货…）就不会再跟着打开第二个窗口（用户 12-02「双击图片会打开两个窗口」）。
+    哪里算小图由那一格的委托的 image_hit(格子矩形, idx) → (框, 条码, 标题) 或 None 决定。
+    （不能放在委托的 editorEvent 里：Qt 先发 doubleClicked / cellDoubleClicked，再问委托。）
+    """
+
+    def __init__(self, view, settings=None):
+        super().__init__(view)
+        self.view, self.settings = view, settings
+
+    def eventFilter(self, obj, ev):
+        from PySide6.QtCore import QEvent
+        try:
+            if ev.type() != QEvent.MouseButtonDblClick or ev.button() != Qt.LeftButton:
+                return False
+            v = self.view
+            idx = v.indexAt(_ev_pos(ev))
+            if not idx.isValid():
+                return False
+            d = v.itemDelegateForIndex(idx) if hasattr(v, "itemDelegateForIndex") else (
+                v.itemDelegateForColumn(idx.column()) or v.itemDelegate())
+            hit = getattr(d, "image_hit", None)
+            got = hit(v.visualRect(idx), idx) if hit is not None else None
+            if not got:
+                return False
+            box, ean, title = got
+            return open_on_double_click(ev, box, ean, v, title, getattr(d, "settings", None) or self.settings)
+        except Exception:
+            return False
+
+
+def hook_double_click(view, settings=None):
+    """表格 / 列表开启「双击商品小图放大」（每个表格只装一次；委托要有 image_hit）"""
+    try:
+        if getattr(view, "_img_dbl", None) is None and hasattr(view, "viewport"):
+            view._img_dbl = _DoubleClickImage(view, settings)
+            view.viewport().installEventFilter(view._img_dbl)
+    except Exception:
+        pass
+
+
 def open_on_double_click(ev, box, ean, view, title=None, settings=None):
     """
     所有表格 / 列表的商品小图共用（用户 12-02「所有列表的图片列里面的图片双击都需要可以放大」）：
     在 box 里左键双击 → 放大看原图，返回 True（这次双击就不再当成「打开商品 / 编辑」）。
     图还没下载好：鼠标旁边提示一句并开始下载。不在图上、没条码、关了图片 → False，照原来处理双击。
-    在委托的 editorEvent 里调用：return True 时 Qt 不再发 doubleClicked。
+    由 _DoubleClickImage 调用：返回 True 时这次双击被吃掉，表格自己的双击不会再执行。
     """
     from PySide6.QtCore import QEvent, QTimer
     try:
