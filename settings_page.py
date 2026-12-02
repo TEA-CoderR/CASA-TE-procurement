@@ -1217,6 +1217,14 @@ class BookingConnDialog(QDialog):
         g.addWidget(tip_label(tr("密钥"), tr("平台服务器上运行一次 deploy/update.sh 会生成并显示，也在服务器 .env 的 ERP_API_TOKEN。"
                                            "只加密存在这台电脑，不同步；每台电脑填一次")), 1, 0)
         g.addWidget(self.key, 1, 1)
+        from PySide6.QtWidgets import QCheckBox
+        import portal_sync as PS
+        self.portal = QCheckBox(tr("这台电脑负责同步"))
+        self.portal.setChecked(bool(PS.cfg(settings).get("on")))
+        g.addWidget(tip_label(tr("门店收货"), tr("门店端「Arrivi」：把订单跟踪里没到货的门店单（含明细、金额）发给门店，门店登记的收货"
+                                             "（全部收到 / 缺货 / 拒收）自动写进订单跟踪。打开订单跟踪页时每 5 分钟同步一次。"
+                                             "只要一台电脑勾上（一般是采购部那台），不随发布同步")), 2, 0)
+        g.addWidget(self.portal, 2, 1)
         v.addLayout(g)
         self.msg = QLabel("")
         self.msg.setWordWrap(True)
@@ -1257,5 +1265,7 @@ class BookingConnDialog(QDialog):
         BA.cfg(self.settings)["url"] = url
         if self.key.text().strip():
             BA.set_token(self.key.text())
+        import portal_sync as PS
+        PS.cfg(self.settings)["on"] = self.portal.isChecked()
         save_settings(self.settings)
         self.accept()

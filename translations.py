@@ -5484,6 +5484,13 @@ TRANSLATIONS = {
     '那一行': ('that row', 'quella riga'),
     '但这家店自己发了订单信「{0}」，多半是直送，要看一下': ('but this store sent its own order email «{0}»: probably a direct order, please check', 'ma questo negozio ha inviato un proprio ordine via mail «{0}»: probabilmente è diretto, da controllare'),
     '下单人要写人名，和同事在 PIANO「Ordine Da」里写的一样（例如 LUCAS、Pamela），不要写「采购部」': ('The buyer must be a person\'s name, written as colleagues do in the PIANO «Ordine Da» column (e.g. LUCAS, Pamela), not «Purchasing»', 'Chi ordina deve essere il nome di una persona, scritto come fanno i colleghi nella colonna «Ordine Da» del PIANO (es. LUCAS, Pamela), non «Ufficio acquisti»'),
+    '⚠ 门店收货同步没做成：{0}': ('⚠ Store deliveries sync failed: {0}', '⚠ Sincronizzazione arrivi dei negozi non riuscita: {0}'),
+    '这台电脑负责同步': ('This computer syncs', 'Questo computer sincronizza'),
+    '门店收货 · {0}': ('Store delivery · {0}', 'Arrivo in negozio · {0}'),
+    '门店收货': ('Store deliveries', 'Arrivi nei negozi'),
+    '门店登记了 {0} 次收货：{1}': ('Stores registered {0} deliveries: {1}', 'I negozi hanno registrato {0} arrivi: {1}'),
+    '门店端「Arrivi」：把订单跟踪里没到货的门店单（含明细、金额）发给门店，门店登记的收货（全部收到 / 缺货 / 拒收）自动写进订单跟踪。打开订单跟踪页时每 5 分钟同步一次。只要一台电脑勾上（一般是采购部那台），不随发布同步': ('Store app «Arrivi»: sends the store orders not yet arrived in order tracking (with lines and amounts) to the stores; the deliveries the stores register (all received / missing / refused) are written into order tracking automatically. Syncs every 5 minutes while the order tracking page is open. Tick it on one computer only (usually the purchasing office), not synced on publish', "App negozio «Arrivi»: invia ai negozi gli ordini non ancora arrivati del tracking ordini (con righe e importi); gli arrivi registrati dai negozi (tutto arrivato / manca qualcosa / respinto) vengono scritti nel tracking ordini automaticamente. Sincronizza ogni 5 minuti con la pagina tracking ordini aperta. Spuntarlo su un solo computer (di solito l'ufficio acquisti), non sincronizzato alla pubblicazione"),
+    '门店端：发了 {0} 张在途单，关掉 {1} 张已到货的': ('Store app: sent {0} open orders, closed {1} that arrived', 'App negozio: inviati {0} ordini in arrivo, chiusi {1} arrivati'),
     # ==== A 新加的翻译写在这一行上面 ====
     # 2026-11-28 B：DETERSIVO 门店订货明细、修改分配显示供应商名称
     '门店订货明细': ('Store order detail', 'Dettaglio ordine PDV'),
