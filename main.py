@@ -3023,7 +3023,7 @@ class MainWindow(QMainWindow):
         (tr("采购管理"), [("store_orders", tr("LUCAS定制采购")), ("order", tr("DETERSIVO采购")),
                         ("tracking", tr("采购订单跟踪")), ("grid_db", tr("Griglia 商品目录"))]),
         (tr("销售分析"), [("volantino", tr("促销分析")), ("sellout", tr("SELL OUT 分析"))]),
-        (tr("分货管理"), [("distribution", tr("分货数据处理")), ("import", tr("导入 / 导出"))]),
+        (tr("分货管理"), [("distribution", tr("BMS 分货")), ("import", tr("导入 / 导出"))]),
         (tr("系统"), [("settings", tr("系统设置")), ("log", tr("运行日志"))]),
     ]
     # 批发商比价里面的几页：侧边栏只放「批发商比价」，进去以后顶部一排标签切换
@@ -3048,7 +3048,7 @@ class MainWindow(QMainWindow):
             ("tracking", tr("订单"), "truck", ["tracking"]),
             ("grid", tr("Griglia"), "griglia", ["grid_db", "grid_req", "grid_cats", "grid_hist", "griglia"]),
             ("analysis", tr("分析"), "result", ["sellout", "volantino"]),
-            ("data", tr("数据"), "db", ["distribution", "import"]),
+            ("data", tr("数据"), "db", ["distribution", "import"]),     # 2026-12-02 BMS 分货（原「分货数据处理」），用户要放在数据入口
             ("settings", tr("设置"), "rules", ["settings", "log"])]
     # 2026-11-16 用户：点图标栏弹出的小菜单只放这一级的页面——比价结果 / 历史记录 / 起订规则 / 缺失查找是 DETERSIVO采购
     # 里面的，在 DETERSIVO 页顶栏右边进；Griglia 挪到「分析」；设置不弹菜单（运行日志在系统设置里）
@@ -3443,8 +3443,8 @@ class MainWindow(QMainWindow):
             sp.show_cat(cat)
 
     def _make_distribution(self):
-        from distribution_page import DistributionPage
-        self.distribution = DistributionPage(self, settings, _UI)
+        from bms_split_page import BmsSplitPage           # 2026-12-02 BMS 分货（替换旧的分货数据处理，旧页的表格工具 import 页还在用）
+        self.distribution = BmsSplitPage(self, settings, _UI)
         return self.distribution
 
     def _make_import(self):

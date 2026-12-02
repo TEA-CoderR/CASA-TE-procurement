@@ -1,0 +1,644 @@
+# -*- coding: utf-8 -*-
+"""
+BMS 分货（2026-12-02 第一期，替换旧的「分货数据处理」）：
+BMS 到了货 → 对到哪张订单（订单文件 = 分货单）→ 每家店分几件（照分货单；少到 / 多到 / 换款按规则建议，标出来要人看）
+→ 导出门店分货清单（意大利文，导出后逐行核对）。数据库只读；改的件数先记在本机（bms_split_edits.json）。
+业务逻辑都在 bms_split.py（有测试），这里只有界面。
+"""
+import os
+import threading
+from datetime import date
+
+from PySide6.QtCore import Qt, QObject, Signal, QTimer
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QHeaderView, QMessageBox,
+                               QFileDialog, QDialog, QAbstractItemView)
+
+import bms_split as B
+from i18n import tr
+from theme import T
+
+LIST_HEADS = ["供应商", "状态"]            # 到货日期、件数在鼠标提示里（列表要窄，右边才放得下五家店）
+LINE_HEADS = ["商品", "条码", "情况", "每箱", "订", "到"] + [B.STORE_SHORT[s] for s in B.STORES] + \
+    ["留 BMS", "已调拨", "提示"]
+C_STORE0 = 6                       # 第一家店那一列
+C_BMS, C_DONE, C_NOTE = C_STORE0 + 5, C_STORE0 + 6, C_STORE0 + 7
+STATE_TONE = {B.TODO: "accent", B.REVIEW: "warn", B.PARTLY: "info", B.DONE: "ok"}
+KIND_TONE = {B.OK: "faint", B.SHORT: "warn", B.OVER: "warn", B.EXTRA: "accent", B.MISSING: "faint"}
+
+
+class _Sig(QObject):
+    done = Signal(object)
+
+
+class BmsSplitPage:
+    def __init__(self, win, settings, ui):
+        self.win, self.settings, self.ui = win, settings, ui
+        self.res, self.tasks, self.cur = None, [], None
+        self.edits = B.load_edits()
+        self.view = "all"
+        self.page = None
+        self.running = False
+        self.sig = _Sig()
+        self.sig.done.connect(self._loaded)
+
+    def _me(self):
+        cfg = self.settings.get("tracking") or {}
+        return (cfg.get("me") or self.settings.get("user_name") or "").strip()
+
+    # ------------------------------------------------------------------ 页面
+    def build(self):
+        from page_kit import Hero, Card, Stat, Seg, kpi_row, button
+        from erp_widgets import TableSortFilter, CountButton, StepperDelegate
+        import settings as ST
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(28, 22, 28, 20)
+        lay.setSpacing(14)
+        self.hero = Hero(tr("BMS 分货"), tr("还没读取"), tip=tr(
+            "BMS 到了货，程序把入库单对到订单文件（分货单），算好每家店分几件：照分货单分；少到的按比例、整箱优先；"
+            "多到的按各店订的比例加；供应商换的款先补原款没到的店。要人看的标出来，确认后导出门店分货清单。"
+            "只读数据库，改的件数记在这台电脑上"))
+        self.b_refresh = self.hero.add(button(tr("刷新"), lambda: self.refresh(), primary=True,
+                                              tip=tr("重新读订单跟踪、BMS 入库 / 调拨记录和订单文件")))
+        lay.addWidget(self.hero)
+
+        self.k_todo = Stat(tr("待分货"), "box", "accent", tip=tr("到了货、还没调拨、程序算好了的单"))
+        self.k_review = Stat(tr("要你看的"), "bell", "warn", tip=tr("有少到 / 多到 / 换款 / 对单没把握的单，确认后再分"))
+        self.k_partly = Stat(tr("部分已调拨"), "truck", "info", tip=tr("BMS 已经调了一部分给门店"))
+        self.k_done = Stat(tr("已调拨"), "check", "ok", tip=tr("到货后 {0} 天内 BMS 调给门店的件数够了", B.DONE_DAYS))
+        lay.addLayout(kpi_row(self.k_todo, self.k_review, self.k_partly, self.k_done))
+
+        body = QHBoxLayout()
+        body.setSpacing(14)
+        # ---- 左：到了货的单
+        left = Card(tr("BMS 到货"), tip=tr("最近 {0} 天下单、已经入库的 BMS 单；没分完的排前面", B.ORDER_DAYS),
+                    margins=(16, 12, 16, 12))
+        left.setFixedWidth(300)            # 1366 宽的屏幕上右边五家店的加减器要放得下
+        self.b_unmatched = left.add_head(CountButton(tr("对不上订单"), None, tone="warn"))
+        self.b_unmatched.setObjectName("Link")
+        self.b_unmatched.setToolTip(tr("BMS 入库了、但找不到对应订单文件的入库单"))
+        self.b_unmatched.clicked.connect(self._show_unmatched)
+        self.search_t = QLineEdit()
+        self.search_t.setPlaceholderText(tr("供应商 / 发票"))
+        self.search_t.setClearButtonEnabled(True)
+        self.search_t.textChanged.connect(lambda _t: self.ctl_t.render())
+        left.v.addWidget(self.search_t)
+        self.tl = self.ui.make_table([tr(h) for h in LIST_HEADS])
+        self.tl.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        for c, wd in enumerate((132, 108)):
+            self.tl.setColumnWidth(c, wd)
+        self.tl.itemSelectionChanged.connect(self._pick)
+        self.ctl_t = TableSortFilter(self.tl, lambda: len(self.tasks), self._t_text, self._t_fill,
+                                     hide=self._t_hidden, key=self._t_key)
+        cfg = self.settings.setdefault("bms_split_cols", {})
+        save = lambda: ST.save_settings(self.settings)
+        self.ctl_t.remember(cfg, "tasks", save, list(range(len(LIST_HEADS))))
+        left.v.addWidget(self.tl, 1)
+        body.addWidget(left)
+
+        # ---- 右：一张单的分货
+        right = Card("", margins=(16, 12, 16, 12))
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        tv = QVBoxLayout()
+        tv.setSpacing(2)
+        self.d_title = QLabel(tr("选一张单"))
+        self.d_title.setObjectName("Section")
+        self.d_sub = QLabel("")
+        self.d_sub.setObjectName("Faint")
+        self.d_sub.setTextFormat(Qt.RichText)
+        self.d_sub.setWordWrap(True)
+        tv.addWidget(self.d_title)
+        tv.addWidget(self.d_sub)
+        head.addLayout(tv, 1)
+        self.b_file = button(tr("打开订单文件"), self._open_file, tip=tr("用 Excel 打开这张单的订单文件（分货单）"))
+        self.b_reset = button(tr("恢复程序建议"), self._reset, tip=tr("去掉这张单上手改的件数和确认，回到程序算的"))
+        self.b_export = button(tr("导出门店分货清单"), self._export, primary=True,
+                               tip=tr("意大利文 Excel：总表（拣货用）+ 每家店一页；存好后逐行和程序的分配核对，对不上就不留文件"))
+        for b in (self.b_file, self.b_reset, self.b_export):
+            head.addWidget(b, 0, Qt.AlignTop)
+        right.v.addLayout(head)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        self.seg = Seg([("all", tr("全部商品")), ("review", tr("要你看的")), ("diff", tr("和分货单不一样"))],
+                       self.view)
+        self.seg.changed.connect(self._set_view)
+        bar.addWidget(self.seg)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(tr("商品 / 条码"))
+        self.search.setClearButtonEnabled(True)
+        self.search.setFixedWidth(200)
+        self.search.textChanged.connect(lambda _t: self.ctl.render())
+        bar.addWidget(self.search)
+        bar.addStretch()
+        self.b_ack = button(tr("确认选中商品"), self._ack,
+                            tip=tr("核对过了：这几行的少到 / 多到 / 换款提示不再算要看的（红字核对后也能确认）"))
+        bar.addWidget(self.b_ack)
+        self.count = QLabel("")
+        self.count.setObjectName("Faint")
+        bar.addWidget(self.count)
+        right.v.addLayout(bar)
+
+        self.t = self.ui.make_table([tr(h) for h in LINE_HEADS],
+                                    numeric_cols=tuple(range(3, C_DONE + 1)))
+        self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        for c, wd in enumerate([170, 118, 84, 52, 56, 56] + [104] * 5 + [64, 70, 260]):
+            self.t.setColumnWidth(c, wd)
+        self.t.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.t.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+        for s_i in range(5):
+            StepperDelegate.install(self.t, C_STORE0 + s_i, on_step=self._stepped)
+        self.t.itemChanged.connect(self._typed)
+        self.ctl = TableSortFilter(self.t, lambda: len(self._lines()), self._text, self._fill,
+                                   hide=self._hidden, key=self._key, numeric=tuple(range(3, C_DONE + 1)))
+        self.ctl.rendered.connect(lambda n, tot: self.count.setText(tr("{0:,} / {1:,}", n, tot)))
+        # 条码 / 每箱 / 已调拨 / 提示默认不显示（在鼠标提示里；已调拨和建议不一样的格子底色变黄；右键表头「显示哪些列」可以打开）
+        self.ctl.remember(cfg, "lines", save, list(range(len(LINE_HEADS))), default_hidden=(1, 3, C_DONE, C_NOTE))
+        right.v.addWidget(self.t, 1)
+        body.addWidget(right, 1)
+        lay.addLayout(body, 1)
+
+        w.showEvent = lambda e: (QWidget.showEvent(w, e), self._on_show())
+        self.page = w
+        self._show(None)
+        return w
+
+    def _on_show(self):
+        if self.res is None and not self.running:
+            QTimer.singleShot(0, self.refresh)
+
+    # ------------------------------------------------------------------ 读数据（后台线程 + 分步骤进度）
+    def refresh(self):
+        from erp_widgets import TaskDialog
+        import commands as C
+        if self.running:
+            return
+        self.running = True
+        self.b_refresh.setEnabled(False)
+        steps = [tr("订单跟踪"), tr("数据库：BMS 入库和调拨"), tr("订单文件（分货单）"), tr("商品条码"), tr("对单"),
+                 tr("门店库存和销量")]
+        dlg = TaskDialog(self.win, tr("读取 BMS 分货"), tr("最近 {0} 天的 BMS 单 · 只读", B.ORDER_DAYS), steps,
+                         cancellable=False)
+        dlg.went_background.connect(lambda: self.win.show_toast(tr("在后台读取，读完会显示在 BMS 分货页")))
+        dlg.show()
+        log = self.win.log
+        me = self._me()
+
+        def progress(i, _text):
+            for j in range(i):
+                dlg.post_step(j, "done", "", "")
+            dlg.post_step(i, "running", "", "")
+            dlg.post_progress(5 + i * 15)
+
+        def work():
+            try:
+                res = C.bms_split_load(self.settings, log=log, progress=progress, actor=me)
+                for j in range(len(steps)):
+                    dlg.post_step(j, "done", "", "")
+                dlg.post_progress(100)
+                dlg.post_finished(True, tr("{0} 张单到了货", len(res["tasks"])))
+                self.sig.done.emit((res, None))
+            except Exception as e:
+                import traceback
+                import reorder_service as R
+                log(tr("❌ BMS 分货读取失败：{0}", e))
+                log(traceback.format_exc())
+                msg = R.db_error_text(e)
+                dlg.post_finished(False, msg)
+                self.sig.done.emit((None, msg))
+        threading.Thread(target=work, name="bms-split-load", daemon=True).start()
+
+    def _loaded(self, payload):
+        res, err = payload
+        self.running = False
+        self.b_refresh.setEnabled(True)
+        if err:
+            self.hero.set_sub(tr("读取失败：{0}", err))
+            return
+        self.res = res
+        self.tasks = res["tasks"]
+        self.edits = B.load_edits()
+        keep = self.cur["id"] if self.cur else None
+        self._paint_kpis()
+        self.ctl_t.render()
+        row = next((k for k, i in enumerate(self.ctl_t.visible) if self.tasks[i]["id"] == keep), 0 if self.tasks else None)
+        if row is not None and self.ctl_t.visible:
+            self.tl.selectRow(row)
+        else:
+            self._show(None)
+        if res["errors"]:
+            self.win.log(tr("⚠ BMS 分货：{0}", "；".join(res["errors"][:5])))
+
+    def _paint_kpis(self):
+        n = {s: 0 for s in B.STATE_TEXT}
+        for t in self.tasks:
+            n[t["state"]] += 1
+        self.k_todo.set(n[B.TODO])
+        self.k_review.set(n[B.REVIEW])
+        self.k_partly.set(n[B.PARTLY])
+        self.k_done.set(n[B.DONE])
+        um = len(self.res["unmatched"]) if self.res else 0
+        self.b_unmatched.set_count(um or None)
+        today = self.res["today"] if self.res else date.today()
+        self.hero.set_sub(tr("{0} 张单到了货 · {1} 张对不上订单的入库单 · {2:%d/%m} 读取",
+                             len(self.tasks), um, today))
+
+    # ------------------------------------------------------------------ 左边：单子列表
+    def _t_hidden(self, i):
+        q = self.search_t.text().strip().lower()
+        if not q:
+            return False
+        t = self.tasks[i]
+        hay = " ".join([t["order"]["supplier"]] + [a.get("supplier") or "" for a in t["arrivals"]]
+                       + [a.get("invoice") or "" for a in t["arrivals"]])
+        return q not in hay.lower()
+
+    def _t_text(self, i, c):
+        t = self.tasks[i]
+        if c == 0:
+            return t["order"]["supplier"]
+        if c == 1:
+            return tr(B.STATE_TEXT[t["state"]])
+        return ""
+
+    def _t_key(self, i, c):
+        t = self.tasks[i]
+        if c == 1:
+            return [B.REVIEW, B.TODO, B.PARTLY, B.DONE].index(t["state"]) * 100000 - \
+                (t["first_arrival"] or date.min).toordinal() % 100000
+        return None
+
+    def _t_fill(self, i, k):
+        from main import table_set_row
+        t = self.tasks[i]
+        table_set_row(self.tl, k, [self._t_text(i, c) for c in range(len(LIST_HEADS))])
+        arr = "、".join(f"{a['date']:%d/%m} " + (tr("发票 {0}", a["invoice"]) if a.get("invoice") else "")
+                       for a in t["arrivals"])
+        tip = tr("下单 {0:%d/%m/%Y} · 入库 {1}", t["order"]["date"], arr) + "\n" + \
+            tr("到了 {0:,} 件 · 分货单 {1:,} 件", t["arrived"], t["planned"])
+        if t["review"]:
+            tip += "\n" + tr("要你看的 {0} 个", t["review"])
+        for c in range(len(LIST_HEADS)):
+            it = self.tl.item(k, c)
+            if it is not None:
+                it.setToolTip(tip)
+        it = self.tl.item(k, 0)
+        if it is not None and t["state"] in (B.TODO, B.REVIEW):
+            f = it.font()
+            f.setBold(True)
+            it.setFont(f)
+        it = self.tl.item(k, 1)
+        if it is not None:
+            tone = "err" if t["blocks"] else STATE_TONE[t["state"]]
+            it.setForeground(QColor(T(tone)))
+
+    def _pick(self):
+        rows = self.tl.selectionModel().selectedRows() if self.tl.selectionModel() else []
+        if not rows:
+            return
+        k = rows[0].row()
+        if 0 <= k < len(self.ctl_t.visible):
+            self._show(self.tasks[self.ctl_t.visible[k]])
+
+    # ------------------------------------------------------------------ 右边：一张单
+    def _lines(self):
+        return self.cur["lines"] if self.cur else []
+
+    def _show(self, t):
+        self.cur = t
+        on = t is not None
+        for b in (self.b_file, self.b_reset, self.b_export, self.b_ack):
+            b.setEnabled(on)
+        if not on:
+            self.d_title.setText(tr("选一张单"))
+            self.d_sub.setText(tr("左边选一张到了货的 BMS 单"))
+            self.ctl.render()
+            return
+        self._paint_head()
+        self.b_file.setEnabled(bool(t["order"].get("file")))
+        self.ctl.render()
+
+    def _paint_head(self):
+        t = self.cur
+        o = t["order"]
+        self.d_title.setText(f"{o['supplier']} · {tr(B.STATE_TEXT[t['state']])}")
+        how = {"manual": tr("手动指定的订单文件"), "program": tr("程序生成的订单文件"), "auto": tr("按供应商和日期找到的订单文件"),
+               "folder": tr("06 文件夹里的订单文件（订单跟踪里没有这张单）")}.get(o.get("file_how"), "")
+        inv = "、".join(f"{a['date']:%d/%m}" + (f" · {a['invoice']}" if a.get("invoice") else "") for a in t["arrivals"])
+        per = " · ".join(f"{B.STORE_SHORT[s]} {n:,}" for s, n in t["per_store"].items() if n)
+        parts = [tr("下单 {0:%d/%m}", o["date"]), tr("入库 {0}", inv), tr("到了 {0:,} 件 · 分货单 {1:,} 件", t["arrived"], t["planned"])]
+        if per:
+            parts.append(per + (tr(" · 留 BMS {0:,}", t["bms_left"]) if t["bms_left"] else ""))
+        if t["done_pcs"]:
+            parts.append(tr("已调拨 {0:,} 件", t["done_pcs"]))
+        sub = " · ".join(parts)
+        if how:
+            sub += f"<br>{how}" + (f"：{os.path.basename(o['file'])}" if o.get("file") else "")
+        if not t.get("sure", True):
+            sub += "<br><span style='color:{0}'>{1}</span>".format(
+                T("warn"), tr("对单没把握：同一家供应商有几张差不多的单，先打开订单文件核对是不是这张"))
+        if not t.get("has_plan"):
+            sub += "<br><span style='color:{0}'>{1}</span>".format(T("err"), tr("读不到分货单：每家店分几件要你自己定"))
+        self.d_sub.setText(sub)
+
+    def _set_view(self, k):
+        self.view = k
+        self.ctl.render()
+
+    def _hidden(self, i):
+        x = self._lines()[i]
+        if self.view == "review" and not B.level(x):
+            return True
+        if self.view == "diff" and x["alloc"] == {s: n for s, n in x["planned"].items()} and not x["bms"]:
+            return True
+        q = self.search.text().strip().lower()
+        return bool(q) and q not in f"{x['desc']} {x['ean']} {x['code']} {x['sup_code']}".lower()
+
+    def _text(self, i, c):
+        x = self._lines()[i]
+        if c == 0:
+            return x["desc"]
+        if c == 1:
+            return x["ean"] or x["code"]
+        if c == 2:
+            return tr(B.KIND_TEXT[x["kind"]])
+        if c == 3:
+            return str(x["pack"]) if x["pack"] > 1 else ""
+        if c == 4:
+            return f"{x['P']:,}" if x["P"] else ""
+        if c == 5:
+            return f"{x['A']:,}" if x["A"] or x["P"] else ""
+        if C_STORE0 <= c < C_BMS:
+            s = B.STORES[c - C_STORE0]
+            n = x["alloc"].get(s, 0)
+            return str(n) if n or s in x["planned"] else ""
+        if c == C_BMS:
+            return str(x["bms"]) if x["bms"] else ""
+        if c == C_DONE:
+            d = sum(x["done"].values())
+            return f"{d:,}" if d else ""
+        if c == C_NOTE:
+            return "；".join(f for lv, f in x["flags"] if lv != B.INFO or not B.level(x))
+        return ""
+
+    def _key(self, i, c):
+        x = self._lines()[i]
+        if c == 2:
+            return [B.EXTRA, B.OVER, B.SHORT, B.OK, B.MISSING].index(x["kind"])
+        if c == 3:
+            return x["pack"]
+        if c == 4:
+            return x["P"]
+        if c == 5:
+            return x["A"]
+        if C_STORE0 <= c < C_BMS:
+            return x["alloc"].get(B.STORES[c - C_STORE0], 0)
+        if c == C_BMS:
+            return x["bms"]
+        if c == C_DONE:
+            return sum(x["done"].values())
+        return None
+
+    def _fill(self, i, k):
+        from main import table_set_row
+        x = self._lines()[i]
+        t = self.t
+        b = t.signalsBlocked()
+        t.blockSignals(True)
+        table_set_row(t, k, [self._text(i, c) for c in range(len(LINE_HEADS))])
+        lv = B.level(x)
+        it = t.item(k, 0)
+        if it is not None:
+            it.setData(Qt.UserRole, x["key"])
+            extra = [x["ean"] or x["code"], x["sup_code"], tr("每箱 {0} 件", x["pack"]) if x["pack"] > 1 else ""]
+            it.setToolTip("\n".join([x["desc"], " · ".join(v for v in extra if v)] + [f for _lv, f in x["flags"]]))
+            if lv:
+                it.setForeground(QColor(T("err" if lv == B.BLOCK else "warn")))
+        it = t.item(k, 2)
+        if it is not None:
+            it.setForeground(QColor(T(KIND_TONE[x["kind"]])))
+            tip = [f for _lv, f in x["flags"]]
+            if x["acked"]:
+                tip.append(tr("已确认") + (f" · {x['by']}" if x["by"] else ""))
+                it.setText(it.text() + " ✓")
+            it.setToolTip("\n".join(tip))
+        for s_i, s in enumerate(B.STORES):
+            c = C_STORE0 + s_i
+            it = t.item(k, c)
+            if it is None:
+                continue
+            n, p = x["alloc"].get(s, 0), x["planned"].get(s, 0)
+            done = x["done"].get(s)
+            if x["A"] > 0:
+                it.setFlags(it.flags() | Qt.ItemIsEditable)
+            else:
+                it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+            tip = [tr("分货单 {0} 件", p) if p else tr("分货单上这家店没有"), B.boxes_text(n, x["pack"])]
+            if done is not None:
+                tip.append(tr("已调拨 {0} 件", done))
+            it.setToolTip(" · ".join(v for v in tip if v))
+            if n != p:
+                it.setForeground(QColor(T("accent")))
+                f = it.font()
+                f.setBold(True)
+                it.setFont(f)
+            if done is not None and done != n:
+                it.setBackground(QColor(T("warn_soft")))
+        it = t.item(k, C_BMS)
+        if it is not None and x["bms"]:
+            it.setForeground(QColor(T("err" if x["bms"] < 0 else "warn")))
+        it = t.item(k, C_NOTE)
+        if it is not None:
+            it.setToolTip("\n".join(f for _lv, f in x["flags"]))
+        t.blockSignals(b)
+
+    # ------------------------------------------------------------------ 改件数 / 确认
+    def _cell_line(self, row):
+        it = self.t.item(row, 0)
+        key = it.data(Qt.UserRole) if it is not None else None
+        return next((x for x in self._lines() if x["key"] == key), None)
+
+    def _stepped(self, item, new):
+        x = self._cell_line(item.row())
+        if x is None:
+            return
+        s = B.STORES[item.column() - C_STORE0]
+        old = x["alloc"].get(s, 0)
+        step = B.unit_of(x["planned"], x["pack"]) if x["planned"] else (x["pack"] if x["pack"] > 1 else 1)
+        v = max(0, old + step if new > old else old - step)
+        self._set(x, s, v)
+
+    def _typed(self, item):
+        c = item.column()
+        if not C_STORE0 <= c < C_BMS:
+            return
+        x = self._cell_line(item.row())
+        if x is None:
+            return
+        try:
+            v = int(float(item.text().strip() or 0))
+        except ValueError:
+            QTimer.singleShot(0, self.ctl.render)
+            return
+        s = B.STORES[c - C_STORE0]
+        if v != x["alloc"].get(s, 0):
+            QTimer.singleShot(0, lambda: self._set(x, s, max(0, v)))     # 编辑框关掉以后再重画这一行
+
+    def _set(self, x, s, v):
+        t = self.cur
+        B.set_edit(self.edits, t["id"], x["key"], s, v, by=self._me())
+        B.apply_edit(t, x["key"], s, v)
+        self._save_edits()
+        self._after_change()
+
+    def _ack(self):
+        rows = sorted({i.row() for i in self.t.selectionModel().selectedRows()}) if self.t.selectionModel() else []
+        xs = [x for x in (self._cell_line(r) for r in rows) if x is not None]
+        if not xs:
+            self.win.show_toast(tr("先在表格里选中要确认的商品"))
+            return
+        bad = [x for x in xs if any(lv == B.BLOCK for lv, f in B.checks(dict(x, acked=True)))]
+        if bad:
+            QMessageBox.warning(self.win, tr("确认选中商品"), tr(
+                "这几个商品各店合计和到货对不上（或件数是负的），先改好件数再确认：\n{0}",
+                "\n".join("· " + x["desc"] for x in bad[:8])))
+            return
+        for x in xs:
+            B.set_edit(self.edits, self.cur["id"], x["key"], "ok", True, by=self._me())
+            B.apply_edit(self.cur, x["key"], "ok", True)
+        self._save_edits()
+        self._after_change()
+        self.win.show_toast(tr("已确认 {0} 个商品", len(xs)))
+
+    def _reset(self):
+        t = self.cur
+        if not t or not (self.edits.get(str(t["id"])) or any(x["edited"] or x["acked"] for x in t["lines"])):
+            self.win.show_toast(tr("这张单没有手改过"))
+            return
+        if QMessageBox.question(self.win, tr("恢复程序建议"),
+                                tr("去掉 {0} 这张单上手改的件数和确认，回到程序算的？（只改这台电脑上记的）",
+                                   t["order"]["supplier"])) != QMessageBox.Yes:
+            return
+        B.clear_edits(self.edits, t["id"])
+        self._save_edits()
+        for x in t["lines"]:
+            x["alloc"] = {s: n for s, n in x["suggested"].items() if n or s in x["planned"]}
+            x["bms"] = x["A"] - sum(x["alloc"].values())
+            x["edited"] = x["acked"] = False
+            x["by"] = ""
+            x["flags"] = B.checks(x)
+        B.finish(t)
+        self._after_change()
+
+    def _save_edits(self):
+        try:
+            B.save_edits(self.edits)
+        except OSError as e:
+            QMessageBox.warning(self.win, tr("BMS 分货"), tr("改的件数存不了：{0}", e))
+
+    def _after_change(self):
+        self._paint_head()
+        self._paint_kpis()
+        self.ctl.render()
+        self.ctl_t.render()
+
+    # ------------------------------------------------------------------ 按钮
+    def _open_file(self):
+        from erp_widgets import open_file
+        f = self.cur and self.cur["order"].get("file")
+        if f:
+            open_file(self.win, f)
+
+    def _export(self):
+        from erp_widgets import BusyDialog, open_file
+        import commands as C
+        t = self.cur
+        if not t:
+            return
+        if t["review"]:
+            r = QMessageBox.question(self.win, tr("导出门店分货清单"), tr(
+                "还有 {0} 个要你看的（黄字 / 红字），确定照现在的件数导出？", t["review"]))
+            if r != QMessageBox.Yes:
+                return
+        cfg = self.settings.setdefault("bms_split", {})
+        name = f"Distribuzione_BMS_{B.safe_name(t['order']['supplier'])}_{(t['first_arrival'] or date.today()):%d%m}.xlsx"
+        d = cfg.get("export_dir") or os.path.expanduser("~")
+        path, _f = QFileDialog.getSaveFileName(self.win, tr("导出门店分货清单"), os.path.join(d, name), "Excel (*.xlsx)")
+        if not path:
+            return
+        cfg["export_dir"] = os.path.dirname(path)
+        import settings as ST
+        ST.save_settings(self.settings)
+        _r, err = BusyDialog.run(self.win, tr("导出门店分货清单"), tr("正在生成并逐行核对"),
+                                 lambda: C.bms_split_export(self.settings, t, path, actor=self._me()))
+        if err:
+            QMessageBox.warning(self.win, tr("导出门店分货清单"), str(err))
+            return
+        self.win.log(tr("BMS 分货：导出 {0}（{1}）", os.path.basename(path), t["order"]["supplier"]))
+        open_file(self.win, path)
+
+    def _show_unmatched(self):
+        if not self.res:
+            return
+        UnmatchedDialog(self.win, self.ui, self.res["unmatched"]).exec()
+
+    def restyle(self):
+        if self.page is not None:
+            self.ctl_t.render()
+            self.ctl.render()
+            if self.cur:
+                self._paint_head()
+
+
+class UnmatchedDialog(QDialog):
+    """BMS 入库了、找不到订单文件的入库单（订单跟踪里没记 / 订单文件不在 06 文件夹 / 供应商换得太多）"""
+
+    def __init__(self, win, ui, arrivals):
+        super().__init__(win)
+        from erp_widgets import fit_to_screen, TableSortFilter
+        from page_kit import button
+        self.setObjectName("Dialog")
+        self.setWindowTitle(tr("对不上订单的入库单"))
+        self.rows = arrivals
+        v = QVBoxLayout(self)
+        v.setContentsMargins(20, 16, 20, 16)
+        v.setSpacing(10)
+        tip = QLabel(tr("这些入库单找不到对应的订单文件，分货要你自己定。把订单文件放进 06 文件夹（或在订单跟踪里登记）后点「刷新」"))
+        tip.setObjectName("Faint")
+        tip.setWordWrap(True)
+        v.addWidget(tip)
+        heads = [tr("入库"), tr("供应商"), tr("发票"), tr("商品数"), tr("件数")]
+        self.t = ui.make_table(heads, numeric_cols=(3, 4))
+        self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        for c, wd in enumerate((70, 260, 140, 70, 80)):
+            self.t.setColumnWidth(c, wd)
+        self.ctl = TableSortFilter(self.t, lambda: len(self.rows), self._text, self._fill, key=self._key)
+        v.addWidget(self.t, 1)
+        h = QHBoxLayout()
+        h.addStretch()
+        h.addWidget(button(tr("关闭"), self.accept))
+        v.addLayout(h)
+        self.resize(680, 520)
+        fit_to_screen(self)
+        self.ctl.render()
+
+    def _text(self, i, c):
+        a = self.rows[i]
+        return [f"{a['date']:%d/%m}" if a.get("date") else "", a.get("supplier") or "", a.get("invoice") or "",
+                str(len(a["lines"])), f"{sum(x['qty'] for x in a['lines']):,}"][c]
+
+    def _key(self, i, c):
+        a = self.rows[i]
+        if c == 0:
+            return (a.get("date") or date.min).toordinal()
+        if c == 3:
+            return len(a["lines"])
+        if c == 4:
+            return sum(x["qty"] for x in a["lines"])
+        return None
+
+    def _fill(self, i, k):
+        from main import table_set_row
+        table_set_row(self.t, k, [self._text(i, c) for c in range(5)])

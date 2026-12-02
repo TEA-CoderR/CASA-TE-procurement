@@ -2011,3 +2011,37 @@ def order_file_sync_undo(st, undos, via="desktop", actor=None):
     for u in undos:
         RS.undo(u, st)
     audit(actor or st.me, via, "order_file_sync_undo", {"n": len(undos)}, None)
+
+
+# ===================================================================== BMS 分货（2026-12-02 第一期：只读 + 导出门店分货清单）
+def bms_split_load(settings, today=None, log=print, progress=None, actor=None, via="desktop", st=None, db=None):
+    """到了 BMS 的货 → 每张单的分货任务（bms_split.load；只读数据库 / 订单跟踪 / 订单文件，不改任何东西）"""
+    import bms_split as B
+    res = B.load(settings, db=db, st=st, today=today, log=log, progress=progress)
+    audit(actor or settings.get("user_name") or "", via, "bms_split_load", {"today": str(res["today"])},
+          {"tasks": len(res["tasks"]), "unmatched": len(res["unmatched"]), "errors": len(res["errors"])})
+    return res
+
+
+def bms_split_export(settings, task, path, actor=None, via="desktop"):
+    """
+    导出门店分货清单（意大利文 Excel）→ 存好以后逐行读回来和程序的分配核对（CLAUDE.md：生成文件 → 拿出去之前一定核对）。
+    核对不过：删掉文件、抛错（不能当成没问题）
+    """
+    import bms_split as B
+    blocked = [x for x in task["lines"] if x["A"] > 0 and B.level(x) == B.BLOCK]
+    if blocked:
+        raise RuntimeError(tr("有 {0} 个商品的件数明显不对（红字），先改好再导出：{1}", len(blocked),
+                              "、".join(x["desc"][:30] for x in blocked[:3])))
+    B.export(task, path)
+    problems = B.check_export(task, path)
+    audit(actor or settings.get("user_name") or "", via, "bms_split_export",
+          {"order": task["id"], "supplier": task["order"].get("supplier"), "path": path},
+          {"lines": len(task["lines"]), "per_store": task.get("per_store"), "problems": problems[:5]})
+    if problems:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        raise RuntimeError(tr("导出的文件和程序的分配对不上，已删掉：{0}", "；".join(problems[:3])))
+    return path

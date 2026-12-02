@@ -363,6 +363,46 @@ def order_mail_send(ctx, args):
 
 
 # ----------------------------------------------------------------------------- 工具清单
+# ----------------------------------------------------------------------------- BMS 分货（只读）
+def _bms(ctx, fresh=False):
+    if fresh or not ctx.get("bms"):
+        ctx["bms"] = C.bms_split_load(ctx["settings"], log=_log(ctx), via="agent")
+    return ctx["bms"]
+
+
+def bms_split_list(ctx, args):
+    import bms_split as B
+    res = _bms(ctx, fresh=bool(args.get("refresh")))
+    ts = res["tasks"]
+    if args.get("state"):
+        ts = [t for t in ts if B.STATE_TEXT[t["state"]] == args["state"] or t["state"] == args["state"]]
+    return {"到了货的 BMS 单": [{"单号": t["id"], "供应商": t["order"]["supplier"], "下单": t["order"]["date"],
+                               "到货": t["first_arrival"], "状态": B.STATE_TEXT[t["state"]], "到了几件": t["arrived"],
+                               "分货单几件": t["planned"], "已调拨几件": t["done_pcs"], "要人看的商品": t["review"],
+                               "各店分几件": {B.STORE_NAMES[s]: n for s, n in t["per_store"].items() if n},
+                               "留 BMS": t["bms_left"], "对单有把握": t.get("sure", True)} for t in ts],
+            "对不上订单的入库单": [{"入库单": a["id"], "日期": a["date"], "供应商": a["supplier"], "发票": a["invoice"],
+                             "几件": sum(x["qty"] for x in a["lines"])} for a in res["unmatched"][:20]],
+            "问题": res["errors"]}
+
+
+def bms_split_detail(ctx, args):
+    import bms_split as B
+    res = _bms(ctx)
+    key = str(args.get("order") or "").upper()
+    t = next((t for t in res["tasks"] if t["id"].upper() == key), None) or \
+        next((t for t in res["tasks"] if key and key in t["order"]["supplier"].upper()), None)
+    if t is None:
+        raise RuntimeError("找不到这张单（先用 bms_split_list 看单号）")
+    lines = [x for x in t["lines"] if not args.get("only_review") or B.level(x)]
+    return {"单号": t["id"], "供应商": t["order"]["supplier"], "状态": B.STATE_TEXT[t["state"]],
+            "商品": [{"编号": x["code"], "条码": x["ean"], "品名": x["desc"], "情况": B.KIND_TEXT[x["kind"]],
+                    "分货单": {B.STORE_NAMES[s]: n for s, n in x["planned"].items()}, "到了": x["A"],
+                    "建议": {B.STORE_NAMES[s]: n for s, n in x["alloc"].items() if n}, "留 BMS": x["bms"],
+                    "已调拨": {B.STORE_NAMES[s]: n for s, n in x["done"].items()},
+                    "提示": [f for _lv, f in x["flags"]]} for x in lines[: int(args.get("limit") or 60)]]}
+
+
 def build_tools():
     obj = lambda props, req=(): {"type": "object", "properties": props, "required": list(req)}
     sup_list = {"type": "array", "items": {"type": "string"}, "description": "供应商名字（SCHEDA 文件名里的，例如 DOPLA）"}
@@ -400,6 +440,14 @@ def build_tools():
              obj({"ids": {"type": "array", "items": {"type": "string"}, "description": "单号（orders_list 返回的）"},
                   "action": {"type": "string", "enum": list(ACTIONS)}, "note": {"type": "string"}}, ["ids", "action"]),
              orders_update, write=True, confirm_text=orders_update_text, label="改订单状态"),
+        Tool("bms_split_list", "BMS 分货：到了 BMS 的货对到哪张订单、每家店分几件、哪些要人看、哪些已经调拨（只读，读数据库要几十秒）。",
+             obj({"state": {"type": "string", "enum": ["待分货", "要你看的", "部分已调拨", "已调拨"]},
+                  "refresh": {"type": "boolean", "description": "重新读（不用上次读的）"}}), bms_split_list,
+             label="查看 BMS 分货"),
+        Tool("bms_split_detail", "BMS 分货：一张单每个商品的分货单数量、到了几件、建议每家店几件、已调拨几件、提示（只读）。",
+             obj({"order": {"type": "string", "description": "单号或供应商名"},
+                  "only_review": {"type": "boolean", "description": "只看要人看的商品"},
+                  "limit": {"type": "integer"}}, ["order"]), bms_split_detail, label="查看分货明细"),
         Tool("mail_check", "邮件核对：读所有邮箱最近几周的信头（只读），对到采购订单跟踪，给出建议（供应商确认了、发货了、跟踪里没有的单、重复的待登记）。",
              obj({"days": {"type": "integer"}}), mail_check, label="邮件核对"),
         Tool("mail_apply", "按 mail_check 的建议更新订单（程序会先弹窗让用户确认）。indexes = 建议的编号。",
