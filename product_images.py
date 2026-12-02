@@ -164,6 +164,8 @@ class ImageStore(QObject):
         pm = self._mem.get(key)
         if pm is not None:
             return pm
+        if e in self._failed or e in self._pending:
+            return None                # 这次打开程序已经知道没有 / 正在下载：不再去查硬盘（表格每画一次都会问，2026-12-02 卡顿）
         p = self.path(e)
         if p:
             img = QImage(p)
@@ -187,7 +189,13 @@ class ImageStore(QObject):
 
     def request(self, ean):
         e = norm_ean(ean)
-        if not e or not self.enabled or self.has_cached(e) or self.known_missing(e):
+        if not e or not self.enabled or e in self._failed or e in self._pending:
+            return
+        if self.has_cached(e):
+            return
+        if self.known_missing(e):
+            with self._lock:
+                self._failed.add(e)    # 记在内存里：这次打开程序不再查硬盘
             return
         with self._lock:
             if e in self._pending or e in self._failed:

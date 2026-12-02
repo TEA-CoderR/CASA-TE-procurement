@@ -910,7 +910,12 @@ class DetailWindow(ToolWindow):
         self._keys = _ExcelKeys(self)
         self.table.installEventFilter(self._keys)
         self.table.viewport().installEventFilter(self)              # Ctrl + 滚轮缩放
-        self.table.currentCellChanged.connect(lambda r, c, pr, pc: self._select_row(r))
+        # 选中一行 → 详情栏：按住方向键连翻时只画停下来的那一行（2026-12-02 用户：上下翻卡顿）
+        self._sel_timer = QTimer(self)
+        self._sel_timer.setSingleShot(True)
+        self._sel_timer.setInterval(30)
+        self._sel_timer.timeout.connect(lambda: self._select_row(self.table.currentRow()))
+        self.table.currentCellChanged.connect(lambda r, c, pr, pc: self._row_changed(r))
         mid.addWidget(self.table, 1)
         mid.addWidget(self._build_drawer())
         mw = QWidget()
@@ -1302,6 +1307,13 @@ class DetailWindow(ToolWindow):
              "sup_code": it.get("sup_code") or ""}
         vals = self._m24.get((sid, code)) if self._m24_state.get(sid) == "done" else None
         self._card.show_item(x, (vals or [0.0] * len(self._m24_keys), self._m24_keys) if self._m24_state.get(sid) == "done" else None)
+
+    def _row_changed(self, r):
+        it = self.table.item(r, 0) if r >= 0 else None
+        di = it.data(DI_ROLE) if it is not None else None
+        if di is not None:
+            self.cur_di = di                      # 选中的是哪一行马上记下（改箱数、商品详情用），详情栏稍后画
+        self._sel_timer.start()
 
     def _select_row(self, r):
         if r < 0 or self.table.item(r, 0) is None:

@@ -22,6 +22,14 @@ SOFT = {"ok": "ok_soft", "accent": "accent_soft", "warn": "warn_soft", "err": "e
         "violet": "violet_soft", "cyan": "cyan_soft"}
 
 
+def _css(w, css):
+    """套样式，和上次一样就不套（2026-12-02 用户：订货明细上下翻卡顿 —— setStyleSheet 每次要重算整个样式，
+    详情栏选中一行要套 30 多次，一次 2 毫秒以上，一行就要七八十毫秒）"""
+    if getattr(w, "_css_now", None) != css:
+        w.setStyleSheet(css)
+        w._css_now = css
+
+
 def _clear(lay):
     while lay.count():
         w = lay.takeAt(0).widget()
@@ -246,6 +254,10 @@ class ItemDrawer(QScrollArea):
 
     def _paint_static(self):
         """跟主题走的固定样式（每次选中一行都重套一次：换深浅色后马上对）"""
+        key = tuple(T(k) for k in ("bg", "side", "surface2", "line", "border", "muted", "head"))
+        if getattr(self, "_static_key", None) == key:
+            return                                   # 主题没变：不重套（套样式很慢）
+        self._static_key = key
         num = f'font-family:"{NUM_FONT}";'
         self.widget().setStyleSheet(
             f"#Drawer {{ background:{T('side') if T('bg') == '#070B14' else T('surface2')}; border:none; border-left:1px solid {T('line')}; }} "
@@ -265,13 +277,13 @@ class ItemDrawer(QScrollArea):
         import product_images as PI
         self._paint_static()
         self.title.setText(name or "")
-        self.title.setStyleSheet("font-size:15px; font-weight:600; background:transparent;" + (f" color:{T(red if isinstance(red, str) else 'err')};" if red else ""))
+        _css(self.title, "font-size:15px; font-weight:600; background:transparent;" + (f" color:{T(red if isinstance(red, str) else 'err')};" if red else ""))
         self.sub.setText(short or "")
         self.title.setToolTip(tip)
         self.sub.setToolTip(tip)
         letters = "".join(ch for ch in (name or "") if ch.isalnum())[:2].upper()
         self.ph.setText(letters)
-        self.ph.setStyleSheet(f"background:{T('accent_soft')}; color:{T('accent')}; border-radius:14px; "
+        _css(self.ph, f"background:{T('accent_soft')}; color:{T('accent')}; border-radius:14px; "
                               f"font-size:18px; font-weight:700;")
         PI.set_label_image(self.img, ean, 64, settings)
 
@@ -280,7 +292,7 @@ class ItemDrawer(QScrollArea):
         """left / right = (标签, 箱数)：例如 (清单, 1) → (确定, 0)；extra = 第二行小字（调货等）"""
         self.verdict.setText(verdict or "")
         self.verdict.setVisible(bool(verdict))
-        self.verdict.setStyleSheet(f"font-weight:500; font-size:12px; color:{T(tok)}; background:{T(SOFT.get(tok, 'track'))};"
+        _css(self.verdict, f"font-weight:500; font-size:12px; color:{T(tok)}; background:{T(SOFT.get(tok, 'track'))};"
                                    " border-radius:11px; padding:3px 10px;")
         self.amount.setText(f"€{amount:,.2f}" if amount and amount > 0 else "")
         big = f"font-family:'{NUM_FONT}'; font-size:26px; font-weight:600; color:{T('text')};"
@@ -298,19 +310,30 @@ class ItemDrawer(QScrollArea):
         self.boxes.setText(html)
 
     def show_tags(self, tags, reasons):
-        """最多 3 个短标签 [(文字, 颜色 token)]；整句原因放鼠标提示"""
-        _clear(self.tags)
+        """最多 3 个短标签 [(文字, 颜色 token)]；整句原因放鼠标提示。标签控件重复用（不每次删了重建、重套样式）"""
         shown = [(t_, k_) for t_, k_ in tags[:3]] + ([(f"+{len(tags) - 3}", "muted")] if len(tags) > 3 else [])
-        for text, tok in shown:
-            c = QLabel(text)
+        pool = self.__dict__.setdefault("_tag_pool", [])
+        if not pool:
+            _clear(self.tags)
+            for _ in range(4):
+                c = QLabel("")
+                c.setCursor(Qt.WhatsThisCursor)
+                c.hide()
+                self.tags.addWidget(c, 0, Qt.AlignLeft)
+                pool.append(c)
+            self.tags.addStretch(1)
+        bg = T('side_active') if T('bg') == '#070B14' else T('track')
+        for k, c in enumerate(pool):
+            if k >= len(shown):
+                c.hide()
+                continue
+            text, tok = shown[k]
             col = T(tok) if tok in ("err", "warn") else T("head")
-            c.setStyleSheet(f"color:{col}; background:{T('side_active') if T('bg') == '#070B14' else T('track')};"
-                            " border-radius:6px; padding:3px 9px; font-size:12px;")
+            c.setText(text)
+            _css(c, f"color:{col}; background:{bg}; border-radius:6px; padding:3px 9px; font-size:12px;")
             c.setFixedSize(c.fontMetrics().horizontalAdvance(text) + 22, 24)
             c.setToolTip(reasons)
-            c.setCursor(Qt.WhatsThisCursor)
-            self.tags.addWidget(c, 0, Qt.AlignLeft)
-        self.tags.addStretch(1)
+            c.show()
         self.dec.setToolTip(reasons)
 
     def show_stats(self, inv=None, transit_boxes=0, transit_pcs=0, monthly="", cover="", cover_tok=None,
@@ -320,15 +343,14 @@ class ItemDrawer(QScrollArea):
         if inv is None:
             for _, b in self.stats:
                 b.setText("—")
-                b.setStyleSheet("")
+                _css(b, "")
             ld.setText(tr("够卖"))
             return
         unit = f"<span style='font-size:11px; font-weight:400; color:{T('muted')};'>%s</span>"
         base = f"font-family:'{NUM_FONT}'; font-size:15px; font-weight:600; background:transparent;"
-        for _a, b_ in self.stats:
-            b_.setStyleSheet(base)
         va.setText(f"{inv:g}")
-        va.setStyleSheet(base + (f"color:{T('warn')};" if inv < 0 else ""))
+        _css(vc, base)
+        _css(va, base + (f"color:{T('warn')};" if inv < 0 else ""))
         va.setToolTip(tr("账面负数，计算时当 0") if inv < 0 else tr("件"))
         if transit_boxes:
             vb.setText(f"{transit_boxes:g}" + unit % tr("箱"))
@@ -336,13 +358,13 @@ class ItemDrawer(QScrollArea):
             vb.setText(f"{transit_pcs:g}" + unit % tr("件"))
         else:
             vb.setText("—")
-        vb.setStyleSheet(base + (f"color:{T('info')};" if transit_boxes or transit_pcs else f"color:{T('faint')};"))
+        _css(vb, base + (f"color:{T('info')};" if transit_boxes or transit_pcs else f"color:{T('faint')};"))
         vb.setToolTip(tr("已经订了还没到货：{0:g} 件", transit_pcs) if transit_pcs else tr("没有在途"))
         vc.setText(monthly or "0")
         vc.setToolTip(tr("件 / 月"))
         ld.setText(cover_label or tr("够卖"))
         vd.setText((cover or "0") + unit % tr("天"))
-        vd.setStyleSheet(base + (f"color:{T(cover_tok)};" if cover_tok in ("err", "warn") else ""))
+        _css(vd, base + (f"color:{T(cover_tok)};" if cover_tok in ("err", "warn") else ""))
         vd.setToolTip(cover_tip)
 
     # ---------- 每月销量 ----------
@@ -363,17 +385,34 @@ class ItemDrawer(QScrollArea):
 
     # ---------- 各店库存 ----------
     def show_stores(self, rows):
-        """rows = [(店名, 库存件数 或 None（数据库没有）, 够卖天数文字, 这次订几箱, 是不是本店)]"""
-        _clear(self.stores)
-        for name, inv, days, on, me in rows:
-            empty = (inv is None or inv <= 0) and not on
+        """rows = [(店名, 库存件数 或 None（数据库没有）, 够卖天数文字, 这次订几箱, 是不是本店)]。
+        每一行的控件重复用：只改文字，样式变了才重套（以前每选一行删掉重建五行、套十几次样式，上下翻很卡）"""
+        pool = self.__dict__.setdefault("_store_pool", [])
+        if not pool:
+            _clear(self.stores)
+            self._no_store = QLabel(tr("没有门店库存数据"))
+            self._no_store.setObjectName("Faint")
+            self._no_store.hide()
+            self.stores.addWidget(self._no_store)
+        while len(pool) < len(rows):
             row = QFrame()
-            row.setStyleSheet(f"QFrame {{ background:{T('accent_soft')}; border-radius:8px; }}" if me else
-                              "QFrame { background:transparent; }")
             h = QHBoxLayout(row)
             h.setContentsMargins(10, 7, 10, 7)
             h.setSpacing(8)
-            dark = T('bg') == '#070B14'
+            n_, r_ = QLabel(""), QLabel("")
+            h.addWidget(n_, 1)
+            h.addWidget(r_)
+            self.stores.insertWidget(len(pool), row)
+            pool.append((row, n_, r_))
+        dark = T('bg') == '#070B14'
+        for k, (row, n_, r_) in enumerate(pool):
+            if k >= len(rows):
+                row.hide()
+                continue
+            name, inv, days, on, me = rows[k]
+            empty = (inv is None or inv <= 0) and not on
+            _css(row, f"QFrame {{ background:{T('accent_soft')}; border-radius:8px; }}" if me else
+                 "QFrame { background:transparent; }")
             col = ("#CFE0FF" if dark else T("accent")) if me else (T("faint") if empty else T("text"))
             wt = "font-weight:600;" if me else ""
             parts = [tr("数据库没有") if inv is None else f"{inv:g} " + tr("件")]
@@ -381,16 +420,11 @@ class ItemDrawer(QScrollArea):
                 parts.append(tr("本店"))
             if on:
                 parts.append(tr("订 {0:g} 箱", on))
-            n_ = QLabel(name)
-            n_.setStyleSheet(f"background:transparent; font-size:12px; color:{col}; {wt}")
-            r_ = QLabel(" · ".join(parts))
-            r_.setStyleSheet(f"background:transparent; font-family:'{NUM_FONT}'; font-size:12px; "
-                             f"color:{col if me else (T('faint') if empty else T('head'))}; {wt}")
+            n_.setText(name)
+            _css(n_, f"background:transparent; font-size:12px; color:{col}; {wt}")
+            r_.setText(" · ".join(parts))
+            _css(r_, f"background:transparent; font-family:'{NUM_FONT}'; font-size:12px; "
+                     f"color:{col if me else (T('faint') if empty else T('head'))}; {wt}")
             row.setToolTip(tr("够卖 {0} 天", days) if inv and inv > 0 and days else "")
-            h.addWidget(n_, 1)
-            h.addWidget(r_)
-            self.stores.addWidget(row)
-        if not rows:
-            lab = QLabel(tr("没有门店库存数据"))
-            lab.setObjectName("Faint")
-            self.stores.addWidget(lab)
+            row.show()
+        self._no_store.setVisible(not rows)
