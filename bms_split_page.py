@@ -186,11 +186,11 @@ class BmsSplitPage:
         log = self.win.log
         me = self._me()
 
-        def progress(i, _text):
+        def progress(i, _text, detail=None, frac=None):
             for j in range(i):
                 dlg.post_step(j, "done", "", "")
-            dlg.post_step(i, "running", "", "")
-            dlg.post_progress(5 + i * 15)
+            dlg.post_step(i, "running", "", detail or "")      # 读分货单时显示「第几个 / 共几个 · 文件名」
+            dlg.post_progress(5 + (i + (frac or 0)) * 15)
 
         def work():
             try:
