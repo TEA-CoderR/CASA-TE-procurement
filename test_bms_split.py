@@ -72,14 +72,38 @@ def test_suggest_rules():
     assert kind == B.SHORT and bms == 0 and sum(alloc.values()) == 36
     assert all(alloc[s] <= plan[s] for s in plan) and all(alloc[s] % 6 == 0 for s in plan)
     assert alloc["3"] == 6 and alloc["2"] == 12           # 库存最紧的两家先补
-    # 多到：多的按销量
+    # 多到：多的按各店订的比例加（BAMA 60 → 72 那种）
     alloc, bms, kind = B.suggest({"1": 6}, 18, 6, sales={"1": 0, "2": 30, "3": 10})
-    assert kind == B.OVER and alloc == {"1": 6, "2": 12} and bms == 0      # 多的 12 件：按销量 3 : 1，按整箱分 → 一箱给 MARLIA
+    assert kind == B.OVER and alloc == {"1": 18} and bms == 0
+    alloc, bms, kind = B.suggest({"1": 60, "3": 30}, 108, 60)
+    assert alloc == {"1": 72, "3": 36} and bms == 0
+    # 订单外商品：先补原款没到的店，再按销量
+    alloc, bms, kind = B.suggest({}, 72, 36, sales={"1": 5}, prefer={"4": 36})
+    assert kind == B.EXTRA and alloc == {"4": 36, "1": 36}
     # 订单外商品、几家店都没卖过 → 留 BMS
     alloc, bms, kind = B.suggest({}, 24, 6, sales={})
     assert kind == B.EXTRA and alloc == {} and bms == 24
     # 订了没到
     assert B.suggest({"1": 6}, 0, 6) == ({"1": 0}, 0, B.MISSING)
+
+
+def test_suggest_over_by_sales_switch(monkeypatch):
+    monkeypatch.setattr(B, "OVER_BY_PLAN", False)
+    alloc, bms, kind = B.suggest({"1": 6}, 18, 6, sales={"1": 0, "2": 30, "3": 10})
+    assert kind == B.OVER and alloc == {"1": 6, "2": 12} and bms == 0      # 多的 12 件：按销量 3 : 1，按整箱分 → 一箱给 MARLIA
+
+
+def test_substitutes_fill_missing_stores(tmp_path):
+    # EURSHOES 12/1：订的款只到了一部分，供应商换了别的款 → 换来的先给原款没到的店
+    plan = B.read_plan(_book(str(tmp_path / "e.xlsx"), {
+        "MARLIA": [(1, "A1", 8052779600549, "UOMO", 48, 1, 3.2)],
+        "S.MARCO": [(2, "B2", 8052779154325, "DONNA", 36, 1, 3.1)],
+        "S.CONCORDIO": [(3, "C3", 8052779153991, "DONNA", 36, 1, 3.1)]}))
+    o = {"id": "o", "date": date(2026, 11, 26), "supplier": "EURSHOSE"}
+    a = _arr(1, date(2026, 12, 1), "EURSHOES", [("1", "", 48, ""), ("356599", "8052779152413", 36, "X")])
+    t = B.build_task(o, plan, [a], {})
+    ext = next(x for x in t["lines"] if x["kind"] == B.EXTRA)
+    assert sum(ext["alloc"].values()) == 36 and set(ext["alloc"]) <= {"4", "5"}
 
 
 def test_unit_of():

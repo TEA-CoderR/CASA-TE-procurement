@@ -42,6 +42,8 @@ SURE_SHARE = 0.8         # 商品对上这么多，供应商名字不像也认�
 DONE_DAYS = 14           # 入库后这么多天里 BMS 调给门店的算这张的分货
 SALES_DAYS = 28
 BIG_X = 3
+OVER_BY_PLAN = True      # 多到的按各店订的比例加（2026-12 回放：36 次多到 30 次员工就是这样分的）；False = 按销量
+EXTRA_FILLS_GAP = True   # 订单外的商品（供应商换了款）先补给原款没到 / 少到的店，再按销量
 STORE_X = 10
 BIG_LINE_EUR = 1000
 EXCLUDE_PREFIXES = ("66", "55")
@@ -426,17 +428,36 @@ def split_by_sales(extra, sales, unit):
     return {s: n for s, n in alloc.items() if n > 0}
 
 
-def suggest(planned, arrived, pack, cover=None, sales=None):
+def _unit_for(n, planned, pack):
+    """把 n 件分出去用多大的单位：整箱能分完 → 一箱；分货单的单位（半箱）能分完 → 那个；不然一件件"""
+    pack = int(pack or 0)
+    if pack > 1 and n % pack == 0:
+        return pack
+    u = unit_of(planned, pack) if planned else 1
+    return u if u > 1 and n % u == 0 else 1
+
+
+def suggest(planned, arrived, pack, cover=None, sales=None, prefer=None):
     """
-    一个商品 → (各店件数 {门店号: 件}, 留 BMS 件数, 情况)。planned {门店号: 件}；arrived 到了几件
+    一个商品 → (各店件数 {门店号: 件}, 留 BMS 件数, 情况)。planned {门店号: 件}；arrived 到了几件。
+    prefer {门店号: 件}：这张单上原款没到 / 少到的店还差几件（订单外的商品先补给它们，供应商换款时用）
     """
     planned = {s: int(v) for s, v in (planned or {}).items() if v and int(v) > 0}
     P, A = sum(planned.values()), int(arrived or 0)
     if P <= 0:
         if A <= 0:
             return {}, 0, MISSING
-        u = int(pack) if pack and int(pack) > 1 and A % int(pack) == 0 else 1
-        alloc = split_by_sales(A, sales, u)
+        alloc = {}
+        gap = {s: int(v) for s, v in (prefer or {}).items() if v and int(v) > 0}
+        if EXTRA_FILLS_GAP and gap:
+            n = min(A, sum(gap.values()))
+            # 不知道箱规（换来的款分货单上没有）→ 整款给一家缺得最多的店，不拆成 13 / 13 / 6 / 4 这种零碎
+            u = int(pack) if pack and int(pack) > 1 and n % int(pack) == 0 else n
+            alloc = split_by_sales(n, gap, u)
+        rest = A - sum(alloc.values())
+        if rest > 0:
+            for s, k in split_by_sales(rest, sales, _unit_for(rest, {}, pack)).items():
+                alloc[s] = alloc.get(s, 0) + k
         return alloc, A - sum(alloc.values()), EXTRA
     if A <= 0:
         return {s: 0 for s in planned}, 0, MISSING
@@ -446,8 +467,8 @@ def suggest(planned, arrived, pack, cover=None, sales=None):
         alloc = split_short(planned, A, unit_of(planned, pack), cover)
         return alloc, A - sum(alloc.values()), SHORT
     extra = A - P
-    u = int(pack) if pack and int(pack) > 1 and extra % int(pack) == 0 else 1
-    more = split_by_sales(extra, sales, u)
+    u = _unit_for(extra, planned, pack)
+    more = split_by_sales(extra, planned if OVER_BY_PLAN else sales, u)
     alloc = dict(planned)
     for s, n in more.items():
         alloc[s] = alloc.get(s, 0) + n
@@ -528,17 +549,28 @@ def build_task(order, plan, arrivals, barcodes=None, transfers=None, cover=None,
         if not it["planned"] and it["key"] not in got:
             continue
         lines.append(_line(it, got.get(it["key"], 0), how.get(it["key"]), cover, sales, edits, transfers, first))
-    for e in extra.values():
-        lines.append(_line(e, e["qty"], None, cover, sales, edits, transfers, first))
+    gap = {}                  # 这张单上各店原款还差几件（没到 / 少到）→ 换来的款先补给它们
+    for x in lines:
+        for s, p in x["planned"].items():
+            d = p - x["suggested"].get(s, 0)
+            if d > 0:
+                gap[s] = gap.get(s, 0) + d
+    for e in sorted(extra.values(), key=lambda e: -e["qty"]):
+        ln = _line(e, e["qty"], None, cover, sales, edits, transfers, first, prefer=gap)
+        for s, n in ln["suggested"].items():
+            if s in gap:
+                gap[s] = max(0, gap[s] - n)
+        lines.append(ln)
     t = {"id": order["id"], "order": order, "plan_stores": plan.get("stores") or [], "has_plan": bool(plan["items"]),
          "arrivals": arrivals, "first_arrival": first, "lines": lines}
     t.update(summary(t))
     return t
 
 
-def _line(it, arrived, how, cover, sales, edits, transfers, first):
+def _line(it, arrived, how, cover, sales, edits, transfers, first, prefer=None):
     code = it.get("code") or ""
-    alloc, bms, kind = suggest(it["planned"], arrived, it.get("pack"), (cover or {}).get(code), (sales or {}).get(code))
+    alloc, bms, kind = suggest(it["planned"], arrived, it.get("pack"), (cover or {}).get(code), (sales or {}).get(code),
+                               prefer)
     sug = dict(alloc)
     ed = edits.get(it["key"]) or {}
     for s in STORES:
