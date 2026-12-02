@@ -4,7 +4,7 @@
 """
 import json
 
-COMPANY_DEFAULTS_VER = 38          # v3.3.43 发布时同步
+COMPANY_DEFAULTS_VER = 39          # v3.3.44 发布时同步
 
 COMPANY_DEFAULTS = json.loads(r'''
 {
@@ -41,6 +41,51 @@ COMPANY_DEFAULTS = json.loads(r'''
  },
  "allow_partial_purchase": false,
  "auto_backup": true,
+ "bms_split_cols": {
+  "lines_cols_hidden": [
+   1,
+   3,
+   12,
+   13
+  ],
+  "lines_cols_hidden_ver": 1,
+  "lines_columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7,
+   8,
+   9,
+   10,
+   11,
+   12,
+   13
+  ],
+  "lines_columns_ver": 1,
+  "lines_widths": {
+   "0": 170,
+   "1": 0,
+   "10": 104,
+   "11": 64,
+   "12": 0,
+   "13": 0,
+   "2": 84,
+   "3": 0,
+   "4": 56,
+   "5": 56,
+   "6": 104,
+   "7": 104,
+   "8": 104,
+   "9": 104
+  },
+  "tasks_cols_hidden": [],
+  "tasks_cols_hidden_ver": 1,
+  "tasks_columns_ver": 1
+ },
  "booking": {
   "url": "https://prenota.casaete.top"
  },
@@ -1105,7 +1150,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "list_columns_ver": 1,
   "list_widths": {
    "0": 120,
-   "1": 2544,
+   "1": 2618,
    "2": 134,
    "3": 130,
    "4": 56,
