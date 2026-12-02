@@ -8,7 +8,7 @@
 1. 弄清楚自己是 A 还是 B、在哪个分支 / 文件夹（A = `dev-a` / `CASATE-dev-A`，B = `dev-b` / `CASATE-dev-B`）。不知道就问用户。**不要在 `main`、不要在 发布文件夹 `D:\CasaTe\CASA_TE_PROCUREMENT`里改代码**（那里只用来发布）。
 2. `git fetch origin` → `git merge origin/main`（拿到对方已经合进来的）。
 3. 看对方做了什么：`docs/开发日志/` 里新的文件（`git log --since=… -- docs/开发日志` 或按文件名日期）、GitHub 上开着的 Pull Request（`gh pr list` 或网页）。对方 Draft PR 里写着要改的文件，先别碰；要碰先问用户。
-4. 开始一件新事：提交一次推到自己的分支，开一个 Draft PR（标题 = 做什么，说明 = 要改哪些文件）。
+4. 开始一件新事：提交一次推到自己的分支，开一个 Draft PR（标题开头写【A】或【B】+ 做什么，说明 = 要改哪些文件）。两个人用的是同一个 GitHub 账号，GitHub 上只能靠【A】/【B】看出是谁做的。
 
 ## 做完一件事
 1. 再 `git merge origin/main`，跑 `python -m pytest -q test_*.py`（全部通过）、改了界面文字跑 `python tools/check_translations.py`。
