@@ -117,6 +117,9 @@ def test_checks_block_big_numbers():
     ln = {"P": 6, "A": 60, "pack": 6, "price": 2.0, "planned": {"1": 6}, "alloc": {"1": 60}, "bms": 0, "kind": B.OVER}
     lv = [x[0] for x in B.checks(ln)]
     assert lv.count(B.BLOCK) == 2               # 到的是订的 10 倍 + 一家店是分货单的 10 倍
+    ln["acked"] = True                          # 人核对过、点了确认 → 不再挡
+    ln["flags"] = B.checks(ln)
+    assert B.level(ln) is None
     ln = {"P": 6, "A": 6, "pack": 6, "price": 400.0, "planned": {"1": 6}, "alloc": {"1": 6}, "bms": 0, "kind": B.OK}
     assert [x[0] for x in B.checks(ln)] == [B.CHECK]          # €2,400 一个商品 → 红字要确认
     ln = {"P": 6, "A": 6, "pack": 6, "price": 1.0, "planned": {"1": 6}, "alloc": {"1": 5}, "bms": 0, "kind": B.OK}
@@ -172,6 +175,11 @@ def test_edits_and_ack(tmp_path):
     ln = t["lines"][0]
     assert ln["alloc"]["1"] == 6 and ln["edited"]
     assert ln["bms"] == 36 - sum(ln["alloc"].values())
+    t2 = B.build_task(o, plan, [a], {})
+    B.apply_edit(t2, "c354326", "1", 6)                     # 页面上直接改：和重新读一样
+    assert t2["lines"][0]["alloc"] == ln["alloc"] and t2["lines"][0]["bms"] == ln["bms"]
+    B.apply_edit(t2, "c354326", "2", 999)                   # 合计超过到货 → 留 BMS 变负 → 挡住
+    assert B.level(t2["lines"][0]) == B.BLOCK and t2["blocks"] == 1
     B.set_edit(data, "o1", "c354326", "ok", True)
     t = B.build_task(o, plan, [a], {}, edits=data["o1"])
     p = str(tmp_path / "e.json")

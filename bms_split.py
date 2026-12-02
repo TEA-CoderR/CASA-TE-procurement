@@ -108,6 +108,11 @@ def _d(v):
         return None
 
 
+def safe_name(text):
+    """供应商名 → 能放进文件名的（去掉 \\ / : * ? " < > | 和空格）"""
+    return re.sub(r"[\\/:*?\"<>|\s]+", "_", str(text or "").strip()).strip("_")[:40] or "BMS"
+
+
 def boxes_text(pcs, pack):
     """件数 → 「2 箱 + 3 件」（每箱 1 件或不知道 → 「5 件」）"""
     pcs, pack = int(pcs or 0), int(pack or 0)
@@ -479,25 +484,28 @@ def checks(line):
     """一行的提示 [(轻重, 文字)]：情况 + 合理性检查（CLAUDE.md：数量 / 金额一定要有合理性检查）"""
     out = []
     P, A, pack = line["P"], line["A"], int(line.get("pack") or 1)
+    # 离谱的数字（倍数 / 金额）红字挡住；人核对过点了「确认」→ 降成要看的（已确认就不再拦）。合计对不上、负数永远挡
+    BIG = CHECK if line.get("acked") else BLOCK
     alloc, planned = line["alloc"], line["planned"]
     k = line["kind"]
     if k == SHORT:
         out.append((CHECK, f"少到 {P - A} 件：按分货单比例分"))
     elif k == OVER:
-        out.append((CHECK, f"多到 {A - P} 件：多的按最近 {SALES_DAYS} 天销量分"))
+        out.append((CHECK, f"多到 {A - P} 件：多的按各店订的比例加" if OVER_BY_PLAN else
+                    f"多到 {A - P} 件：多的按最近 {SALES_DAYS} 天销量分"))
     elif k == EXTRA:
-        out.append((CHECK, "订单外商品：分货单里没有，按销量建议" if sum(alloc.values()) else
+        out.append((CHECK, "订单外商品（可能是供应商换的款）：先补原款没到的店，再按销量" if sum(alloc.values()) else
                     "订单外商品：几家店最近都没卖过，建议留在 BMS"))
     elif k == MISSING and P > 0:
         out.append((INFO, f"订了 {P} 件没到"))
     if P > 0 and A >= BIG_X * P:
-        out.append((BLOCK, f"到的件数是订的 {A / P:.0f} 倍，先核对是不是件 / 箱弄反了"))
+        out.append((BIG, f"到的件数是订的 {A / P:.0f} 倍，先核对是不是件 / 箱弄反了"))
     for s, n in alloc.items():
         p = planned.get(s, 0)
         if p > 0 and n >= STORE_X * p:
-            out.append((BLOCK, f"{STORE_NAMES.get(s, s)} 分到 {n} 件，是分货单的 {n / p:.0f} 倍"))
+            out.append((BIG, f"{STORE_NAMES.get(s, s)} 分到 {n} 件，是分货单的 {n / p:.0f} 倍"))
         if line.get("price") and n * line["price"] >= BIG_LINE_EUR:
-            out.append((BLOCK if n * line["price"] >= 10 * BIG_LINE_EUR else CHECK,
+            out.append((BIG if n * line["price"] >= 10 * BIG_LINE_EUR else CHECK,
                         f"{STORE_NAMES.get(s, s)} 这一个商品 €{n * line['price']:,.0f}"))
     if pack > 1 and A > 0 and A % pack and k != MISSING:
         out.append((CHECK, f"箱规不一致：到了 {A} 件，不是每箱 {pack} 件的整数倍"))
@@ -635,6 +643,35 @@ def compare_done(t):
         if d:
             out.append((x, d))
     return out
+
+
+def finish(t):
+    """重算一张单的汇总（改了件数 / 确认以后）；对单没把握的多算一个要看的"""
+    t.update(summary(t))
+    if not t.get("sure", True):
+        t["review"] += 1
+        if t["state"] == TODO:
+            t["state"] = REVIEW
+    return t
+
+
+def apply_edit(task, key, field, value):
+    """
+    在已经算好的单子上改一格（页面上改件数 / 确认用，不用重读数据库）：field = 门店号 / "bms" / "ok"。
+    和 set_edit 记的一样，下次读的时候 _line 会照这个改
+    """
+    ln = next(x for x in task["lines"] if x["key"] == key)
+    if field == "ok":
+        ln["acked"] = bool(value)
+    elif field == "bms":
+        ln["bms"] = int(value)
+        ln["edited"] = True
+    else:
+        ln["alloc"][field] = int(value)
+        ln["bms"] = ln["A"] - sum(ln["alloc"].values())
+        ln["edited"] = True
+    ln["flags"] = checks(ln)
+    return finish(task)
 
 
 # ===================================================================== 人工修改（第一期只记在本机）
@@ -900,11 +937,7 @@ def load(settings, db=None, st=None, today=None, log=None, progress=None, read_p
         info = _order_info(_row(orders, oid), paths.get(oid))
         t = build_task(info, plans.get(oid), arr, barcodes, transfers, cover, sales, edits.get(str(oid)))
         t["sure"] = all(a["match"]["sure"] for a in arr)
-        if not t["sure"]:
-            t["review"] += 1
-            if t["state"] == TODO:
-                t["state"] = REVIEW
-        tasks.append(t)
+        tasks.append(finish(t))
     tasks.sort(key=lambda t: (t["state"] == DONE, -(t["first_arrival"] or date.min).toordinal()))
     unmatched.sort(key=lambda a: a["date"] or date.min, reverse=True)
     return {"tasks": tasks, "unmatched": unmatched, "errors": errors, "today": today,
@@ -987,4 +1020,22 @@ def check_export(task, path):
         if vals != [x["alloc"].get(s, 0) for s in STORES] or int(_num(r[10])) != x["bms"]:
             bad.append(f"件数对不上：{x['desc']}")
     bad += [f"文件里少了：{k[2]}" for k in want if k not in seen]
+    # 每家店那一页（门店照它收货）也逐行对
+    wb = load_workbook(path, read_only=True, data_only=True)
+    try:
+        for s in STORES:
+            mine = {(x["code"], x["ean"], x["desc"]): x["alloc"][s] for x in task["lines"] if x["A"] > 0 and x["alloc"].get(s)}
+            if STORE_NAMES[s] not in wb.sheetnames:
+                bad += [f"{STORE_NAMES[s]} 那一页没有了"] if mine else []
+                continue
+            rs = [list(r) for r in wb[STORE_NAMES[s]].iter_rows(values_only=True)]
+            h = next((i for i, r in enumerate(rs) if r and r[0] == "Cod.Art."), None)
+            got = {}
+            for r in (rs[h + 1:] if h is not None else []):
+                if r and any(v not in (None, "") for v in r):
+                    got[(str(r[0] or ""), str(r[1] or ""), str(r[2] or ""))] = int(_num(r[4]))
+            if got != mine:
+                bad.append(f"{STORE_NAMES[s]} 那一页对不上")
+    finally:
+        wb.close()
     return bad
