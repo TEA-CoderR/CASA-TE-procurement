@@ -75,6 +75,36 @@ def backup_url(settings=None):
     return s.get("image_backup_url") or BACKUP_URL
 
 
+_AUTO = object()
+
+
+def excel_backup():
+    """Excel 图片公式用的备用地址：跟着设置（程序里已经建了图片库就用它的，不然读 settings.json）"""
+    if _STORE is not None:
+        return _STORE.backup_url
+    try:
+        from settings import load_settings
+        return backup_url(load_settings())
+    except Exception:
+        return BACKUP_URL
+
+
+def image_formula(ean, url=None, size=48, backup=_AUTO):
+    """
+    Excel 的图片公式（不带开头的 =）：Excel 365 打开时自己按网址读图，文件里不放图。
+    主地址读不到（服务器上没有 → 出错）就读备用地址，再读不到格子空着（2026-12-02 用户选「Excel 也加备用图」）。
+    backup 不给 = 跟着设置；None = 不用备用图。
+    """
+    u = (url or DEFAULT_URL).format(ean=ean).replace('"', "")
+    b = excel_backup() if backup is _AUTO else backup
+    tail = '""'
+    if b:
+        bu = b.format(ean=ean).replace('"', "")
+        if bu != u:
+            tail = f'IFERROR(_xlfn.IMAGE("{bu}","",3,{size},{size}),"")'
+    return f'IFERROR(_xlfn.IMAGE("{u}","",3,{size},{size}),{tail})'
+
+
 def _decode(data):
     """图片字节 → QImage（先用 Qt，读不了 webp 再用 Pillow）"""
     img = QImage.fromData(data)

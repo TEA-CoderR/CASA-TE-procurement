@@ -331,7 +331,7 @@ def write_problem_report(rows, path, store=None, url=None, when=None, sources=No
             for k, x in enumerate(xs):
                 rp = x.get("repl") or {}
                 ean = PI.norm_ean(rp.get("old_ean") or x.get("ean"))
-                vals = [f'=IFERROR(_xlfn.IMAGE("{url.format(ean=ean)}","",3,{IMG},{IMG}),"")' if ean else "",
+                vals = ["=" + PI.image_formula(ean, url, IMG) if ean else "",
                         ean or str(x.get("ean") or ""), str(rp.get("old_code") or x.get("code") or ""),
                         str(rp.get("old_name") or x.get("name") or ""),
                         str(x.get("sup_name") or ("" if rp else x.get("quote_sup")) or ""), int(x.get("lbox") or 0)]
@@ -339,7 +339,7 @@ def write_problem_report(rows, path, store=None, url=None, when=None, sources=No
                 if sec is sec_a:
                     if rp:
                         ne = PI.norm_ean(x.get("ean"))
-                        vals += [f'=IFERROR(_xlfn.IMAGE("{url.format(ean=ne)}","",3,{IMG},{IMG}),"")' if ne else "",
+                        vals += ["=" + PI.image_formula(ne, url, IMG) if ne else "",
                                  ne or str(x.get("ean") or ""), str(rp.get("new_code") or ""),
                                  str(x.get("name") or ""), str(x.get("quote_sup") or ""), int(x.get("fbox") or 0)]
                         tags = {j: "BLUE" for j in range(7, 13)}  # 找到替代商品：右边六格浅蓝

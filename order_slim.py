@@ -161,8 +161,8 @@ def _drop_sheets(files, drop):
 
 # ===================================================================== ② 图片列换成 IMAGE 公式
 def image_formula(ean, url):
-    u = url.format(ean=ean).replace('"', "")
-    return f'IFERROR(_xlfn.IMAGE("{u}","",3,48,48),"")'
+    import product_images as PI
+    return PI.image_formula(ean, url, 48)              # 主图读不到读备用图
 
 
 def _ean_text(v):

@@ -223,3 +223,13 @@ def test_short_ean_backup_tries_padded_folder(tmp_path):
     st._session = _Srv({PI.BACKUP_URL.format(ean=e.zfill(13)): _png_bytes()})
     st._fetch(e)
     assert st.is_backup(e)
+
+
+def test_excel_image_formula_falls_back_to_backup():
+    """Excel 图片公式：主地址读不到读备用地址；关了备用图只读主地址"""
+    f = PI.image_formula("8002910029470", None, 48, backup=PI.BACKUP_URL)
+    assert f == ('IFERROR(_xlfn.IMAGE("https://img.casaete.top/prodotti/8002910029470/01.webp","",3,48,48),'
+                 'IFERROR(_xlfn.IMAGE("https://img.casaete.top/scheda/8002910029470/01.webp","",3,48,48),""))')
+    assert PI.image_formula("8002910029470", None, 40, backup=None) == \
+        'IFERROR(_xlfn.IMAGE("https://img.casaete.top/prodotti/8002910029470/01.webp","",3,40,40),"")'
+    assert "scheda" in PI.image_formula("8002910029470")             # 默认跟着设置（默认开）

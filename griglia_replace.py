@@ -864,8 +864,7 @@ class _Pictures:
 def image_formula(ean, url=None):
     """=IMAGE(网址)：图片不放进文件，Excel 365 打开时自己读（和导出的报表一样）"""
     import product_images as PI
-    u = (url or PI.DEFAULT_URL).format(ean=ean)
-    return f'=IFERROR(_xlfn.IMAGE("{u}","",3,48,48),"")'
+    return "=" + PI.image_formula(ean, url, 48)
 
 
 def _is_img_head(v):
