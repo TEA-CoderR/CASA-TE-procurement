@@ -480,10 +480,29 @@ def _find_header(ws):
             elif n == "PREZZONETTO":
                 found["price"] = c
             elif n.startswith("CODICEFORN") or n in ("COD.FORN.", "CODFORN", "COD.FORNITORE", "CODICEPRODOTTO", "COD.PROD."):
-                found["sup_code"] = c          # 供应商自己的货号（Codice Fornitore）
+                # 供应商自己的货号（Codice Fornitore）。认第一列：FACCO 的表最右边还有一列空的「Codice Prodotto」，
+                # 以前被它盖掉 → 读不到货号（2026-12-02）
+                found.setdefault("sup_code", c)
         if "colli" in found and ("ean" in found or "code" in found):
             return found, i
     return {}, None
+
+
+def nobar_item(desc, sup_code, pack, price):
+    """
+    没有 Cod.Art.、也没有条码的一行是不是能订的商品（2026-12-02 用户：展示架 EXPO / ESPOSITORE、赠品架这些没有条码，
+    以前程序跳过，只能自己在订单文件里填）。要有品名，还要有供应商货号、件价或每箱件数之一；
+    只有一个分类名（「EFFETTI SPECIALI」「PORTABOTTIGLIE」）、合计行不算
+    """
+    d = _norm(desc)
+    if not d or d.startswith("TOT"):
+        return False
+    return bool(sup_code) or (_num(price) or 0) > 0 or (_num(pack) or 0) > 0
+
+
+def nobar_key(it):
+    """没有条码的商品在几页之间对应用的键：供应商货号 + 品名"""
+    return (str(it.get("sup_code") or "").strip().upper(), _norm(it.get("desc")))
 
 
 def _read_items(info, ws, cols, hdr, offset=0, sheet=None, no_col=None):
@@ -495,13 +514,17 @@ def _read_items(info, ws, cols, hdr, offset=0, sheet=None, no_col=None):
         code, ean = g("code"), g("ean")
         code = str(int(code)) if isinstance(code, float) and code == int(code) else str(code or "").strip()
         ean = str(int(ean)) if isinstance(ean, float) and ean == int(ean) else str(ean or "").strip()
-        if not code and not ean:
-            continue
-        pack = _num(g("pack")) or 1
         sc_ = g("sup_code")
         sc_ = str(int(sc_)) if isinstance(sc_, float) and sc_ == int(sc_) else str(sc_ or "").strip()
-        it = {"row": r_idx + offset, "code": code, "ean": ean, "desc": str(g("desc") or "").strip(),
+        desc = str(g("desc") or "").strip()
+        nobar = not code and not ean
+        if nobar and not nobar_item(desc, sc_, g("pack"), g("price")):
+            continue
+        pack = _num(g("pack")) or 1
+        it = {"row": r_idx + offset, "code": code, "ean": ean, "desc": desc,
               "pack": pack if pack > 0 else 1, "price": _num(g("price")) or 0.0, "sup_code": sc_}
+        if nobar:
+            it["nobar"] = True
         if sheet is not None:
             it["sheet"] = sheet
         if no_col and no_col - 1 < len(row) and row[no_col - 1] not in (None, ""):
@@ -593,18 +616,25 @@ def parse_scheda(path, overrides=None):
             row_keys, key_rows = {}, {}
             for r_idx, row in enumerate(wb[sheet].iter_rows(min_row=hdr + 1, values_only=True), hdr + 1):
                 keys = {}
-                for k in ("code", "ean"):
+                vals = {}
+                for k in ("code", "ean", "sup_code", "desc"):
                     c = cols.get(k)
                     v = row[c - 1] if c and c - 1 < len(row) else None
-                    v = str(int(v)) if isinstance(v, float) and v == int(v) else str(v or "").strip()
-                    if v:
-                        keys[k] = v
-                        key_rows.setdefault((k, v), []).append(r_idx)
+                    vals[k] = str(int(v)) if isinstance(v, float) and v == int(v) else str(v or "").strip()
+                for k in ("code", "ean"):
+                    if vals[k]:
+                        keys[k] = vals[k]
+                        key_rows.setdefault((k, vals[k]), []).append(r_idx)
+                if not keys and vals["desc"]:          # 没有条码的商品：按供应商货号 + 品名对
+                    keys["nobar"] = nobar_key(vals)
+                    key_rows.setdefault(("nobar", keys["nobar"]), []).append(r_idx)
                 row_keys[r_idx] = keys
             m, used = {}, set()
 
             def same(r, it):
                 k = row_keys.get(r) or {}
+                if it.get("nobar"):
+                    return k.get("nobar") == nobar_key(it)
                 return (it["code"] and k.get("code") == it["code"]) or (not it["code"] and it["ean"] and k.get("ean") == it["ean"])
             for it in info["items"]:
                 if same(it["row"], it):
@@ -613,7 +643,8 @@ def parse_scheda(path, overrides=None):
                 if same(it["row"], it):
                     continue
                 r = None
-                for key in ((("code", it["code"]),) if it["code"] else ()) + ((("ean", it["ean"]),) if it["ean"] else ()):
+                for key in ((("code", it["code"]),) if it["code"] else ()) + ((("ean", it["ean"]),) if it["ean"] else ()) \
+                        + ((("nobar", nobar_key(it)),) if it.get("nobar") else ()):
                     r = next((x for x in key_rows.get(key, []) if x not in used), None)
                     if r:
                         break
@@ -822,7 +853,7 @@ def demand_by_store(db, schede, stores, days_list, reorder_cycle, use_supplier_c
                 it["db_code"] = it["code"]
             else:
                 it["db_code"] = ean_map.get(it["ean"])
-                if not it["db_code"]:
+                if not it["db_code"] and not it.get("nobar"):     # 没有条码的商品（展示架等）本来就查不到，不算「找不到」
                     missing.append((s["name"], it["code"] or it["ean"], it["desc"]))
     mark_duplicates(schede)
     codes = sorted({it["db_code"] for s in schede for it in s["items"] if it.get("db_code") and not it.get("dup_of")})
@@ -2744,6 +2775,9 @@ def compute(db, schede_paths, stores, days_list, reorder_cycle, log=print, use_s
     missing = demand.pop("_missing", [])
     if missing:
         log(f"⚠ {len(missing)} 个商品在数据库里找不到编号，跳过")
+    n_nobar = sum(1 for s in schede for it in s["items"] if it.get("nobar"))
+    if n_nobar:
+        log(f"{n_nobar} 个没有条码的商品（展示架等）：系统不算建议量，要订在订货明细里填箱数")
     n_tr = apply_transit(demand, schede, transit)
     if n_tr:
         log(f"在途：{n_tr} 个商品已经订了还没到货，建议量里扣掉了")

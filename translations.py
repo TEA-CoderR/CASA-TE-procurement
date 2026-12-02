@@ -5491,6 +5491,11 @@ TRANSLATIONS = {
     '门店登记了 {0} 次收货：{1}': ('Stores registered {0} deliveries: {1}', 'I negozi hanno registrato {0} arrivi: {1}'),
     '门店端「Arrivi」：把订单跟踪里没到货的门店单（含明细、金额）发给门店，门店登记的收货（全部收到 / 缺货 / 拒收）自动写进订单跟踪。打开订单跟踪页时每 5 分钟同步一次。只要一台电脑勾上（一般是采购部那台），不随发布同步': ('Store app «Arrivi»: sends the store orders not yet arrived in order tracking (with lines and amounts) to the stores; the deliveries the stores register (all received / missing / refused) are written into order tracking automatically. Syncs every 5 minutes while the order tracking page is open. Tick it on one computer only (usually the purchasing office), not synced on publish', "App negozio «Arrivi»: invia ai negozi gli ordini non ancora arrivati del tracking ordini (con righe e importi); gli arrivi registrati dai negozi (tutto arrivato / manca qualcosa / respinto) vengono scritti nel tracking ordini automaticamente. Sincronizza ogni 5 minuti con la pagina tracking ordini aperta. Spuntarlo su un solo computer (di solito l'ufficio acquisti), non sincronizzato alla pubblicazione"),
     '门店端：发了 {0} 张在途单，关掉 {1} 张已到货的': ('Store app: sent {0} open orders, closed {1} that arrived', 'App negozio: inviati {0} ordini in arrivo, chiusi {1} arrivati'),
+    # 2026-12-02：没有条码的商品（展示架等）读进来，手动填箱数
+    '没有条码': ('No barcode', 'Senza EAN'),
+    '没有条码 · 手动填箱数': ('No barcode · enter boxes by hand', 'Senza EAN · colli a mano'),
+    '没有条码的商品（例如展示架）在数据库里没有记录，没有商品详情': ('Items without barcode (e.g. displays) are not in the database, so there is no product card', 'Gli articoli senza EAN (es. espositori) non sono nel database: nessuna scheda prodotto'),
+    '没有条码的商品（例如展示架），系统不算建议量；要订自己填箱数': ('Item without barcode (e.g. a display): no suggestion is calculated; enter the boxes yourself to order it', 'Articolo senza EAN (es. espositore): nessun suggerimento calcolato; per ordinarlo inserire i colli a mano'),
     # ==== A 新加的翻译写在这一行上面 ====
     # 2026-11-28 B：DETERSIVO 门店订货明细、修改分配显示供应商名称
     '门店订货明细': ('Store order detail', 'Dettaglio ordine PDV'),

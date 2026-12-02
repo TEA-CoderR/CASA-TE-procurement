@@ -207,6 +207,8 @@ def detail_tags(x, it, transit_boxes=0, moved_in=False, edited=False, marks=(), 
                 old_rec=None, urgent=None):
     """订货明细详情栏「为什么」的精华：几个短标签 [(文字, 颜色 token)]，最要紧的在前；整句在鼠标提示"""
     if not x:
+        if it.get("nobar"):
+            return [(tr("没有条码 · 手动填箱数"), "info")]
         return [(tr("重复编号"), "muted")] if it.get("dup_of") else [(tr("数据库没有"), "err")]
     out = []
     # 2026-11-26 用户：红色只表示紧急缺货（库存含在途够卖不到 7 天），入库有误改成橙色
@@ -1287,6 +1289,9 @@ class DetailWindow(ToolWindow):
             return
         sc, it, sid = self.detail[i]
         code = str(it.get("db_code") or it["code"])
+        if it.get("nobar"):
+            self.flash(tr("没有条码的商品（例如展示架）在数据库里没有记录，没有商品详情"))
+            return
         if code.startswith(S.DUP_PREFIX):
             self.flash(tr("重复编号的行没有自己的数据库记录，看上面那一行"))
             return
@@ -1317,7 +1322,7 @@ class DetailWindow(ToolWindow):
         fc = f"Cod.Forn. {it['sup_code']}" if it.get("sup_code") else ""
         tip = "\n".join(p for p in (S.STORE_SHEETS[sid], sc["name"], S.item_code(it), it.get("ean") or "", fc) if p)
         # 2026-11-26 用户：图片下面要看得到条码、编号这些
-        codes = " · ".join(p for p in (f"Cod.Art. {S.item_code(it)}",
+        codes = " · ".join(p for p in (f"Cod.Art. {S.item_code(it)}" if S.item_code(it) else tr("没有条码"),
                                        f"Forn. {it['sup_code']}" if it.get("sup_code") else "") if p)
         dr.show_head(it["desc"], "\n".join(p for p in (" · ".join(short), f"EAN {it['ean']}" if it.get("ean") else "", codes) if p),
                      tip, it.get("ean"), self.page.settings)
@@ -1578,7 +1583,8 @@ class DetailWindow(ToolWindow):
         # 库存够卖 = 库存 ÷ 日均（负库存按 0 算），和「订后够卖」、检查订货清单同一个算法
         inv_days = S.days_text(S.cover_days(x)) if x else ""
         vals = _perm([
-            sc["name"], S.STORE_SHEETS[sid], short_decision(x["decision"]) if x else (tr("同上（重复编号）") if it.get("dup_of") else tr("数据库没有")),
+            sc["name"], S.STORE_SHEETS[sid], short_decision(x["decision"]) if x else (tr("同上（重复编号）") if it.get("dup_of") else
+                                                                       tr("没有条码") if it.get("nobar") else tr("数据库没有")),
             S.item_code(it), it["ean"], it["desc"],
             f"{x.get('inv_raw', x['inv']):g}" if x else "", *([f"{v:g}" for v in x["sales"]] if x else [""] * 4),
             inv_days or "", f"{it['pack']:g}", f"{it['price']:.3f}".rstrip("0").rstrip("."),
@@ -1981,6 +1987,8 @@ class DetailWindow(ToolWindow):
             first = next((y for y in sc["items"] if y["row"] == it["dup_of"]), None)
             return [tr("和「{0}」是同一个商品编号，销量和建议量只算在那一行；要订这一行（例如指定颜色）自己填箱数",
                        (first or {}).get("desc", "")[:30])]
+        if not x and it.get("nobar"):
+            return [tr("没有条码的商品（例如展示架），系统不算建议量；要订自己填箱数")]
         if not x:
             return [tr("数据库里找不到这个商品，没有建议量；需要的话手动填箱数")]
         tin = None
@@ -2053,7 +2061,8 @@ class DetailWindow(ToolWindow):
         x = self.page.calc["demand"].get(sid, {}).get(it.get("db_code") or it["code"])
         if n is None:
             n = self._cur(sc, sid, it["row"])
-        return R.review_verdict(self._orig(sc, sid, it["row"]), n, bool(self._transfer_key(sc, it, sid)), in_db=bool(x))
+        return R.review_verdict(self._orig(sc, sid, it["row"]), n, bool(self._transfer_key(sc, it, sid)),
+                                in_db=bool(x) or bool(it.get("nobar")))   # 没有条码的：不订 / 多订 n 箱（手动填的）
 
     def _k0(self, i):
         sc, it, sid = self.detail[i]
