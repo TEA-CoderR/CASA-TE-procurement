@@ -127,6 +127,25 @@ def boxes_text(pcs, pack):
 
 
 # ===================================================================== 分货单（订单文件）
+EMPTY_STOP = 200         # 连续这么多行空行就不往下读（2026-12-02 用户「为什么这么慢」：ZAMBETTI 5PDV 三张门店页
+                         # 格式拉到 Excel 最底 1,048,576 行，一个文件读 20 秒，06 文件夹全部读一遍要几十分钟）
+PLAN_CACHE_VER = 1       # 读分货单的写法变了就 + 1（旧的缓存作废）
+
+
+def _rows(ws, min_row=1):
+    """ws.iter_rows(values_only)，但连续 EMPTY_STOP 行全空就停"""
+    blank = 0
+    for row in ws.iter_rows(min_row=min_row, values_only=True):
+        if any(v is not None and str(v).strip() != "" for v in row):
+            blank = 0
+            yield row
+        else:
+            blank += 1
+            if blank >= EMPTY_STOP:
+                return
+            yield row
+
+
 def read_plan(path):
     """
     BMS 单的订单文件 → {"items": [{key, code, ean, sup_code, desc, pack, price, planned: {门店号: 件数}}], "stores": [门店号]}
@@ -166,7 +185,7 @@ def read_plan(path):
             if not hdr:
                 continue
             stores.append(sid)
-            for row in ws.iter_rows(min_row=hdr + 1, values_only=True):
+            for row in _rows(ws, hdr + 1):
                 def g(k):
                     c = cols.get(k)
                     return row[c - 1] if c and c - 1 < len(row) else None
@@ -206,7 +225,7 @@ def _read_tutti(ws, add):
                 if sid:
                     by_store[str(sid)] = c
                     break
-    for row in ws.iter_rows(min_row=hdr + 1, values_only=True):
+    for row in _rows(ws, hdr + 1):
         def g(k, c=None):
             c = c or cols.get(k)
             return row[c - 1] if c and c - 1 < len(row) else None
@@ -246,7 +265,7 @@ def _read_grid(ws, add):
                 cols.setdefault("price", c)
         if len(by_store) < 2 or not (cols.get("code") or cols.get("ean") or cols.get("sup_code")):
             continue
-        for r in ws.iter_rows(min_row=i + 1, values_only=True):
+        for r in _rows(ws, i + 1):
             def g(k, c=None):
                 c = c or cols.get(k)
                 return r[c - 1] if c and c - 1 < len(r) else None
@@ -675,6 +694,68 @@ def apply_edit(task, key, field, value):
 
 
 # ===================================================================== 人工修改（第一期只记在本机）
+def plan_cache_path():
+    from settings import app_dir
+    return os.path.join(app_dir(), "cache", "bms_split_plans.json")
+
+
+class PlanCache:
+    """
+    读过的分货单记下来（文件路径 + 大小 + 修改时间 → read_plan 的结果）：文件没变就不再打开（2026-12-02 用户「为什么这么慢」）。
+    文件改过（同事改了箱数）大小 / 时间就变了 → 重读。缓存读不了 / 写不了都当没有缓存，不影响结果
+    """
+
+    def __init__(self, path=None):
+        self.path = path
+        self.data, self.used, self.changed = {}, set(), False
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, dict) and d.get("ver") == PLAN_CACHE_VER and isinstance(d.get("files"), dict):
+                self.data = d["files"]
+        except (OSError, ValueError):
+            pass
+
+    @staticmethod
+    def _sig(path):
+        s = os.stat(path)
+        return [s.st_size, round(s.st_mtime, 3)]
+
+    def get(self, path, read_fn):
+        k = os.path.normcase(os.path.abspath(path))
+        self.used.add(k)
+        try:
+            sig = self._sig(path)
+        except OSError:
+            sig = None
+        e = self.data.get(k)
+        if sig and isinstance(e, dict) and e.get("sig") == sig and isinstance(e.get("plan"), dict):
+            return e["plan"], True
+        plan = read_fn(path)
+        if sig:
+            self.data[k] = {"sig": sig, "plan": plan}
+            self.changed = True
+        return plan, False
+
+    def save(self):
+        """只留这次用到的文件（旧单子过了 90 天自动清掉）"""
+        if not self.path:
+            return
+        keep = {k: v for k, v in self.data.items() if k in self.used}
+        if not self.changed and len(keep) == len(self.data):
+            return
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8", newline="") as f:
+                json.dump({"ver": PLAN_CACHE_VER, "files": keep}, f, ensure_ascii=False)
+            os.replace(tmp, self.path)
+        except OSError:
+            pass
+
+
 def edits_path():
     from settings import app_dir
     return os.path.join(app_dir(), "cache", "bms_split_edits.json")
@@ -848,10 +929,11 @@ def bms_orders(rows, today=None, days=ORDER_DAYS):
     return out
 
 
-def load(settings, db=None, st=None, today=None, log=None, progress=None, read_plan_fn=None):
+def load(settings, db=None, st=None, today=None, log=None, progress=None, read_plan_fn=None, cache_path=None):
     """
     读全部：→ {"tasks": [到了货的 BMS 单的分货任务], "unmatched": [对不上 BMS 单的入库单], "errors": [...]}
-    progress(步骤号, 文字)。在后台线程里调
+    progress(步骤号, 文字, 细节=None, 这一步做了几成=None)。在后台线程里调。
+    分货单读过的记在 cache_path（默认 plan_cache_path()；传了 read_plan_fn 又没传 cache_path 就不用缓存，测试用）
     """
     import order_record as REC
     import order_tracking as OT
@@ -860,7 +942,10 @@ def load(settings, db=None, st=None, today=None, log=None, progress=None, read_p
     today = today or date.today()
     log = log or (lambda *a: None)
     progress = progress or (lambda *a: None)
+    if cache_path is None and read_plan_fn is None:
+        cache_path = plan_cache_path()
     read_plan_fn = read_plan_fn or read_plan
+    cache = PlanCache(cache_path)
     errors = []
     progress(0, "订单跟踪")
     st = st or C.tracking_store(settings)
@@ -888,7 +973,7 @@ def load(settings, db=None, st=None, today=None, log=None, progress=None, read_p
             orders.append({"id": oid, "date": f["date"], "supplier": " ".join(f["words"]), "status": None,
                            "store": "BMS", "file": f["path"], "from_file": True})
             resolved[oid] = (f, "folder")
-        claimed = set()
+        claimed, todo = set(), []
         for o in orders:
             f, how = resolved.get(o["id"], (None, "none"))
             if not f:
@@ -897,12 +982,19 @@ def load(settings, db=None, st=None, today=None, log=None, progress=None, read_p
             if k in claimed:      # 两张单认到同一个文件（FHP VILEDA / GIMI 同一天）：只给先认的那张，免得一批货挂两张单
                 continue
             claimed.add(k)
+            todo.append((o, f, how))
+        hits = 0
+        for n, (o, f, how) in enumerate(todo):
+            progress(2, "订单文件（分货单）", f"{n + 1}/{len(todo)}  {os.path.basename(f['path'])}", n / max(1, len(todo)))
             try:
-                plans[o["id"]] = read_plan_fn(f["path"])
+                plans[o["id"]], hit = cache.get(f["path"], read_plan_fn)
+                hits += hit
                 paths[o["id"]] = (f["path"], how)
             except Exception as e:
                 errors.append(f"{o['supplier']} {o['date']:%d/%m}：订单文件读不了（{e}）")
                 log(f"⚠ BMS 分货：{f['path']} 读不了：{e}")
+        cache.save()
+        log(f"BMS 分货：{len(todo)} 个订单文件，{hits} 个没变（用上次读的），{len(todo) - hits} 个重新读")
         progress(3, "商品条码")
         codes = {x["code"] for a in arrivals for x in a["lines"] if x["code"]}
         codes |= {it["code"] for p in plans.values() for it in p["items"] if it["code"]}

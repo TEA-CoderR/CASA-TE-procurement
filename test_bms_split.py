@@ -215,3 +215,53 @@ def test_bms_orders_filter():
     assert [r["id"] for r in B.bms_orders(rows, date(2026, 12, 2))] == []
     rows[0]["status"] = "ordered"
     assert [r["id"] for r in B.bms_orders(rows, date(2026, 12, 2))] == ["a"]
+
+
+def test_rows_stop_after_many_blank_rows(tmp_path):
+    """门店页格式拉到 Excel 最底（一百万行空行）：连续 EMPTY_STOP 行空就不往下读，中间隔几行空的照样读"""
+    from openpyxl import Workbook, load_workbook
+    wb = Workbook()
+    ws = wb.active
+    ws.cell(1, 1, "a")
+    ws.cell(5, 1, "b")                                     # 中间 3 行空：照读
+    ws.cell(5 + B.EMPTY_STOP + 10, 1, "far")               # 空了 EMPTY_STOP 行以后的：不读
+    p = str(tmp_path / "x.xlsx")
+    wb.save(p)
+    wb = load_workbook(p, read_only=True)
+    vals = [r[0] for r in B._rows(wb.active) if r[0]]
+    wb.close()
+    assert vals == ["a", "b"]
+
+
+def test_plan_cache_rereads_only_changed_files(tmp_path):
+    path = _nuncas(tmp_path)
+    cp = str(tmp_path / "cache" / "plans.json")
+    calls = []
+
+    def rp(p):
+        calls.append(p)
+        return B.read_plan(p)
+
+    c = B.PlanCache(cp)
+    first, hit = c.get(path, rp)
+    assert not hit and len(calls) == 1
+    c.save()
+    c = B.PlanCache(cp)
+    again, hit = c.get(path, rp)                           # 文件没变：不再打开
+    assert hit and len(calls) == 1 and again == first
+    st = os.stat(path)
+    os.utime(path, (st.st_atime, st.st_mtime + 60))        # 同事改过文件：重读
+    c.get(path, rp)
+    assert len(calls) == 2
+    c.save()
+    c = B.PlanCache(cp)
+    c.save()                                               # 这次没用到的文件从缓存里清掉
+    assert B.PlanCache(cp).data == {}
+
+
+def test_plan_cache_broken_file_is_ignored(tmp_path):
+    cp = tmp_path / "plans.json"
+    cp.write_text("{not json", encoding="utf-8")
+    c = B.PlanCache(str(cp))
+    plan, hit = c.get(_nuncas(tmp_path), B.read_plan)
+    assert not hit and plan["items"]
