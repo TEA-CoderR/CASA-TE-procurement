@@ -5759,5 +5759,6 @@ TRANSLATIONS = {
     '报价里是同一商品的另一个条码': ('The quote uses another barcode of the same product', 'Il listino usa un altro codice dello stesso prodotto'),
     '  {0}：{1} 个商品报价里是同一商品的另一个条码，按那个条码比价：{2}': ('  {0}: {1} items quoted under another barcode of the same product, compared with that barcode: {2}', '  {0}: {1} articoli nel listino con un altro codice dello stesso prodotto, confrontati con quello: {2}'),
     '⚠ 同一商品的其他条码没查到（数据库），只按主订单的条码找报价：{0}': ('⚠ Could not read the other barcodes of the same products (database); quotes matched on the main order barcode only: {0}', "⚠ Altri codici degli stessi prodotti non letti (database): listini abbinati solo con il codice dell'ordine principale: {0}"),
+    '双击放大': ('Double-click to enlarge', 'Doppio clic per ingrandire'),
     # ==== B 新加的翻译写在这一行上面 ====
 }
