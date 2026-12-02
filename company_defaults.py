@@ -4,7 +4,7 @@
 """
 import json
 
-COMPANY_DEFAULTS_VER = 33          # v3.3.37 发布时同步
+COMPANY_DEFAULTS_VER = 34          # v3.3.39 发布时同步
 
 COMPANY_DEFAULTS = json.loads(r'''
 {
@@ -1105,7 +1105,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "list_columns_ver": 1,
   "list_widths": {
    "0": 120,
-   "1": 1656,
+   "1": 1878,
    "2": 134,
    "3": 130,
    "4": 56,
@@ -1284,6 +1284,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "detail_columns": [
    1,
    38,
+   43,
    4,
    3,
    36,
@@ -1299,16 +1300,16 @@ COMPANY_DEFAULTS = json.loads(r'''
    40,
    41,
    42,
+   37,
+   33,
+   2,
+   11,
+   32,
    7,
    8,
    9,
    10,
    15,
-   2,
-   33,
-   37,
-   32,
-   11,
    20,
    19,
    35,
@@ -1327,23 +1328,25 @@ COMPANY_DEFAULTS = json.loads(r'''
    31
   ],
   "detail_columns_ver": 6,
+  "detail_drawer": true,
+  "detail_img_col_v1": true,
   "detail_widths": {
    "0": 0,
    "1": 0,
    "10": 46,
-   "11": 80,
-   "12": 43,
-   "13": 72,
+   "11": 56,
+   "12": 46,
+   "13": 51,
    "14": 0,
-   "15": 97,
+   "15": 66,
    "16": 104,
-   "17": 80,
-   "18": 50,
+   "17": 56,
+   "18": 46,
    "19": 0,
-   "2": 96,
+   "2": 61,
    "20": 0,
    "21": 0,
-   "22": 91,
+   "22": 64,
    "23": 0,
    "24": 0,
    "25": 0,
@@ -1351,27 +1354,29 @@ COMPANY_DEFAULTS = json.loads(r'''
    "27": 0,
    "28": 0,
    "29": 0,
-   "3": 77,
+   "3": 52,
    "30": 0,
    "31": 0,
-   "32": 119,
-   "33": 181,
+   "32": 46,
+   "33": 46,
    "34": 0,
    "35": 0,
-   "36": 113,
-   "37": 78,
+   "36": 80,
+   "37": 54,
    "38": 39,
-   "39": 61,
-   "4": 211,
-   "40": 105,
-   "41": 58,
-   "42": 101,
-   "5": 310,
-   "6": 71,
-   "7": 44,
-   "8": 44,
-   "9": 43
+   "39": 46,
+   "4": 93,
+   "40": 74,
+   "41": 46,
+   "42": 71,
+   "43": 46,
+   "5": 220,
+   "6": 50,
+   "7": 46,
+   "8": 46,
+   "9": 46
   },
+  "detail_zoom": 0.7,
   "fill": {
    "bms_order": [
     3,
@@ -1675,6 +1680,18 @@ COMPANY_DEFAULTS = json.loads(r'''
    "8": 61,
    "9": 72
   },
+  "DetailWindow|门店|NO.|Immagine|Cod.Art.|Codice Fornitore|Codice EAN|Descrizione Prodotto|PZ*COLLI|Colli ✎ ⏷|Qtà Ordine|PREZZO NETTO|IMPORTO|GIA|ULT. ARRIVO|QTA ULT. ARR.|ULT. VENDITA|MEDIA MENS.|ROT.30d|ROT.60d|ROT.90d|ROT.180d|Livello|建议（箱）|判断|调货 ✎|在途箱数|到货后够卖（天）|库存够卖（天）|日均|周期|原因|供应商|变化（箱）|建议件数|目标库存|需求（件）|GIA.0|GIA.1|GIA.2|GIA.3|GIA.4|GIA.5|GIA-period|period_sales": {
+   "23": 61
+  },
+  "DetailWindow|门店|NO.|Immagine|Cod.Art.|Codice Fornitore|Codice EAN|Descrizione Prodotto|PZ*COLLI|Colli ✎|Qtà Ordine|PREZZO NETTO|IMPORTO|GIA|ULT. ARRIVO|QTA ULT. ARR.|ULT. VENDITA|MEDIA MENS.|ROT.30d|ROT.60d|ROT.90d|ROT.180d|Livello|建议（箱）|判断|调货 ✎|在途箱数|到货后够卖（天）|库存够卖（天）|日均|周期|原因|供应商|变化（箱）|建议件数|目标库存|需求（件）|GIA.0|GIA.1|GIA.2|GIA.3|GIA.4|GIA.5|GIA-period|period_sales": {
+   "1": 39,
+   "2": 45,
+   "24": 63,
+   "26": 56,
+   "6": 313,
+   "7": 39,
+   "8": 101
+  },
   "FillItemsDialog|名称|EAN|在订单里|日均 ↓|本店库存|库存够卖（天）|已订（箱）|每箱件数|一箱 €|加（箱） ✎|订后够卖（天）|加的金额 €": {
    "1": 145,
    "10": 109,
@@ -1730,6 +1747,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "budget_cols_hidden_ver": 2,
   "budget_columns_ver": 2,
   "deduct_transit": true,
+  "eval_months": 0,
   "lines_cols_hidden": [],
   "lines_cols_hidden_ver": 1,
   "lines_columns": [
@@ -1791,6 +1809,43 @@ COMPANY_DEFAULTS = json.loads(r'''
    "7": 129,
    "8": 134,
    "9": 73
+  },
+  "seval_cols_hidden": [
+   13
+  ],
+  "seval_cols_hidden_ver": 1,
+  "seval_columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7,
+   8,
+   9,
+   10,
+   11,
+   12,
+   13
+  ],
+  "seval_columns_ver": 1,
+  "seval_widths": {
+   "0": 190,
+   "1": 89,
+   "10": 66,
+   "11": 66,
+   "12": 104,
+   "13": 0,
+   "2": 60,
+   "3": 60,
+   "4": 110,
+   "5": 92,
+   "6": 80,
+   "7": 80,
+   "8": 92,
+   "9": 70
   },
   "sups_cols_hidden": [],
   "sups_cols_hidden_ver": 1,
