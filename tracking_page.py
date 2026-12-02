@@ -33,6 +33,7 @@ class _Sig(QObject):
     files = Signal(object)
     bookings = Signal(object)
     loaded = Signal(object)
+    portal = Signal(object)
 
 
 def STATUS_LABELS():
@@ -424,6 +425,8 @@ class TrackingPage:
         self.sig.files.connect(self._files_done)
         self.sig.bookings.connect(self._bookings_done)
         self.sig.loaded.connect(self._badge_loaded)
+        self.sig.portal.connect(self._portal_done)
+        self._portal_busy, self._portal_at, self._portal_err = False, 0.0, None
         self.transit = None                          # order_record.compute 的结果（每张没到货的单对上哪个订单文件）
         self._transit_busy = self._transit_again = False
         self.syncing = False
@@ -1085,6 +1088,7 @@ class TrackingPage:
     def receive(self, r):
         """确认收货：弹出收货登记窗口（谁卸的货、到了什么、拒收原因），写进订单跟踪，能撤销"""
         import receipt_dialog as RD
+        import settings as ST
         out = RD.register(self.win, self.settings, self.st, r, self._rec_info(r),
                           save=lambda: ST.save_settings(self.settings))
         if not out:
@@ -1267,6 +1271,65 @@ class TrackingPage:
                 self.sig.transit.emit((None, str(e)))
         threading.Thread(target=work, daemon=True).start()
 
+    # ---------- 门店端「Arrivi」（2026-12-02 门店第 1 阶段：门店自己登记收货）----------
+    def _portal_tick(self):
+        """在途算好以后（最多每 5 分钟）：后台取回门店登记的收货 → 界面线程写进订单跟踪 → 后台把没到货的门店单发给门店"""
+        import portal_sync as PS
+        if self._portal_busy or self.st is None or not PS.enabled(self.settings):
+            return
+        if time.time() - self._portal_at < PS.EVERY_SECONDS:
+            return
+        self._portal_busy, self._portal_at = True, time.time()
+        settings = self.settings
+
+        def work():
+            try:
+                self.sig.portal.emit(("pulled", PS.pull(settings, PS.cfg(settings).get("cursor") or 0), None))
+            except Exception as e:
+                self.sig.portal.emit(("pulled", None, str(e)))
+        threading.Thread(target=work, name="portal-pull", daemon=True).start()
+
+    def _portal_done(self, payload):
+        import commands as CMD
+        step, res, err = payload
+        if err:
+            self._portal_busy = False
+            if err != self._portal_err:              # 同一个错只记一次，不刷屏
+                self.win.log(tr("⚠ 门店收货同步没做成：{0}", err))
+            self._portal_err = err
+            return
+        self._portal_err = None
+        if step == "pushed":
+            self._portal_busy = False
+            for x in res.get("skipped") or []:
+                self.win.log("⚠ " + x)
+            if res.get("closed"):
+                self.win.log(tr("门店端：发了 {0} 张在途单，关掉 {1} 张已到货的", res.get("written", 0), res.get("closed", 0)))
+            return
+        receipts, nxt = res
+        out = CMD.portal_apply_receipts(self.settings, self.st, receipts, nxt, log=self.win.log)
+        import settings as ST
+        try:
+            ST.save_settings(self.settings)
+        except Exception:
+            pass
+        if out["receipts"]:
+            import receipt as RC
+            names = "、".join(f"{rcs[-1].get('supplier') or ''}（{REC.STORE_NAMES.get(str(rcs[-1].get('entityCode')), '')}）"
+                             for _, _, rcs in out["orders"][:3])
+            self.win.show_toast(tr("门店登记了 {0} 次收货：{1}", out["receipts"], names), 8000)
+            for oid, f, rcs in out["orders"]:
+                self.win.log(tr("门店收货 · {0}", RC.summary(f["receipts"][-1])))
+            self.refresh()
+        rows, transit, settings = list(self.rows), self.transit, self.settings
+
+        def push():
+            try:
+                self.sig.portal.emit(("pushed", CMD.portal_publish_orders(settings, rows, transit, log=lambda m: None), None))
+            except Exception as e:
+                self.sig.portal.emit(("pushed", None, str(e)))
+        threading.Thread(target=push, name="portal-push", daemon=True).start()
+
     # ---------- 订单文件改动（2026-12-01 用户：同事会去订单文件里改内容，要能同步回来） ----------
     def _check_file_changes(self):
         """后台看最近生成的订单文件有没有在 Excel 里存过（只看修改时间），有就亮「订单文件改动」"""
@@ -1333,6 +1396,7 @@ class TrackingPage:
             self._start_transit()
             return
         self.render()
+        self._portal_tick()
 
     def send_order(self, r):
         from send_order_dialog import open_send

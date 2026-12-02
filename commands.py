@@ -526,6 +526,51 @@ def confirm_orders(st, ids, via="desktop", today=None, buyer=None):
     return n
 
 
+# ===================================================================== 门店端「Arrivi」（门店第 1 阶段：到货收货）
+def portal_apply_receipts(settings, st, receipts, nxt, via="desktop", log=print):
+    """
+    门店在门店端登记的收货（portal_sync.pull 取回来的）写进订单跟踪：和「确认收货」同一种登记，by 写「名字（门店）」，
+    每条记 portal_id，同一条不会写两次。取到哪了记在 settings["portal_sync"]["cursor"]（调用的人负责存设置）。
+    → {"receipts": 写了几条, "orders": [(单号, 字段, [平台收货])], "skipped": [(平台收货, 原因)], "cursor": 号}
+    """
+    import portal_sync as PS
+    ch, skipped = PS.changes_for(st, receipts)
+    if ch:
+        st.set_many([(oid, f) for oid, f, _ in ch], src="portal")
+        audit(st.me, via, "portal_apply_receipts",
+              {"receipts": [rc.get("id") for _, _, rcs in ch for rc in rcs]},
+              {"orders": [oid for oid, _, _ in ch]})
+    for rc, why in skipped:
+        log(f"⚠ 门店收货没写进订单跟踪：{rc.get('supplier') or ''} #{rc.get('id')}：{why}")
+    PS.cfg(settings)["cursor"] = int(nxt or 0)
+    return {"receipts": sum(len(rcs) for _, _, rcs in ch), "orders": ch, "skipped": skipped, "cursor": int(nxt or 0)}
+
+
+def portal_pull_receipts(settings, st, via="desktop", session=None, log=print):
+    """取回门店登记的收货并写进订单跟踪（命令行 / 后台用；界面先在后台取、再在界面线程里 portal_apply_receipts）"""
+    import portal_sync as PS
+    receipts, nxt = PS.pull(settings, PS.cfg(settings).get("cursor") or 0, session=session)
+    return portal_apply_receipts(settings, st, receipts, nxt, via=via, log=log)
+
+
+def portal_publish_orders(settings, rows, transit, via="desktop", session=None, log=print):
+    """
+    订单跟踪里没到货的门店单（带订单文件里的明细）整份发到门店端。订单跟踪没读到（rows 空）就不发，
+    免得把平台上的单全关掉。→ {"written", "closed", "skipped": [说明]}
+    """
+    import order_record as REC
+    import portal_sync as PS
+    if not rows:
+        return {"written": 0, "closed": 0, "skipped": [], "sent": False}
+    orders, skipped = PS.build_snapshot(rows, transit, REC.Index(REC.cache_path()).data)
+    res = PS.push(settings, orders, PS.cfg(settings).get("cursor") or 0, session=session)
+    for x in skipped:
+        log("⚠ " + x)
+    audit(None, via, "portal_publish_orders", {"orders": len(orders)},
+          {"written": res.get("written"), "closed": res.get("closed"), "skipped": len(skipped)})
+    return {"written": res.get("written", 0), "closed": res.get("closed", 0), "skipped": skipped, "sent": True}
+
+
 # ===================================================================== 邮件（第 1 阶段：只读摸底）
 def mail_password(address):
     import credentials
