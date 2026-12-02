@@ -58,6 +58,7 @@ def test_publish_in_parts_and_only_when_changed(tmp_path, monkeypatch):
     res = SC.publish_if_changed({}, meta, rows, "Marco", session=s, log=lambda *_: None, state_path=state)
     assert res["id"] == 9 and [c["part"] for c in calls] == [1, 2, 3] and calls[0]["parts"] == 3
     assert "meta" in calls[0] and "meta" not in calls[1] and calls[0]["by"] == "Marco"
+    assert calls[0]["meta"]["imageBackupUrl"] == "https://img.casaete.top/scheda/{ean}/01.webp"   # 扫码枪主图没有时用备用图
     assert sum(len(c["items"]) for c in calls) == len(rows)
     assert json.load(open(state))["id"] == 9
     assert SC.publish_if_changed({}, meta, rows, "Marco", session=s, log=lambda *_: None, state_path=state) is None

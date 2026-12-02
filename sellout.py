@@ -707,7 +707,7 @@ def _item_sheet(wb, name, title, sub, rows, by, url):
         y = FIRST + i
         zebra = PatternFill("solid", fgColor=ZEBRA) if i % 2 else None
         if item:
-            img = f'=IFERROR(_xlfn.IMAGE("{(url or _img_url()).format(ean=r["ean"])}","",3,40,40),"")' if r["ean"] else ""
+            img = _img_formula(r["ean"], url) if r["ean"] else ""
             ean = int(r["ean"]) if r["ean"].isdigit() and len(r["ean"]) < 16 else r["ean"]
             ids = [i + 1, img, r["code"], ean, r["name"]]
             tail = [r.get("sup_name") or "", r.get("cat_name") or "", r.get("mid") or "", r.get("small") or "",
@@ -908,6 +908,15 @@ def export(res, rows, path, title="", url=None, by="item", items=None, filters_t
         wb.active = 0
     wb.save(path)
     return path
+
+
+def _img_formula(ean, url=None):
+    """照片格：主图读不到读备用图"""
+    try:
+        import product_images as PI
+        return "=" + PI.image_formula(ean, url or PI.DEFAULT_URL, 40)
+    except Exception:
+        return f'=IFERROR(_xlfn.IMAGE("{(url or _img_url()).format(ean=ean)}","",3,40,40),"")'
 
 
 def _img_url():

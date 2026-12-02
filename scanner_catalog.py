@@ -162,7 +162,9 @@ def publish(settings, meta, rows, by, session=None, progress=None, stores=None, 
     for k, (sid, part) in enumerate(parts, 1):
         body = {"upload": upload, "part": k, "parts": len(parts), "items": part, "by": by or "?"}
         if k == 1:      # 图片地址模板跟着目录发（扫码枪按条码取商品图片）
-            body["meta"] = dict(meta, imageUrl=(settings or {}).get("image_url") or "https://img.casaete.top/prodotti/{ean}/01.webp")
+            import product_images as PI
+            body["meta"] = dict(meta, imageUrl=(settings or {}).get("image_url") or PI.DEFAULT_URL,
+                                imageBackupUrl=PI.backup_url(settings) or "")     # 主图没有时的备用图（"" = 设置里关了）
         if sid is not None:
             body["store"] = sid
         res = BA._call(settings, "POST", "/api/erp/catalog", body=body, session=session)

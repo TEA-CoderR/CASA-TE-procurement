@@ -209,7 +209,8 @@ def test_problem_report(tmp_path=None):
     eans = [r[1] for r in vals if r[1] and str(r[1]).startswith("800")]
     # ① Griglia 没货的在最上面；② 批发商有的在前（品牌供应商有的更前），批发商都没有的最后
     assert eans == ["8000000000035", "8000000000028", "8000000000066", "8000000000011"], eans
-    assert '=IFERROR(_xlfn.IMAGE("https://img.casaete.top/prodotti/8000000000011/01.webp","",3,48,48),"")' in flat   # 照片 48 像素
+    assert ('=IFERROR(_xlfn.IMAGE("https://img.casaete.top/prodotti/8000000000011/01.webp","",3,48,48),'
+            'IFERROR(_xlfn.IMAGE("https://img.casaete.top/scheda/8000000000011/01.webp","",3,48,48),""))') in flat   # 照片 48 像素，主图读不到读备用图
     assert "EAN alternativo" in flat and "Disp. grossisti" in flat and "Disp. fornitore diretto" in flat and "Consiglio" in flat
     assert "Fornitore" in flat and "Ordinabile" not in flat
     row_a = next(r for r in vals if r[1] == "8000000000011")                     # 订不到（No）：清单 2 箱、确定 2 箱
