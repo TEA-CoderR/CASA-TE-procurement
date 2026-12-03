@@ -56,3 +56,27 @@ def test_page_edit_ack_reset(tmp_path, monkeypatch):
     pg._reset()
     assert not wool["acked"] and wool["alloc"] == {s: n for s, n in wool["suggested"].items() if n or s in wool["planned"]}
     assert B.load_edits().get("o1") in (None, {})
+
+
+def test_page_thumbs(tmp_path, monkeypatch):
+    """商品名左边有小图（取图用条码，没有条码用数据库里编号的条码）；设置里关了图片就不加"""
+    import main as M
+    import bms_split_page as P
+    import product_images as PI
+    monkeypatch.setattr(B, "edits_path", lambda: str(tmp_path / "edits.json"))
+    plan = B.read_plan(_nuncas(tmp_path))
+    o = {"id": "o1", "date": date(2026, 11, 20), "supplier": "NUNCAS"}
+    t = B.finish(B.build_task(o, plan, [_arr(1, date(2026, 12, 1), "NUNCAS", [("354326", "", 36, "")])], {}))
+    for show, want in ((True, True), (False, False)):
+        win = _Win()
+        pg = P.BmsSplitPage(win, {"show_images": show}, M._UI)
+        pg.refresh = lambda: None
+        win.setCentralWidget(pg.build())
+        pg._loaded(({"tasks": [t], "unmatched": [], "errors": [], "today": date(2026, 12, 2),
+                     "barcodes": {"354326": ["8001234567890"]}}, None))
+        d = pg.t.itemDelegateForColumn(0)
+        assert isinstance(d, PI.ThumbDelegate) is want
+        if want:
+            k = next(k for k in range(pg.t.rowCount()) if pg._cell_line(k)["code"] == "354326")
+            x = pg._cell_line(k)
+            assert d._ean(pg.t.model().index(k, 0)) == (x["ean"] or "8001234567890")

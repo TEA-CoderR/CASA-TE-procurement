@@ -855,6 +855,16 @@ def query_barcodes(db, codes):
     return out
 
 
+def image_ean(line, barcodes=None):
+    """商品图片用哪个条码：这一行自己的条码（订单文件 / 入库单上的），没有就用数据库里这个编号的第一个条码。
+    不拿内部编号去取图（编号也是数字，会取到别的商品的图）"""
+    e = line.get("ean") or ""
+    if e:
+        return e
+    bs = (barcodes or {}).get(line.get("code") or "") or ()
+    return bs[0] if bs else ""
+
+
 def query_transfers(db, since):
     """BMS 调给门店（Negozio 0、Tipo UI、Fornitore = 门店号，件数负的）→ {(门店号, 编号): [(日期, 件数)]}"""
     import reorder_service as R

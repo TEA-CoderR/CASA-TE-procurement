@@ -265,3 +265,10 @@ def test_plan_cache_broken_file_is_ignored(tmp_path):
     c = B.PlanCache(str(cp))
     plan, hit = c.get(_nuncas(tmp_path), B.read_plan)
     assert not hit and plan["items"]
+
+
+def test_image_ean():
+    """取图的条码：行上的条码优先，没有用数据库条码，都没有就不取（不拿编号去取）"""
+    assert B.image_ean({"ean": "8001", "code": "1"}, {"1": ["8002"]}) == "8001"
+    assert B.image_ean({"ean": "", "code": "1"}, {"1": ["8002", "8003"]}) == "8002"
+    assert B.image_ean({"ean": "", "code": "354326"}, {}) == ""
