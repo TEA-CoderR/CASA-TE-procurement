@@ -47,6 +47,10 @@ EXTRA_FILLS_GAP = True   # 订单外的商品（供应商换了款）先补给�
 STORE_X = 10
 BIG_LINE_EUR = 1000
 EXCLUDE_PREFIXES = ("66", "55")
+SWAP_MIN = 0.8           # 疑似换条码：到货认不出来的商品和「订了没到」的名称相似度至少这么多（或供应商货号一样）才标出来
+                         # （2026-12-03 用户「订的一个产品到的是另一个条码」；10–11 月回放：订单外 95 行里 16 行名字 ≥ 80% 像，
+                         # 多数是换了颜色 / 尺寸，所以只标出来让人确认，不自动认）
+SWAP_PRICE = 0.3         # 进价差这么多以上（30%）相似度扣 0.15
 CHUNK = 120              # IN (...) 一次最多这么多个编号（VPN 下 2 KB 以上的查询会断，见 CLAUDE.md）
 
 # 一行的情况
@@ -275,6 +279,104 @@ def _read_grid(ws, add):
     return []
 
 
+# ===================================================================== 手动分货：入库记录文件（用户 2026-12-03 给的 CARICO 模板）
+_RC_COLS = {
+    "code": ("商品编号", "编号", "COD.ART.", "COD.ART", "CODART", "CODICEARTICOLO", "CODICE"),
+    "ean": ("商品条码", "条码", "EAN", "BARCODE", "CODICEABARRE", "CODICEEAN"),
+    "sup_code": ("商家编码", "供应商货号", "货号", "COD.FORN.", "COD.FORN", "CODICEFORNITORE", "RIF.", "RIF"),
+    "desc": ("商品名称", "名称", "品名", "DESCRIZIONE", "DESCRIZIONEARTICOLO"),
+    "price": ("入货价格", "进价", "PREZZOACQUISTO", "PREZZO", "COSTO"),
+    "qty": ("数量", "件数", "QUANTITA", "QUANTITÀ", "QTA", "QTA'", "PEZZI", "PZ"),
+}
+
+
+def read_receipt(path, supplier=""):
+    """
+    入库记录文件（管理系统导出的 CARICO：商品编号 / 商品条码 / 商家编码 / 商品名称 / 入货价格 / 销售价格 / 数量）
+    → 一张入库单 {id, date, invoice, supplier, lines}（和数据库读出来的一样，后面照样对单、分货）
+    """
+    from openpyxl import load_workbook
+    wb = load_workbook(path, read_only=True, data_only=True)
+    try:
+        for ws in wb.worksheets:
+            rows = _rows(ws)
+            cols, lines = None, []
+            for i, row in enumerate(rows):
+                if cols is None:
+                    if i >= 15:
+                        break
+                    found = {}
+                    for c, v in enumerate(row):
+                        k = re.sub(r"\s+", "", str(v or "")).upper()
+                        for name, alias in _RC_COLS.items():
+                            if name not in found and k in alias:
+                                found[name] = c
+                    if "qty" in found and ("code" in found or "ean" in found):
+                        cols = found
+                    continue
+
+                def g(k):
+                    c = cols.get(k)
+                    return row[c] if c is not None and c < len(row) else None
+                q = _num(g("qty"))
+                if not q or not (code_key(g("code")) or ean_key(g("ean"))):
+                    continue
+                lines.append({"code": code_key(g("code")), "ean": ean_key(g("ean")), "desc": str(g("desc") or "").strip(),
+                              "qty": int(round(q)), "price": _num(g("price")), "sup_code": sup_code_key(g("sup_code"))})
+            if cols is not None:
+                if not lines:
+                    raise ValueError("入库记录文件里没有数量大于 0 的商品")
+                base = os.path.splitext(os.path.basename(path))[0]
+                return {"id": "m:" + base, "date": date.fromtimestamp(os.path.getmtime(path)), "invoice": ws.title.strip(),
+                        "supplier_id": 0, "supplier": supplier or receipt_supplier(base), "lines": lines, "manual": True}
+        raise ValueError("入库记录文件里找不到表头（要有「商品编号」或「商品条码」，和「数量」）")
+    finally:
+        wb.close()
+
+
+def receipt_supplier(name):
+    """文件名猜供应商：CARICO-5672FHP → FHP"""
+    n = os.path.splitext(os.path.basename(name))[0]
+    words = [w for w in re.split(r"[^A-Za-z]+", n) if len(w) >= 2 and w.upper() not in ("CARICO", "BMS", "ORDINE")]
+    return " ".join(words).upper()
+
+
+def manual_path():
+    from settings import app_dir
+    return os.path.join(app_dir(), "cache", "bms_split_manual.json")
+
+
+def load_manual(path=None):
+    """{"uploads": [{id, receipt, plan, supplier, by, at}], "plans": {单号: 换成的分货单路径}}（第一期记在这台电脑上）"""
+    try:
+        with open(path or manual_path(), encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {}
+    d = d if isinstance(d, dict) else {}
+    d.setdefault("uploads", [])
+    d.setdefault("plans", {})
+    return d
+
+
+def save_manual(data, path=None):
+    p = path or manual_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, p)
+
+
+def add_upload(data, receipt, plan, supplier="", by=""):
+    """加一张手动分货（同一个入库记录文件再加一次 = 换分货单）→ 单号"""
+    tid = "m:" + os.path.splitext(os.path.basename(receipt))[0]
+    data["uploads"] = [u for u in data["uploads"] if u.get("id") != tid]
+    data["uploads"].insert(0, {"id": tid, "receipt": receipt, "plan": plan, "supplier": supplier, "by": by,
+                               "at": datetime.now().isoformat(timespec="seconds")})
+    return tid
+
+
 def sup_code_variants(sc):
     """数据库的供应商货号前面常加了供应商缩写（「PTS-PTS532F/23」「NUN-4000534」）→ 也试去掉前缀的"""
     sc = sup_code_key(sc)
@@ -283,6 +385,118 @@ def sup_code_variants(sc):
     if m:
         out.append(m.group(1))
     return out
+
+
+# ===================================================================== 疑似换条码
+def _norm_desc(s):
+    return " ".join(re.sub(r"[^A-Z0-9]+", " ", str(s or "").upper()).split())
+
+
+def swap_score(arr, item):
+    """到货认不出来的一行 和 订了没到的一个商品 有多像 → (分数 0..1, 依据)。供应商货号一样 = 1；否则看名称；进价差太多扣分"""
+    import difflib
+    why = []
+    a_sc, i_sc = set(sup_code_variants(arr.get("sup_code"))), set(sup_code_variants(item.get("sup_code")))
+    name = difflib.SequenceMatcher(None, _norm_desc(arr.get("desc")), _norm_desc(item.get("desc"))).ratio()
+    score = name
+    if a_sc and a_sc & i_sc:
+        score = 1.0
+        why.append("供应商货号一样")
+    else:
+        why.append(f"名称相似度 {name:.0%}")
+    pa, pi = float(arr.get("price") or 0), float(item.get("price") or 0)
+    if pa > 0 and pi > 0:
+        if abs(pa - pi) / max(pa, pi) > SWAP_PRICE:
+            score -= 0.15
+            why.append(f"进价差很多（€{pa:.2f} / €{pi:.2f}）")
+        else:
+            why.append("进价差不多")
+    return round(max(0.0, score), 3), "，".join(why)
+
+
+def find_swaps(extras, missing, rejected=()):
+    """
+    订单外商品 extras × 订了没到的 missing → {extra 的 key: (missing 的 key, 分数, 依据)}，一对一、先配最像的。
+    rejected = {(到货标识, 订的 key)} 人说过「不是同一商品」的不再标
+    """
+    pairs = []
+    for e in extras:
+        for m in missing:
+            if (link_id(e), m["key"]) in rejected:
+                continue
+            sc, why = swap_score(e, m)
+            if sc >= SWAP_MIN:
+                pairs.append((sc, e["key"], m["key"], why))
+    out, used = {}, set()
+    for sc, ek, mk, why in sorted(pairs, key=lambda p: -p[0]):
+        if ek in out or mk in used:
+            continue
+        out[ek] = (mk, sc, why)
+        used.add(mk)
+    return out
+
+
+def link_id(line):
+    """到货的一行在「换条码关联」里用的标识：商品编号，没有编号用条码"""
+    c, e = code_key(line.get("code")), ean_key(line.get("ean"))
+    return ("c" + c) if c else ("e" + e) if e else ""
+
+
+def links_path():
+    from settings import app_dir
+    return os.path.join(app_dir(), "cache", "bms_split_links.json")
+
+
+def load_links(path=None):
+    """{"yes": {到货标识: {old_code, old_ean, old_sc, old_desc, new_code, new_ean, new_desc, supplier, by, at}},
+        "no": {到货标识|订的 key: {…}}}（第一期记在这台电脑上）"""
+    try:
+        with open(path or links_path(), encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {}
+    d = d if isinstance(d, dict) else {}
+    d.setdefault("yes", {})
+    d.setdefault("no", {})
+    return d
+
+
+def save_links(data, path=None):
+    p = path or links_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, p)
+
+
+def set_link(links, arr_line, item, yes, supplier="", by=""):
+    """人确认「是同一商品」（yes=True）/「不是」→ 记下来；同一个到货标识以后的单子也认（yes）或不再标（no）"""
+    lid = link_id(arr_line)
+    if not lid:
+        raise ValueError("这一行没有商品编号也没有条码，记不了")
+    rec = {"old_key": item["key"], "old_code": item.get("code") or "", "old_ean": item.get("ean") or "",
+           "old_sc": item.get("sup_code") or "", "old_desc": item.get("desc") or "",
+           "new_code": code_key(arr_line.get("code")), "new_ean": ean_key(arr_line.get("ean")),
+           "new_desc": arr_line.get("desc") or "", "supplier": supplier, "by": by,
+           "at": datetime.now().isoformat(timespec="seconds")}
+    if yes:
+        links["yes"][lid] = rec
+        links["no"].pop(f"{lid}|{item['key']}", None)
+    else:
+        links["no"][f"{lid}|{item['key']}"] = rec
+        if (links["yes"].get(lid) or {}).get("old_key") == item["key"]:
+            links["yes"].pop(lid, None)
+    return links
+
+
+def unset_link(links, lid):
+    links["yes"].pop(lid, None)
+    return links
+
+
+def _rejected(links):
+    return {tuple(k.split("|", 1)) for k in (links or {}).get("no", {})}
 
 
 # ===================================================================== 对单
@@ -517,6 +731,13 @@ def checks(line):
                     "订单外商品：几家店最近都没卖过，建议留在 BMS"))
     elif k == MISSING and P > 0:
         out.append((INFO, f"订了 {P} 件没到"))
+    if line.get("swap"):
+        sw = line["swap"]
+        out.append((CHECK, f"疑似换条码：可能就是订的「{sw['desc']}」（{sw['why']}），核对后点「是同一商品」或「不是同一商品」"))
+    if line.get("swap_from") and k == MISSING:
+        out.append((INFO, f"可能换了条码到货：「{line['swap_from']['desc']}」"))
+    for sw in line.get("swap_in") or ():
+        out.append((INFO, f"换了条码到货：{sw['code'] or sw['ean']}「{sw['desc']}」（已确认是同一商品，数据库里还要关联新条码）"))
     if P > 0 and A >= BIG_X * P:
         out.append((BIG, f"到的件数是订的 {A / P:.0f} 倍，先核对是不是件 / 箱弄反了"))
     for s, n in alloc.items():
@@ -546,21 +767,32 @@ def level(line):
 
 
 # ===================================================================== 一张分货任务
-def build_task(order, plan, arrivals, barcodes=None, transfers=None, cover=None, sales=None, edits=None):
+def build_task(order, plan, arrivals, barcodes=None, transfers=None, cover=None, sales=None, edits=None, links=None):
     """
     order: {id, date, supplier, status, bms_of, file}；plan: read_plan 的结果（None = 找不到分货单）；
     arrivals: 对到这张单的入库单；transfers: {(门店号, 编号): [(日期, 件数)]} BMS 调给门店的；
-    cover / sales: {编号: {门店号: 天数 / 件数}}（给少到 / 多到的建议）；edits: 本机记的人工修改（load_edits）
+    cover / sales: {编号: {门店号: 天数 / 件数}}（给少到 / 多到的建议）；edits: 本机记的人工修改（load_edits）；
+    links: 人确认过的换条码（load_links）：到的是新编号 / 新条码，按原商品算到货
     """
     plan = plan or {"items": [], "stores": []}
     idx = PlanIndex(plan["items"], barcodes)
     edits = edits or {}
-    got, extra, how = {}, {}, {}
+    yes = (links or {}).get("yes") or {}
+    got, extra, how, swapped = {}, {}, {}, {}
     for a in arrivals:
         for x in a["lines"]:
             if x["qty"] == 0:
                 continue
             it, h = idx.find(x, barcodes)
+            lk = yes.get(link_id(x))
+            if lk and not (it is not None and it["planned"]):   # 换了条码、人确认过是同一商品（分货单上订了这个新编号的照旧）
+                old = next((i for i in plan["items"] if i["key"] == lk.get("old_key")), None)
+                if old is None:
+                    old, _h = idx.find({"code": lk.get("old_code"), "ean": lk.get("old_ean"), "sup_code": lk.get("old_sc")})
+                if old is not None:
+                    it, h = old, "link"
+                    swapped.setdefault(it["key"], []).append({"id": link_id(x), "code": x.get("code") or "",
+                                                               "ean": x.get("ean") or "", "desc": x.get("desc") or ""})
             if it is not None:
                 got[it["key"]] = got.get(it["key"], 0) + x["qty"]
                 how[it["key"]] = h
@@ -575,7 +807,11 @@ def build_task(order, plan, arrivals, barcodes=None, transfers=None, cover=None,
     for it in plan["items"]:
         if not it["planned"] and it["key"] not in got:
             continue
-        lines.append(_line(it, got.get(it["key"], 0), how.get(it["key"]), cover, sales, edits, transfers, first))
+        ln = _line(it, got.get(it["key"], 0), how.get(it["key"]), cover, sales, edits, transfers, first)
+        if it["key"] in swapped:
+            ln["swap_in"] = swapped[it["key"]]
+            ln["flags"] = checks(ln)
+        lines.append(ln)
     gap = {}                  # 这张单上各店原款还差几件（没到 / 少到）→ 换来的款先补给它们
     for x in lines:
         for s, p in x["planned"].items():
@@ -588,6 +824,16 @@ def build_task(order, plan, arrivals, barcodes=None, transfers=None, cover=None,
             if s in gap:
                 gap[s] = max(0, gap[s] - n)
         lines.append(ln)
+    # 疑似换条码：到了但分货单上没订的（订单外，含分货单上有这一行但没订件数的）× 订了没到的
+    missing = [x for x in lines if x["kind"] == MISSING and x["P"] > 0]
+    by_key = {x["key"]: x for x in lines}
+    for ek, (mk, sc, why) in find_swaps([x for x in lines if x["kind"] == EXTRA], missing, _rejected(links)).items():
+        ln, m = by_key[ek], by_key[mk]
+        ln["swap"] = {"key": mk, "code": m["code"], "ean": m["ean"], "sup_code": m["sup_code"], "desc": m["desc"],
+                      "score": sc, "why": why}
+        m["swap_from"] = {"key": ek, "desc": ln["desc"], "score": sc}
+        ln["flags"] = checks(ln)
+        m["flags"] = checks(m)
     t = {"id": order["id"], "order": order, "plan_stores": plan.get("stores") or [], "has_plan": bool(plan["items"]),
          "arrivals": arrivals, "first_arrival": first, "lines": lines}
     t.update(summary(t))
@@ -939,7 +1185,8 @@ def bms_orders(rows, today=None, days=ORDER_DAYS):
     return out
 
 
-def load(settings, db=None, st=None, today=None, log=None, progress=None, read_plan_fn=None, cache_path=None):
+def load(settings, db=None, st=None, today=None, log=None, progress=None, read_plan_fn=None, cache_path=None,
+         manual_path_fn=manual_path, edits_path_fn=edits_path, links_path_fn=links_path):
     """
     读全部：→ {"tasks": [到了货的 BMS 单的分货任务], "unmatched": [对不上 BMS 单的入库单], "errors": [...]}
     progress(步骤号, 文字, 细节=None, 这一步做了几成=None)。在后台线程里调。
@@ -993,6 +1240,12 @@ def load(settings, db=None, st=None, today=None, log=None, progress=None, read_p
                 continue
             claimed.add(k)
             todo.append((o, f, how))
+        man = load_manual(manual_path_fn()) if manual_path_fn else {"uploads": [], "plans": {}}
+        for o in orders:                       # 人手动换过分货单的单子
+            p = man["plans"].get(str(o["id"]))
+            if p and os.path.exists(p):
+                todo = [x for x in todo if x[0]["id"] != o["id"]]
+                todo.append((o, {"path": p}, "manual"))
         hits = 0
         for n, (o, f, how) in enumerate(todo):
             progress(2, "订单文件（分货单）", f"{n + 1}/{len(todo)}  {os.path.basename(f['path'])}", n / max(1, len(todo)))
@@ -1003,11 +1256,20 @@ def load(settings, db=None, st=None, today=None, log=None, progress=None, read_p
             except Exception as e:
                 errors.append(f"{o['supplier']} {o['date']:%d/%m}：订单文件读不了（{e}）")
                 log(f"⚠ BMS 分货：{f['path']} 读不了：{e}")
+        manual = []                            # 手动分货：上传的入库记录文件 + 分货单
+        for u in man["uploads"]:
+            try:
+                a = read_receipt(u["receipt"], u.get("supplier") or "")
+                pl, _hit = cache.get(u["plan"], read_plan_fn)
+                manual.append((u, a, pl))
+            except Exception as e:
+                errors.append(f"手动分货 {os.path.basename(u.get('receipt') or '')}：读不了（{e}）")
         cache.save()
         log(f"BMS 分货：{len(todo)} 个订单文件，{hits} 个没变（用上次读的），{len(todo) - hits} 个重新读")
         progress(3, "商品条码")
         codes = {x["code"] for a in arrivals for x in a["lines"] if x["code"]}
         codes |= {it["code"] for p in plans.values() for it in p["items"] if it["code"]}
+        codes |= {x["code"] for _u, a, pl in manual for x in a["lines"] + pl["items"] if x["code"]}
         barcodes = query_barcodes(db, codes) if codes else {}
         progress(4, "对单")
         indexes = {oid: PlanIndex(p["items"], barcodes) for oid, p in plans.items()}
@@ -1025,6 +1287,9 @@ def load(settings, db=None, st=None, today=None, log=None, progress=None, read_p
         for oid, arr in by_order.items():
             t0 = build_task(_order_info(_row(orders, oid), paths.get(oid)), plans.get(oid), arr, barcodes)
             need |= {x["code"] for x in t0["lines"] if x["kind"] in (SHORT, OVER, EXTRA) and x["code"]}
+        for u, a, pl in manual:
+            t0 = build_task(manual_order(u, a), pl, [a], barcodes)
+            need |= {x["code"] for x in t0["lines"] if x["kind"] in (SHORT, OVER, EXTRA) and x["code"]}
         progress(5, "门店库存和销量")
         cover, sales = query_stock_sales(db, need, today) if need else ({}, {})
     finally:
@@ -1033,17 +1298,40 @@ def load(settings, db=None, st=None, today=None, log=None, progress=None, read_p
                 db.engine.dispose()
             except Exception:
                 pass
-    edits = load_edits()
+    edits = load_edits(edits_path_fn() if edits_path_fn else None)
+    links = load_links(links_path_fn()) if links_path_fn else {"yes": {}, "no": {}}
+    ctx = {"barcodes": barcodes, "transfers": transfers, "cover": cover, "sales": sales}
     tasks = []
     for oid, arr in by_order.items():
         info = _order_info(_row(orders, oid), paths.get(oid))
-        t = build_task(info, plans.get(oid), arr, barcodes, transfers, cover, sales, edits.get(str(oid)))
+        t = build_task(info, plans.get(oid), arr, barcodes, transfers, cover, sales, edits.get(str(oid)), links)
         t["sure"] = all(a["match"]["sure"] for a in arr)
+        t["_plan"] = plans.get(oid)
+        tasks.append(finish(t))
+    for u, a, pl in manual:
+        t = build_task(manual_order(u, a), pl, [a], barcodes, transfers, cover, sales, edits.get(u["id"]), links)
+        t["_plan"] = pl
         tasks.append(finish(t))
     tasks.sort(key=lambda t: (t["state"] == DONE, -(t["first_arrival"] or date.min).toordinal()))
     unmatched.sort(key=lambda a: a["date"] or date.min, reverse=True)
     return {"tasks": tasks, "unmatched": unmatched, "errors": errors, "today": today,
-            "orders": orders, "barcodes": barcodes}
+            "orders": orders, "barcodes": barcodes, "ctx": ctx}
+
+
+def manual_order(u, a):
+    return {"id": u["id"], "date": a["date"], "supplier": u.get("supplier") or a["supplier"], "status": None,
+            "bms_of": [], "amount": None, "file": u["plan"], "file_how": "manual", "from_file": False,
+            "manual": True, "receipt": u["receipt"]}
+
+
+def rebuild(task, ctx, edits=None, links=None, plan=None):
+    """改了换条码确认 / 换了分货单以后，不重读数据库重算这一张（ctx = load 返回的 ctx）"""
+    pl = plan if plan is not None else task.get("_plan")
+    t = build_task(task["order"], pl, task["arrivals"], ctx.get("barcodes"), ctx.get("transfers"), ctx.get("cover"),
+                   ctx.get("sales"), (edits or {}).get(str(task["id"])), links)
+    t["sure"] = task.get("sure", True)
+    t["_plan"] = pl
+    return finish(t)
 
 
 def _row(orders, oid):
@@ -1093,6 +1381,25 @@ def export(task, path, today=None):
                      X.Col("PZ*COLLI", 9, "num"), X.Col("Pezzi", 9, "num"), X.Col("Colli", 16)], r2)
     wb.save(path)
     return path
+
+
+def export_links(links, path):
+    """人确认过的换条码 → Excel（给负责录数据的人在管理系统里把新条码关联到原商品；程序只读数据库，不自己加）"""
+    import xlsx_report as X
+    rows = []
+    for lid, r in sorted((links or {}).get("yes", {}).items(), key=lambda kv: kv[1].get("at") or ""):
+        rows.append([r.get("supplier") or "", r.get("old_code") or "", r.get("old_ean") or "", r.get("old_desc") or "",
+                     r.get("new_code") or "", r.get("new_ean") or "", r.get("new_desc") or "", r.get("by") or "",
+                     (r.get("at") or "")[:16].replace("T", " ")])
+    wb = X.new_book()
+    X.add_sheet(wb, "Nuovi EAN", "Nuovi codici a barre da collegare",
+                f"CASA&TE · BMS · {date.today():%d/%m/%Y} · {len(rows)}",
+                [X.Col("Fornitore", 22), X.Col("Cod.Art. originale", 14), X.Col("EAN originale", 16, "ean"),
+                 X.Col("Descrizione originale", 36, bold=True), X.Col("Cod.Art. arrivato", 14),
+                 X.Col("EAN arrivato", 16, "ean"), X.Col("Descrizione arrivata", 36), X.Col("Confermato da", 14),
+                 X.Col("Data", 16)], rows)
+    wb.save(path)
+    return len(rows)
 
 
 def check_export(task, path):
