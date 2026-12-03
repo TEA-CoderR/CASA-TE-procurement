@@ -80,3 +80,58 @@ def test_page_thumbs(tmp_path, monkeypatch):
             k = next(k for k in range(pg.t.rowCount()) if pg._cell_line(k)["code"] == "354326")
             x = pg._cell_line(k)
             assert d._ean(pg.t.model().index(k, 0)) == (x["ean"] or "8001234567890")
+
+
+def test_page_swap_confirm_and_unlink(tmp_path, monkeypatch):
+    """疑似换条码：选中那一行出现「是同一商品 / 不是同一商品」；确认后按原商品分，取消关联又回来"""
+    import main as M
+    import bms_split_page as P
+    from test_bms_split import _dopla, _dopla_arrival
+    monkeypatch.setattr(B, "edits_path", lambda: str(tmp_path / "edits.json"))
+    monkeypatch.setattr(B, "links_path", lambda: str(tmp_path / "links.json"))
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    plan = B.read_plan(_dopla(tmp_path))
+    o = {"id": "o1", "date": date(2026, 10, 1), "supplier": "DOPLA"}
+    t = B.finish(B.build_task(o, plan, [_dopla_arrival()], {}))
+    t["_plan"] = plan
+    win = _Win()
+    pg = P.BmsSplitPage(win, {"show_images": False}, M._UI)
+    pg.refresh = lambda: None
+    win.setCentralWidget(pg.build())
+    pg._loaded(({"tasks": [t], "unmatched": [], "errors": [], "today": date(2026, 12, 2), "ctx": {"barcodes": {}}}, None))
+    k = next(k for k in range(pg.t.rowCount()) if pg._cell_line(k).get("swap"))
+    assert pg.t.item(k, 2).text() == "疑似换条码"
+    pg.t.selectRow(k)
+    assert not pg.b_same.isHidden() and not pg.b_notsame.isHidden()
+    pg._swap(True)
+    rosa = next(x for x in pg.cur["lines"] if x["code"] == "184394")
+    assert rosa["A"] == 30 and rosa["swap_in"] and B.load_links()["yes"]
+    k = next(k for k in range(pg.t.rowCount()) if pg._cell_line(k) is rosa)
+    pg.t.selectRow(k)
+    assert not pg.b_unlink.isHidden()
+    pg._unlink()
+    assert not B.load_links()["yes"]
+    assert any(x.get("swap") for x in pg.cur["lines"])
+
+
+def test_manual_dialog_reads_and_records(tmp_path, monkeypatch):
+    import main as M
+    import bms_split_page as P
+    from test_bms_split import _carico
+    monkeypatch.setattr(B, "manual_path", lambda: str(tmp_path / "manual.json"))
+    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: None))
+    win = _Win()
+    pg = P.BmsSplitPage(win, {"show_images": False}, M._UI)
+    pg.refresh = lambda: None
+    win.setCentralWidget(pg.build())
+    rc = _carico(str(tmp_path / "CARICO-9NUNCAS.xlsx"), [["354326", "8001704402284", "", "WOOL 2", 3.85, 6, 48]])
+    d = P.ManualDialog(win, pg)
+    d.e_rc.setText(rc)
+    d.e_plan.setText(_nuncas(tmp_path))
+    d._go()
+    assert d.result_id == "m:CARICO-9NUNCAS" and B.load_manual()["uploads"][0]["supplier"] == "NUNCAS"  # 没填名字：按文件名猜
+    d2 = P.ManualDialog(win, pg)
+    d2.e_rc.setText(str(tmp_path / "CARICO-9NUNCAS.xlsx"))
+    d2.e_plan.setText(rc)                     # 分货单选错（选成入库记录）：报错、不记
+    d2._go()
+    assert d2.result_id is None

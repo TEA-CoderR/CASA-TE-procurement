@@ -126,9 +126,10 @@ def test_checks_block_big_numbers():
     assert B.BLOCK in [x[0] for x in B.checks(ln)]           # 合计对不上
 
 
-def _arr(lid, d, sup, lines):
+def _arr(lid, d, sup, lines, descs=None, price=1.0):
     return {"id": lid, "date": d, "invoice": "F" + str(lid), "supplier_id": 1, "supplier": sup,
-            "lines": [{"code": c, "ean": e, "desc": "", "qty": q, "price": 1.0, "sup_code": sc} for c, e, q, sc in lines]}
+            "lines": [{"code": c, "ean": e, "desc": (descs or {}).get(c, ""), "qty": q, "price": price, "sup_code": sc}
+                      for c, e, q, sc in lines]}
 
 
 def test_match_arrivals_by_code_ean_and_supplier(tmp_path):
@@ -272,3 +273,127 @@ def test_image_ean():
     assert B.image_ean({"ean": "8001", "code": "1"}, {"1": ["8002"]}) == "8001"
     assert B.image_ean({"ean": "", "code": "1"}, {"1": ["8002", "8003"]}) == "8002"
     assert B.image_ean({"ean": "", "code": "354326"}, {}) == ""
+
+
+# ===================================================================== 疑似换条码 / 手动分货（2026-12-03）
+def _dopla(tmp_path):
+    # DOPLA 10 月真实的一张：订了 rosa（184394），到的是 184396（名称、供应商货号 11837 都一样，条码不同；
+    # 分货单上也有 184396 这一行，只是没订）
+    return _book(str(tmp_path / "Ordine DOPLA BMS 0110.xlsx"), {
+        "FOIANO": [(184394, 11837, 8005090017138, "Piatti piani D.220  25pz rosa", 15, 1, 2.02),
+                   (184396, 11837, 8005090017169, "Piatti piani D.220  25pz rosa", 15, 0, 2.02),
+                   (184393, 11827, 8005090017114, "Piatti piani D.220  25pz azzurro", 15, 1, 2.02)],
+        "MARLIA": [(184394, 11837, 8005090017138, "Piatti piani D.220  25pz rosa", 15, 1, 2.02)],
+    })
+
+
+def _dopla_arrival():
+    return _arr(7, date(2026, 10, 3), "DOPLA", [("184396", "8005090017169", 30, ""), ("184393", "", 15, "")],
+                descs={"184396": "Piatti piani D.220  25pz rosa"}, price=2.02)
+
+
+def test_swap_candidate_flagged_and_confirmed(tmp_path):
+    plan = B.read_plan(_dopla(tmp_path))
+    o = {"id": "o1", "date": date(2026, 10, 1), "supplier": "DOPLA"}
+    t = B.build_task(o, plan, [_dopla_arrival()], {})
+    new = next(x for x in t["lines"] if x["code"] == "184396")
+    old = next(x for x in t["lines"] if x["code"] == "184394")
+    assert new["kind"] == B.EXTRA and old["kind"] == B.MISSING
+    assert new["swap"]["key"] == old["key"] and "供应商货号一样" in new["swap"]["why"]
+    assert B.level(new) == B.CHECK and old["swap_from"]["key"] == new["key"]
+    # 人确认「是同一商品」→ 按原商品算到货，照分货单分；以后的单子也认
+    links = B.set_link(B.load_links(str(tmp_path / "links.json")), new, new["swap"], True, "DOPLA", by="A")
+    B.save_links(links, str(tmp_path / "links.json"))
+    t2 = B.build_task(o, plan, [_dopla_arrival()], {}, links=B.load_links(str(tmp_path / "links.json")))
+    old2 = next(x for x in t2["lines"] if x["code"] == "184394")
+    assert old2["A"] == 30 and old2["kind"] == B.OK and old2["alloc"] == {"1": 15, "2": 15} and old2["how"] == "link"
+    assert old2["swap_in"][0]["code"] == "184396"
+    assert not any(x["code"] == "184396" for x in t2["lines"])
+    out = str(tmp_path / "nuovi.xlsx")
+    assert B.export_links(links, out) == 1 and os.path.exists(out)
+
+
+def test_swap_rejected_not_flagged_again(tmp_path):
+    plan = B.read_plan(_dopla(tmp_path))
+    o = {"id": "o1", "date": date(2026, 10, 1), "supplier": "DOPLA"}
+    t = B.build_task(o, plan, [_dopla_arrival()], {})
+    new = next(x for x in t["lines"] if x["code"] == "184396")
+    links = B.set_link(B.load_links(str(tmp_path / "l.json")), new, new["swap"], False, "DOPLA")
+    t2 = B.build_task(o, plan, [_dopla_arrival()], {}, links=links)
+    new2 = next(x for x in t2["lines"] if x["code"] == "184396")
+    assert new2["kind"] == B.EXTRA and not new2.get("swap")
+
+
+def test_swap_needs_similar_name():
+    e = {"key": "x1", "code": "1", "ean": "", "sup_code": "", "desc": "SCOPA DUACTIVA", "price": 3.2}
+    m = {"key": "c2", "code": "2", "ean": "", "sup_code": "", "desc": "GUANTI UNIVERSAL MEDIA", "price": 0.9}
+    assert B.find_swaps([e], [m]) == {}
+    m2 = dict(m, desc="SCOPA DUACTIVA", price=9.9)            # 名称一样但进价差三倍：扣分，依据里写明
+    assert "进价差很多" in B.find_swaps([e], [m2])["x1"][2]
+    m3 = dict(m, desc="SCOPA DUACTIVA 3 ACTION", price=3.2)
+    assert B.find_swaps([e], [m3]) == {}                     # 名称只有六成像：不标
+
+
+def _carico(path, rows, title="ITO-CARICO-5672"):
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    ws.title = title
+    ws.append(["商品编号", "商品条码", "商家编码", "商品名称", "入货价格", "销售价格", "数量"])
+    for r in rows:
+        ws.append(r)
+    wb.save(path)
+    return path
+
+
+def test_read_receipt_carico_template(tmp_path):
+    p = _carico(str(tmp_path / "CARICO-5672FHP.xlsx"),
+                [["30450", "4003790001970", "", " VILEDA GLITZI INOX SPIRALE PZ.", 0.666, 1.39, 60],
+                 ["36463", "4023103095298", "", " VILEDA SCOPA DUACTIVA", 3.197, 5.99, 24],
+                 [None, None, None, None, None, None, None], ["99", "", "", "ZERO", 1, 2, 0]])
+    a = B.read_receipt(p)
+    assert a["supplier"] == "FHP" and a["invoice"] == "ITO-CARICO-5672" and a["id"] == "m:CARICO-5672FHP"
+    assert [(x["code"], x["ean"], x["qty"]) for x in a["lines"]] == [("30450", "4003790001970", 60),
+                                                                    ("36463", "4023103095298", 24)]
+    assert a["lines"][1]["desc"] == "VILEDA SCOPA DUACTIVA" and a["lines"][0]["price"] == 0.666
+
+
+def test_read_receipt_without_header_raises(tmp_path):
+    import pytest
+    from openpyxl import Workbook
+    wb = Workbook()
+    wb.active.append(["a", "b"])
+    wb.save(tmp_path / "x.xlsx")
+    with pytest.raises(ValueError):
+        B.read_receipt(str(tmp_path / "x.xlsx"))
+
+
+def test_manual_add_and_rebuild(tmp_path):
+    import commands as C
+    plan = _nuncas(tmp_path)
+    rc = _carico(str(tmp_path / "CARICO-9NUNCAS.xlsx"), [["354326", "8001704402284", "", "WOOL 2", 3.85, 6, 48]])
+    mp = str(tmp_path / "manual.json")
+    tid = C.bms_split_manual_add({}, rc, plan, actor="A", path=mp)
+    tid2 = C.bms_split_manual_add({}, rc, plan, actor="A", path=mp)        # 同一个入库记录再加 = 换，不会多一张
+    data = B.load_manual(mp)
+    assert tid == tid2 == "m:CARICO-9NUNCAS" and len(data["uploads"]) == 1 and data["uploads"][0]["supplier"] == "NUNCAS"
+    u = data["uploads"][0]
+    a = B.read_receipt(u["receipt"])
+    t = B.finish(B.build_task(B.manual_order(u, a), B.read_plan(u["plan"]), [a], {}))
+    wool = next(x for x in t["lines"] if x["code"] == "354326")
+    assert wool["A"] == 48 and wool["alloc"] == {"1": 12, "2": 12, "3": 6, "4": 6, "5": 12}
+    assert t["order"]["file_how"] == "manual"
+    t["_plan"] = B.read_plan(u["plan"])
+    t2 = B.rebuild(t, {"barcodes": {}})
+    assert t2["per_store"] == t["per_store"]
+    assert C.bms_split_manual_remove({}, tid, path=mp) == 1 and B.load_manual(mp)["uploads"] == []
+
+
+def test_set_plan_override(tmp_path):
+    import commands as C
+    mp = str(tmp_path / "manual.json")
+    t = {"id": "o9", "order": {"supplier": "NUNCAS"}}
+    pl = C.bms_split_set_plan({}, t, _nuncas(tmp_path), path=mp)
+    assert pl["items"] and B.load_manual(mp)["plans"]["o9"].endswith("Ordine_NUNCAS_1911.xlsx")
+    C.bms_split_set_plan({}, t, None, path=mp)
+    assert "o9" not in B.load_manual(mp)["plans"]
