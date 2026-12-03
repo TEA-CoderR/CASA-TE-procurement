@@ -27,6 +27,28 @@ STATE_TONE = {B.TODO: "accent", B.REVIEW: "warn", B.PARTLY: "info", B.DONE: "ok"
 KIND_TONE = {B.OK: "faint", B.SHORT: "warn", B.OVER: "warn", B.EXTRA: "accent", B.MISSING: "faint"}
 
 
+EAN_ROLE = Qt.UserRole + 31          # 商品格里记着取图用的条码（条码列可能显示的是编号）
+
+
+def _add_thumbs(table, settings):
+    """商品名左边画小图（用户 12-03「BMS 分货列表没有图片什么都看不到」）。
+    只画看得见的行、后台下载、本机缓存（product_images）；设置里关了商品图片就不加，返回 None"""
+    import product_images as PI
+    s = settings or {}
+    if not s.get("show_images", True):
+        return None
+
+    class Thumb(PI.ThumbDelegate):
+        def _ean(self, idx):
+            return idx.sibling(idx.row(), 0).data(EAN_ROLE) or ""
+
+    d = Thumb(table, 0, None, s)
+    table.setItemDelegateForColumn(0, d)
+    vh = table.verticalHeader()
+    vh.setDefaultSectionSize(max(vh.defaultSectionSize(), PI.row_height(s)))
+    return d
+
+
 class _Sig(QObject):
     done = Signal(object)
 
@@ -35,6 +57,7 @@ class BmsSplitPage:
     def __init__(self, win, settings, ui):
         self.win, self.settings, self.ui = win, settings, ui
         self.res, self.tasks, self.cur = None, [], None
+        self.thumbs = None
         self.edits = B.load_edits()
         self.view = "all"
         self.page = None
@@ -151,11 +174,18 @@ class BmsSplitPage:
         for s_i in range(5):
             StepperDelegate.install(self.t, C_STORE0 + s_i, on_step=self._stepped)
         self.t.itemChanged.connect(self._typed)
+        # 商品名左边小图（用户 12-03「BMS 分货列表没有图片什么都看不到」）：只画看得见的行、后台下载、本机缓存；设置里关了图片就不加
+        self.thumbs = _add_thumbs(self.t, self.settings)
         self.ctl = TableSortFilter(self.t, lambda: len(self._lines()), self._text, self._fill,
                                    hide=self._hidden, key=self._key, numeric=tuple(range(3, C_DONE + 1)))
         self.ctl.rendered.connect(lambda n, tot: self.count.setText(tr("{0:,} / {1:,}", n, tot)))
         # 条码 / 每箱 / 已调拨 / 提示默认不显示（在鼠标提示里；已调拨和建议不一样的格子底色变黄；右键表头「显示哪些列」可以打开）
         self.ctl.remember(cfg, "lines", save, list(range(len(LINE_HEADS))), default_hidden=(1, 3, C_DONE, C_NOTE))
+        if self.thumbs is not None and not cfg.get("lines_thumb_w"):
+            # 第一次加图：商品列加宽一张图的宽度（以前拖过、记住的列宽也加；只加一次）
+            self.t.setColumnWidth(0, self.t.columnWidth(0) + self.thumbs.size + 10)
+            cfg["lines_thumb_w"] = 1
+            save()
         right.v.addWidget(self.t, 1)
         body.addWidget(right, 1)
         lay.addLayout(body, 1)
@@ -412,6 +442,8 @@ class BmsSplitPage:
         it = t.item(k, 0)
         if it is not None:
             it.setData(Qt.UserRole, x["key"])
+            if self.thumbs is not None:
+                it.setData(EAN_ROLE, B.image_ean(x, (self.res or {}).get("barcodes")))
             extra = [x["ean"] or x["code"], x["sup_code"], tr("每箱 {0} 件", x["pack"]) if x["pack"] > 1 else ""]
             it.setToolTip("\n".join([x["desc"], " · ".join(v for v in extra if v)] + [f for _lv, f in x["flags"]]))
             if lv:
