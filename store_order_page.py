@@ -586,6 +586,8 @@ class StoreOrderPage:
         self.running = False
         self.list_token = 0
         self.detail_win = None
+        self.frac_marks = {}       # 小数箱数没拼成整箱的格子 {(路径, 门店号, 行号): 提示}（_frac_update）
+        self._plans = {}
         self.sig = _Sig()
         self.sig.listed.connect(self._listed)
         self.sig.computed.connect(self._computed)
@@ -1613,6 +1615,39 @@ class StoreOrderPage:
         if refresh:
             self.lines_changed(sc["path"])
 
+    def _frac_update(self):
+        """
+        小数箱数检查（2026-12-03 用户：凑 BMS 的几家店可以半箱半箱拼一箱，加起来不是整箱就标红、不能配货）：
+        按现在的配货模拟（self._plans）→ self.frac_marks {(路径, 门店, 行号): 提示}；只看勾选了要配货的供应商。
+        变了的格子通知订货明细窗口重画
+        """
+        old = self.__dict__.get("frac_marks") or {}
+        new = {}
+        for sc in (self.calc or {}).get("schede") or []:
+            plan = self._plans.get(sc["path"])
+            if plan is None or sc["path"] not in self.alloc_on:
+                continue
+            for p in S.fraction_problems(sc, plan):
+                fmt, *args = S.fraction_text(p)
+                txt = tr(fmt, *args)
+                for sid in p["stores"]:
+                    new[(sc["path"], sid, p["row"])] = txt
+        self.frac_marks = new
+        changed = {k for k in set(old) | set(new) if old.get(k) != new.get(k)}
+        if changed and self.detail_win is not None:
+            try:
+                self.detail_win.frac_changed(changed)
+            except RuntimeError:                      # 窗口已经关了
+                pass
+
+    def frac_problems(self, paths):
+        """这几家供应商的小数箱数问题 → [(scheda, 问题)]（点配货前挡住用）"""
+        out = []
+        for sc in (self.calc or {}).get("schede") or []:
+            if sc["path"] in paths:
+                out += [(sc, p) for p in S.fraction_problems(sc, self._preview(sc))]
+        return out
+
     def lines_changed(self, path=None):
         self._refresh_matrix(path)
         self._update_state()
@@ -1679,6 +1714,9 @@ class StoreOrderPage:
                 "bms_ok": tr("单独不够，和其他门店合起来够 BMS 起订量 → BMS 订货后分货"),
                 "short": tr("单独不够起订量，这次不订（凑不够 BMS，或者 BMS 已经够了用不到它）；可以点「BMS 调整」手动选进 BMS")}
         self._plans = {}
+        for sc in schede:                             # 先算好小数箱数检查（下面 BMS 格要用）
+            self._plans[sc["path"]] = self._preview(sc)
+        self._frac_update()
         col_c = {sid: 0.0 for sid in S.STORE_SHEETS}
         col_a = {sid: 0.0 for sid in S.STORE_SHEETS}
         n_ok = n_all = 0
@@ -1764,6 +1802,12 @@ class StoreOrderPage:
                 how = S.bms_note(b)
                 bi.setToolTip((tr("够 BMS 起订量") if ok_b else tr("不够 BMS 起订量（{0}）", self._gap_note(sc, b)))
                               + "\n" + how)
+            nfr = sum(1 for k_ in self.frac_marks if k_[0] == sc["path"])
+            if nfr:                                   # 小数箱数没拼成整箱：BMS 格标红（订货明细里那几格也是红的）
+                bi.setBackground(QColor(T("err_soft")))
+                bi.setForeground(QColor(T("err")))
+                bi.setToolTip(tr("{0} 格小数箱数没拼成整箱，改好才能配货（订货明细里标红的格子）", nfr)
+                              + "\n\n" + (bi.toolTip() or ""))
         tc, ta = sum(col_c.values()), sum(col_a.values())
         bc = sum(p_["bms"]["colli"] for k_, p_ in self._plans.items() if k_ in self.alloc_on and S.bms_ordered(p_.get("bms")))
         ba = sum(p_["bms"]["amount"] for k_, p_ in self._plans.items() if k_ in self.alloc_on and S.bms_ordered(p_.get("bms")))
@@ -1873,6 +1917,10 @@ class StoreOrderPage:
         if not chosen:
             QMessageBox.information(self.win, tr(self.TITLE), tr("起订量检查里没有勾选供应商。勾选要配货的供应商后再点「开始配货」。"))
             return
+        bad = self.frac_problems({sc["path"] for sc in chosen})
+        if bad:
+            self._show_frac_block(bad)
+            return
         base = self._shared_out_base()
         if base is None:
             return
@@ -1918,6 +1966,27 @@ class StoreOrderPage:
                 self.sig.done.emit((None, str(e)))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _show_frac_block(self, bad):
+        """小数箱数没拼成整箱：列出来、不配货；可以直接打开订货明细去改"""
+        rows = []
+        for sc, p in bad[:15]:
+            it = next((x for x in sc["items"] if x["row"] == p["row"]), {})
+            fmt, *args = S.fraction_text(p)
+            who = "、".join(f"{S.STORE_SHEETS.get(sid, sid)} {n:g}" for sid, n in p["stores"].items())
+            rows.append(f"· {sc['name']} · {it.get('desc', p['row'])}（{who}）：{tr(fmt, *args)}")
+        more = len(bad) - len(rows)
+        box = QMessageBox(self.win)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle(tr("小数箱数没拼成整箱"))
+        box.setText(tr("{0} 个商品的箱数要先改好才能配货", len(bad)))
+        box.setInformativeText(tr("只有凑 BMS 的门店能填小数；同一个商品几家店加起来要是整箱，折成件数要是整件。")
+                               + "\n\n" + "\n".join(rows) + ("\n" + tr("…还有 {0} 个", more) if more > 0 else ""))
+        b_open = box.addButton(tr("打开订货明细"), QMessageBox.AcceptRole)
+        box.addButton(tr("关闭"), QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is b_open:
+            self.open_detail()
 
     def _done(self, payload):
         res, err = payload
