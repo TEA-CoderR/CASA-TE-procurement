@@ -134,3 +134,47 @@ def test_half_of_single_piece_box_is_blocked():
     sc = _scheda(items=items)
     plan = {"stores": {}, "bms": {"status": "direct", "per_store": {4: {6: 0.5}, 5: {6: 0.5}}}}
     assert [x["kind"] for x in S.fraction_problems(sc, plan)] == ["pieces"]
+
+
+# ---- 2026-12-03 用户：小数只有人手能填，程序任何时候都不要填小数 ----
+def test_stepper_never_makes_fractions():
+    from erp_widgets import step_value
+    assert step_value(0.5, "+") == 1 and step_value(0.5, "-") == 0          # 小数点 ± 到整数
+    assert step_value(1.5, "-") == 1 and step_value(1.5, "+") == 2
+    assert step_value(0.33, "+") == 1 and step_value(2, "+") == 3 and step_value(1, "-") == 0
+    assert step_value(0, "-") is None                                        # 到 0 了不动
+    for cur in (0, 0.2, 0.5, 1, 1.25, 3.999, 7):
+        for w in "+-":
+            v = step_value(cur, w)
+            assert v is None or (isinstance(v, int) and v >= 0)
+
+
+def test_program_suggestions_and_fill_are_whole_boxes():
+    """建议箱数（两种算法）、凑单加箱都是整箱"""
+    import random
+    rnd = random.Random(7)
+    v2 = {"engine": "v2"}
+    for _ in range(300):
+        d = {"sugg": rnd.choice([0, 1, 3, 5.5, 7, 13, 40.2]), "daily": rnd.choice([0, 0.1, 0.7, 3.3]),
+             "inv": rnd.choice([0, 2, 9]), "tier": rnd.choice("ABC"), "cycle": 30}
+        pack = rnd.choice([1, 4, 6, 12, 60])
+        for algo in (None, v2):
+            n = S.colli_for(d, pack, algo)
+            assert isinstance(n, int), (d, pack, algo, n)
+    sc, plan = _plan(None)
+    for st in plan["stores"].values():
+        assert all(float(n).is_integer() for n in (st.get("lines") or {}).values())
+    for ln in ((plan.get("bms") or {}).get("per_store") or {}).values():
+        assert all(float(n).is_integer() for n in (ln or {}).values())
+
+
+def test_agent_set_boxes_is_whole():
+    """采购助手 / MCP 改箱数：只能整数（小数只有人在界面上填）"""
+    import commands as C
+    calc = {"schede": [{"name": "ACME", "path": "p"}], "_ui": {"colli": {}}}
+    for bad in (0.5, 2.7):
+        with pytest.raises(ValueError):
+            C.store_set_boxes(calc, "ACME", 2, 5, bad)
+    C.store_set_boxes(calc, "ACME", 3, 5, 2.0)
+    got = calc["_ui"]["colli"]["p"]
+    assert 5 not in got.get(2, {}) and got[3][5] == 2 and isinstance(got[3][5], int)

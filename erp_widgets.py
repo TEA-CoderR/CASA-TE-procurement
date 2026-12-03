@@ -1277,6 +1277,22 @@ class MonthGrid(QWidget):
 DOTS_ROLE = Qt.UserRole + 20
 
 
+def step_value(cur, which, minimum=0):
+    """点 − / ＋ 以后的箱数，一定是整数（2026-12-03 用户：小数只有人手能填，程序任何时候都不要填小数）：
+    整数照常 ±1；小数点 ＋ 到上面的整数（0.5 → 1），点 − 到下面的整数（1.5 → 1、0.5 → 0）。已经到最小值 → None（不动）"""
+    import math
+    cur = float(cur or 0)
+    if which == "+":
+        new = math.floor(cur + 1e-9) + 1
+    else:
+        new = math.ceil(cur - 1e-9) - 1
+    if new < minimum:
+        if cur <= minimum:
+            return None
+        new = minimum
+    return int(new)
+
+
 class StepperDelegate(QStyledItemDelegate):
     """
     「订货箱数」这种能改的数字格：左边「−」右边「＋」两个小按钮，点一下减 / 加 1（不用双击再打字）；双击照旧可以直接输入。
@@ -1466,12 +1482,9 @@ class StepperDelegate(QStyledItemDelegate):
                 return super().editorEvent(ev, model, opt, idx)
             if t == QEvent.MouseButtonRelease:
                 cur = self.current(idx)
-                new = cur + (1 if which == "+" else -1)
-                if new < self.minimum:
-                    if cur <= self.minimum:
-                        return True
-                    new = self.minimum             # 0.5 箱点 − → 0（凑 BMS 的小数箱数，2026-12-03）
-                new = int(new) if float(new).is_integer() else round(new, 2)
+                new = step_value(cur, which, self.minimum)
+                if new is None:
+                    return True
                 self.last_step = time.time()
                 pidx = QPersistentModelIndex(idx)
 

@@ -8,7 +8,8 @@
         一排四个数 库存 · 在途 · 月销 · 够卖
   每月销量  近两年 1–12 月方框，标题旁一行「今年 n 件 · 同比」
   各店库存  最上面一行 BMS 仓库库存（2026-12-03），下面五家店一家一行，正在看的店浅蓝底加粗，没货的字变淡；
-            点别的门店 → 整个详情栏换成那家店的这个商品（只是看，不改订货），上面一条「正在看 … · 回到本店」
+            点别的门店 → 左边列表切到那家店的同一个商品（2026-12-03 第 2 次），可以直接改箱数；
+            这张订单没有那家店时只在详情栏看（上面一条「正在看 … · 回到本店」）
 颜色都在 show_* 里按主题现取，换深浅色后下次选中一行就对了。
 """
 from PySide6.QtCore import Qt, QRectF
@@ -269,8 +270,8 @@ class ItemDrawer(QScrollArea):
         ov = QVBoxLayout()
         ov.setSpacing(6)
         self.stores_title = QLabel(tr("各店库存") + " ⓘ")
-        self.stores_title.setToolTip(tr("BMS 仓库和五家门店的库存、这次订几箱；蓝底是详情栏正在显示的门店。"
-                                        "点别的门店：详情栏换成那家店的这个商品（只是看，不改订货箱数、不换区域）"))
+        self._stores_tip = tr("BMS 仓库和五家门店的库存、这次订几箱；蓝底是详情栏正在显示的门店")
+        self.stores_title.setToolTip(self._stores_tip)
         ov.addWidget(self.stores_title)
         sw = QWidget()
         self.stores = QVBoxLayout(sw)
@@ -503,7 +504,9 @@ class ItemDrawer(QScrollArea):
             row.pick = (lambda k_=key: on_pick(k_)) if can else None
             row.setCursor(Qt.PointingHandCursor if can else Qt.ArrowCursor)
             if can:
-                tip = (tip + "\n" if tip else "") + (tr("点一下回到本店") if home else tr("点一下看 {0} 的这个商品（只是看，不改订货）", name))
+                tip = (tip + "\n" if tip else "") + tr("点一下切到 {0} 的这个商品（左边列表也跟着切，可以直接改箱数）", name)
             row.setToolTip(tip)
             row.show()
         self._no_store.setVisible(not rows and bms is None)
+        self.stores_title.setToolTip(self._stores_tip + ("\n" + tr("点别的门店：左边列表切到那家店的这个商品，可以直接改箱数")
+                                                         if on_pick else ""))
