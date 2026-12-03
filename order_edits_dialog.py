@@ -83,6 +83,8 @@ class OrderEditsDialog(QDialog):
         self.ctl.render()
         for c, w in enumerate((96, 110, 300, 120, 96, 110, 96)):
             t.setColumnWidth(c, w)
+        import product_images as PI                         # 商品名左边小图（用户 12-03）
+        PI.add_thumbs(t, 2, 3, settings)
         v.addWidget(t, 1)
         tot = sum(r[6] or 0 for r in rows)
         sm = QLabel(tr("订单文件比程序多 {0}", _eur(tot)) if tot >= 0 else tr("订单文件比程序少 {0}", _eur(-tot)))
