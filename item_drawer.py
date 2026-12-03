@@ -7,7 +7,8 @@
   结论  判断彩色小标签 + 金额；「清单 1 → 确定 0 箱」大字；最多 3 个短标签（整句原因在鼠标提示）；
         一排四个数 库存 · 在途 · 月销 · 够卖
   每月销量  近两年 1–12 月方框，标题旁一行「今年 n 件 · 同比」
-  各店库存  五家店一家一行，本店浅蓝底加粗，没货的字变淡
+  各店库存  最上面一行 BMS 仓库库存（2026-12-03），下面五家店一家一行，正在看的店浅蓝底加粗，没货的字变淡；
+            点别的门店 → 整个详情栏换成那家店的这个商品（只是看，不改订货），上面一条「正在看 … · 回到本店」
 颜色都在 show_* 里按主题现取，换深浅色后下次选中一行就对了。
 """
 from PySide6.QtCore import Qt, QRectF
@@ -28,6 +29,18 @@ def _css(w, css):
     if getattr(w, "_css_now", None) != css:
         w.setStyleSheet(css)
         w._css_now = css
+
+
+class _ClickRow(QFrame):
+    """各店库存的一行：设了 pick 就能点（换成看那家店）"""
+    pick = None
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and self.pick:
+            self.pick()
+            e.accept()
+            return
+        super().mousePressEvent(e)
 
 
 def _clear(lay):
@@ -140,6 +153,23 @@ class ItemDrawer(QScrollArea):
         v = QVBoxLayout(d)
         v.setContentsMargins(20, 20, 20, 20)
         v.setSpacing(16)
+        # 正在看别的门店（2026-12-03 用户：点各店库存里的别的门店，详情栏换成那家店的数据）
+        self.viewbar = QFrame()
+        self.viewbar.setObjectName("DrawerView")
+        vb = QHBoxLayout(self.viewbar)
+        vb.setContentsMargins(12, 6, 6, 6)
+        vb.setSpacing(8)
+        self.view_lbl = QLabel("")
+        self.view_lbl.setWordWrap(True)
+        self.view_back = QPushButton(tr("回到本店"))
+        self.view_back.setObjectName("Link")
+        self.view_back.setCursor(Qt.PointingHandCursor)
+        self.view_back.clicked.connect(lambda: self._on_back() if self._on_back else None)
+        vb.addWidget(self.view_lbl, 1)
+        vb.addWidget(self.view_back, 0, Qt.AlignVCenter)
+        self.viewbar.hide()
+        self._on_back = None
+        v.addWidget(self.viewbar)
         # 头
         head = QHBoxLayout()
         head.setSpacing(14)
@@ -238,8 +268,9 @@ class ItemDrawer(QScrollArea):
         # 各店库存
         ov = QVBoxLayout()
         ov.setSpacing(6)
-        self.stores_title = QLabel(tr("各店库存"))
-        self.stores_title.setToolTip(tr("五家门店的库存、够卖几天、这次订几箱；蓝底是这一行的门店"))
+        self.stores_title = QLabel(tr("各店库存") + " ⓘ")
+        self.stores_title.setToolTip(tr("BMS 仓库和五家门店的库存、这次订几箱；蓝底是详情栏正在显示的门店。"
+                                        "点别的门店：详情栏换成那家店的这个商品（只是看，不改订货箱数、不换区域）"))
         ov.addWidget(self.stores_title)
         sw = QWidget()
         self.stores = QVBoxLayout(sw)
@@ -262,7 +293,9 @@ class ItemDrawer(QScrollArea):
         self.widget().setStyleSheet(
             f"#Drawer {{ background:{T('side') if T('bg') == '#070B14' else T('surface2')}; border:none; border-left:1px solid {T('line')}; }} "
             f"#DrawerCard {{ background:{T('surface2')}; border:1px solid {T('border')}; border-radius:14px; }} "
-            f"#DrawerTile {{ background:{T('surface2')}; border:1px solid {T('line')}; border-radius:10px; }}")
+            f"#DrawerTile {{ background:{T('surface2')}; border:1px solid {T('line')}; border-radius:10px; }} "
+            f"#DrawerView {{ background:{T('warn_soft')}; border:1px solid {T('warn')}; border-radius:10px; }}")
+        self.view_lbl.setStyleSheet(f"font-size:12px; font-weight:600; color:{T('text')}; background:transparent;")
         self.title.setProperty("base", f"font-size:15px; font-weight:600; background:transparent;")
         self.sub.setStyleSheet(f"font-size:12px; color:{T('muted')}; background:transparent;")
         self.amount.setStyleSheet(f"{num} color:{T('head')}; background:transparent;")
@@ -383,9 +416,24 @@ class ItemDrawer(QScrollArea):
         self.months_note.setToolTip(tr("今年 1–{0} 月 {1:g} 件，去年同期 {2:g} 件，去年全年 {3:g} 件",
                                        m, round(cur, 1), round(prev, 1), round(full, 1)))
 
+    # ---------- 正在看哪家店 ----------
+    def show_viewing(self, name=None, home=None, on_back=None):
+        """name = 正在看的别的门店（None = 看的就是本店，藏起那一条）；home = 这一行的门店；on_back = 点「回到本店」"""
+        self._paint_static()
+        self._on_back = on_back
+        if not name:
+            self.viewbar.hide()
+            return
+        self.view_lbl.setText(tr("正在看 {0} 的数据", name))
+        self.view_lbl.setToolTip(tr("只是看，不改订货箱数；表格里选中的还是 {0} 这一行", home or ""))
+        self.view_back.setToolTip(tr("回到 {0}（表格里选中的这一行的门店）", home or ""))
+        self.viewbar.show()
+
     # ---------- 各店库存 ----------
-    def show_stores(self, rows):
-        """rows = [(店名, 库存件数 或 None（数据库没有）, 够卖天数文字, 这次订几箱, 是不是本店)]。
+    def show_stores(self, rows, bms=None, on_pick=None):
+        """rows = [(店名, 库存件数 或 None（数据库没有）, 够卖天数文字, 这次订几箱, 是不是正在看的店[, 门店键[, 是不是本店]])]。
+        bms = BMS 仓库库存件数（None = 没数据，不显示那一行）；on_pick(门店键) = 点了一家店（行里有门店键才能点）。
+        第 7 项不给 = 正在看的就是本店。
         每一行的控件重复用：只改文字，样式变了才重套（以前每选一行删掉重建五行、套十几次样式，上下翻很卡）"""
         pool = self.__dict__.setdefault("_store_pool", [])
         if not pool:
@@ -394,37 +442,67 @@ class ItemDrawer(QScrollArea):
             self._no_store.setObjectName("Faint")
             self._no_store.hide()
             self.stores.addWidget(self._no_store)
+            self._bms_row = QFrame()
+            h = QHBoxLayout(self._bms_row)
+            h.setContentsMargins(10, 7, 10, 7)
+            h.setSpacing(8)
+            self._bms_n, self._bms_v = QLabel("BMS"), QLabel("")
+            h.addWidget(self._bms_n, 1)
+            h.addWidget(self._bms_v)
+            self._bms_row.setToolTip(tr("BMS 仓库的库存（数据库里的 BMS 库存，和订单文件里 GIA.0 是同一个数）"))
+            self._bms_row.hide()
+            self.stores.insertWidget(0, self._bms_row)
         while len(pool) < len(rows):
-            row = QFrame()
+            row = _ClickRow()
             h = QHBoxLayout(row)
             h.setContentsMargins(10, 7, 10, 7)
             h.setSpacing(8)
             n_, r_ = QLabel(""), QLabel("")
             h.addWidget(n_, 1)
             h.addWidget(r_)
-            self.stores.insertWidget(len(pool), row)
+            self.stores.insertWidget(len(pool) + 1, row)
             pool.append((row, n_, r_))
         dark = T('bg') == '#070B14'
+        if bms is None:
+            self._bms_row.hide()
+        else:
+            self._bms_v.setText(f"{bms:g} " + tr("件"))
+            col = T("faint") if bms <= 0 else T("head")
+            _css(self._bms_row, f"QFrame {{ background:transparent; border-bottom:1px solid {T('line')}; border-radius:0; }}")
+            _css(self._bms_n, f"background:transparent; border:none; font-size:12px; font-weight:600; color:{T('text')};")
+            _css(self._bms_v, f"background:transparent; border:none; font-family:'{NUM_FONT}'; font-size:12px; color:{col};")
+            self._bms_row.show()
         for k, (row, n_, r_) in enumerate(pool):
             if k >= len(rows):
                 row.hide()
+                row.pick = None
                 continue
-            name, inv, days, on, me = rows[k]
+            name, inv, days, on, me = rows[k][:5]
+            key = rows[k][5] if len(rows[k]) > 5 else None
+            home = rows[k][6] if len(rows[k]) > 6 else me
             empty = (inv is None or inv <= 0) and not on
             _css(row, f"QFrame {{ background:{T('accent_soft')}; border-radius:8px; }}" if me else
                  "QFrame { background:transparent; }")
-            col = ("#CFE0FF" if dark else T("accent")) if me else (T("faint") if empty else T("text"))
-            wt = "font-weight:600;" if me else ""
+            col = ("#CFE0FF" if dark else T("accent")) if (me or home) else (T("faint") if empty else T("text"))
+            wt = "font-weight:600;" if me or home else ""
             parts = [tr("数据库没有") if inv is None else f"{inv:g} " + tr("件")]
-            if me:
+            if home:
                 parts.append(tr("本店"))
+            elif me:
+                parts.append(tr("正在看"))
             if on:
                 parts.append(tr("订 {0:g} 箱", on))
             n_.setText(name)
             _css(n_, f"background:transparent; font-size:12px; color:{col}; {wt}")
             r_.setText(" · ".join(parts))
             _css(r_, f"background:transparent; font-family:'{NUM_FONT}'; font-size:12px; "
-                     f"color:{col if me else (T('faint') if empty else T('head'))}; {wt}")
-            row.setToolTip(tr("够卖 {0} 天", days) if inv and inv > 0 and days else "")
+                     f"color:{col if me or home else (T('faint') if empty else T('head'))}; {wt}")
+            tip = tr("够卖 {0} 天", days) if inv and inv > 0 and days else ""
+            can = bool(on_pick) and key is not None and not me
+            row.pick = (lambda k_=key: on_pick(k_)) if can else None
+            row.setCursor(Qt.PointingHandCursor if can else Qt.ArrowCursor)
+            if can:
+                tip = (tip + "\n" if tip else "") + (tr("点一下回到本店") if home else tr("点一下看 {0} 的这个商品（只是看，不改订货）", name))
+            row.setToolTip(tip)
             row.show()
-        self._no_store.setVisible(not rows)
+        self._no_store.setVisible(not rows and bms is None)

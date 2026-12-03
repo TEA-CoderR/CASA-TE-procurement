@@ -71,6 +71,17 @@ def _edit_tip():
               "选好几行按 Delete 清零，Ctrl+V 从 Excel 粘贴一列箱数，Ctrl+Z 撤销")
 
 
+def bms_stock(x):
+    """BMS 仓库库存（件）：数据库 Negozio0_Giacenza（订单文件 GIA.0 同一个数，每家店读到的一样）；没有 → None"""
+    g = (x or {}).get("gia_all")
+    if not g:
+        return None
+    try:
+        return float(g[0] or 0)
+    except (TypeError, ValueError):
+        return None
+
+
 def parse_boxes(text):
     """
     从 Excel 复制来的一列箱数 → [箱数]（每行取第一格；空格子 = 0）。
@@ -694,6 +705,8 @@ class DetailWindow(ToolWindow):
         self._filling = False
         self._shown = 0
         self.cur_di = None
+        self._view = None             # (选中的行, 正在看的别的门店)：详情栏点了各店库存里的别的门店（只是看）
+        self._view_sid = None         # 详情栏现在显示的是哪家店
         self._loading = False         # 正在分批填表（填完前不筛选、不排序）
         self._load_token = 0
         self._pending_filter = None
@@ -1322,11 +1335,29 @@ class DetailWindow(ToolWindow):
         if di is None:
             return
         self.cur_di = di
-        sc, it, sid = self.detail[di]
+        v = self._view if (self._view and self._view[0] == di) else None   # 换了一行 → 回到那一行的门店
+        self._view = v
+        self._render_drawer(di, v[1] if v else None)
+
+    def _pick_store(self, osid):
+        """详情栏各店库存里点了一家店：详情栏换成那家店的这个商品（只是看：不改订货箱数、不换门店区域、表格选中的行不变）"""
+        if self.cur_di is None or not (0 <= self.cur_di < len(self.detail)):
+            return
+        home = self.detail[self.cur_di][2]
+        self._view = None if osid in (None, home) else (self.cur_di, osid)
+        self._render_drawer(self.cur_di, self._view[1] if self._view else None)
+
+    def _render_drawer(self, di, view_sid=None):
+        """画详情栏：di = 表格里选中的行；view_sid = 要看的别的门店（None = 这一行的门店）"""
+        sc, it, home = self.detail[di]
+        sid = view_sid if view_sid is not None else home
+        self._view_sid = sid
         calc = self.page.calc
         dr = self.drawer
         code = it.get("db_code") or it["code"]
         x = calc["demand"].get(sid, {}).get(code)
+        dr.show_viewing(S.STORE_SHEETS.get(sid, sid) if sid != home else None, S.STORE_SHEETS.get(home, home),
+                        lambda: self._pick_store(None))
         # 头：名称 + 一行资料（等级 · 箱规 · 件价）；门店 / 供应商 / 编号 / 条码进鼠标提示
         short = [p for p in ((x or {}).get("tier") and tr("{0} 类", F.tier_label(x["tier"], x.get("xyz"))),
                              f"{it['pack']:g} " + tr("件/箱"),
@@ -1339,6 +1370,7 @@ class DetailWindow(ToolWindow):
         dr.show_head(it["desc"], "\n".join(p for p in (" · ".join(short), f"EAN {it['ean']}" if it.get("ean") else "", codes) if p),
                      tip, it.get("ean"), self.page.settings)
         # 结论：判断 + 金额；建议 → 订货（大字）
+        in_order = sid in sc["sheets"]
         n = self._cur(sc, sid, it["row"])
         sug = self._sugg(sc, sid, it["row"])
         kind, vt = self._verdict(sc, it, sid, n)
@@ -1350,8 +1382,11 @@ class DetailWindow(ToolWindow):
         extra = "  ·  ".join(p for p in (
             tr("扣在途 {0:g} 箱", tb) if tb else "",
             tr("调进 {0} 件 ← {1}", t_in["pieces"], S.STORE_SHEETS.get(t_in["from"], t_in["from"])) if t_in else "") if p)
-        dr.show_decision(vt, tok, n * it["pack"] * it["price"], (tr("建议"), sug), (tr("订货"), n),
-                         tok if kind not in ("same",) else None, extra)
+        if in_order:
+            dr.show_decision(vt, tok, n * it["pack"] * it["price"], (tr("建议"), sug), (tr("订货"), n),
+                             tok if kind not in ("same",) else None, extra)
+        else:
+            dr.show_decision(tr("这张订单没有这家店"), "muted", 0, (tr("建议"), "—"), (tr("订货"), "—"))
         # 为什么：短标签，整句原因在鼠标提示
         lines = self._reason_lines(sc, it, sid)
         edited = k_ in self.page.edited
@@ -1394,16 +1429,19 @@ class DetailWindow(ToolWindow):
         else:
             dr.show_stats(None)
         self._show_months(sid, code, bool(x))
-        # 各店库存：有数据的门店一家一行，本店高亮
+        # 各店库存：最上面 BMS 仓库，下面有数据的门店一家一行；正在看的店高亮，点别的店换成看那家店
         rows = []
-        for osid in sorted(set(calc["stores"]) | {sid}):
+        bms = None
+        for osid in sorted(set(calc["stores"]) | {sid, home}):
             ox = calc["demand"].get(osid, {}).get(code)
-            if osid != sid and not ox and osid not in sc["sheets"]:
+            if bms is None and ox:
+                bms = bms_stock(ox)
+            if osid not in (sid, home) and not ox and osid not in sc["sheets"]:
                 continue
             on = self._cur(sc, osid, it["row"]) if osid in sc["sheets"] else 0
             rows.append((S.STORE_SHEETS[osid], float(ox.get("inv_raw", ox["inv"]) or 0) if ox else None,
-                         S.days_text(S.cover_days(ox)) if ox else "", on, osid == sid))
-        dr.show_stores(rows)
+                         S.days_text(S.cover_days(ox)) if ox else "", on, osid == sid, osid, osid == home))
+        dr.show_stores(rows, bms, self._pick_store)
 
     # ---------- 近两年每月销量（后台按门店读，只读数据库）----------
     def _show_months(self, sid, code, in_db=True):
@@ -1465,8 +1503,8 @@ class DetailWindow(ToolWindow):
                 self._m24[(sid, c)] = R.monthly_series(by, self._m24_keys)
             self._m24_state[sid] = "done"
         if self.cur_di is not None and 0 <= self.cur_di < len(self.detail):
-            sc, it, csid = self.detail[self.cur_di]
-            if csid == sid:
+            sc, it, _home = self.detail[self.cur_di]
+            if self._view_sid == sid:
                 x = self.page.calc["demand"].get(sid, {}).get(it.get("db_code") or it["code"])
                 self._show_months(sid, it.get("db_code") or it["code"], bool(x))
 
@@ -1508,6 +1546,7 @@ class DetailWindow(ToolWindow):
         self.f_sup.blockSignals(False)
         self.setWindowTitle(tr("订货明细 — {0} 家供应商 · {1} 家门店", len(calc["schede"]), len(stores)))
         self._di_index = None
+        self._view = None
 
         self.detail = []
         import reorder_service as _R

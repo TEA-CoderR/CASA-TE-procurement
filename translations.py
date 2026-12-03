@@ -5579,6 +5579,17 @@ TRANSLATIONS = {
     '门店库存和销量': ('Store stock and sales', 'Giacenze e vendite negozi'),
     '每箱 {0} 件': ('{0} pcs per box', '{0} pz per collo'),
     '要你看的 {0} 个': ('{0} to check', '{0} da controllare'),
+    # 2026-12-03 A：订货明细详情栏加 BMS 库存、点门店看那家店的数据
+    '回到本店': ('Back to this store', 'Torna al negozio'),
+    'BMS 仓库和五家门店的库存、这次订几箱；蓝底是详情栏正在显示的门店。点别的门店：详情栏换成那家店的这个商品（只是看，不改订货箱数、不换区域）': ('Stock at the BMS warehouse and the five stores, and cases ordered this time; blue = the store shown in the panel. Click another store to show this item for that store (view only: order quantities and the store tab do not change)', 'Giacenza del magazzino BMS e dei cinque negozi, colli ordinati questa volta; in blu il negozio mostrato nel pannello. Clicca un altro negozio per vedere questo articolo per quel negozio (solo visualizzazione: quantità e negozio selezionato non cambiano)'),
+    '正在看 {0} 的数据': ('Viewing {0}', 'Stai vedendo {0}'),
+    '只是看，不改订货箱数；表格里选中的还是 {0} 这一行': ('View only, order quantities do not change; the selected row is still {0}', 'Solo visualizzazione, le quantità non cambiano; la riga selezionata è ancora {0}'),
+    '回到 {0}（表格里选中的这一行的门店）': ('Back to {0} (the store of the selected row)', 'Torna a {0} (il negozio della riga selezionata)'),
+    'BMS 仓库的库存（数据库里的 BMS 库存，和订单文件里 GIA.0 是同一个数）': ('Stock at the BMS warehouse (BMS stock in the database, same number as GIA.0 in the order file)', 'Giacenza del magazzino BMS (giacenza BMS nel database, lo stesso numero di GIA.0 nel file ordine)'),
+    '正在看': ('Viewing', 'In visione'),
+    '点一下回到本店': ('Click to go back to this store', 'Clicca per tornare al negozio'),
+    '点一下看 {0} 的这个商品（只是看，不改订货）': ('Click to see this item for {0} (view only, no order change)', 'Clicca per vedere questo articolo per {0} (solo visualizzazione, nessuna modifica)'),
+    '这张订单没有这家店': ('This store is not in this order', 'Questo negozio non è in questo ordine'),
     # ==== A 新加的翻译写在这一行上面 ====
     # 2026-11-28 B：DETERSIVO 门店订货明细、修改分配显示供应商名称
     '门店订货明细': ('Store order detail', 'Dettaglio ordine PDV'),
