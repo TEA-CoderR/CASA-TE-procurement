@@ -18,7 +18,8 @@ def test_parse_boxes_from_excel_column():
     assert SW.parse_boxes("2\r\n3\r\n\r\n4\r\n") == [2, 3, 0, 4]          # 空格子 = 0，最后的换行不算
     assert SW.parse_boxes("5\tfoo\n1,0\n") == [5, 1]                      # 一行好几格只取第一格；1,0 = 1
     assert SW.parse_boxes("") == []
-    for bad in ("1\nabc\n", "1.5", "-2"):
+    assert SW.parse_boxes("0.5\n0,25\n") == [0.5, 0.25]                       # 小数可以（凑 BMS 拼箱，2026-12-03）
+    for bad in ("1\nabc\n", "-2"):
         with pytest.raises(ValueError):
             SW.parse_boxes(bad)                                           # 有一格不对：整个不粘
     with pytest.raises(ValueError) as e:

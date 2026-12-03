@@ -7,7 +7,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 def test_parse_boxes_and_block():
     import order_sheet as OS
     assert OS.parse_boxes("") == 0 and OS.parse_boxes(" 3 ") == 3 and OS.parse_boxes("2,0") == 2
-    assert OS.parse_boxes("-1") is None and OS.parse_boxes("1.5") is None and OS.parse_boxes("x") is None
+    assert OS.parse_boxes("-1") is None and OS.parse_boxes("x") is None
+    assert OS.parse_boxes("1.5") == 1.5 and OS.parse_boxes("0,25") == 0.25        # 小数可以（凑 BMS 拼箱，2026-12-03）
     assert OS.parse_block("1\t2\r\n3\t\n") == [["1", "2"], ["3", ""]]
 
 

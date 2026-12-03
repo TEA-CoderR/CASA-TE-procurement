@@ -1406,6 +1406,104 @@ def bms_ordered(b):
     return bool(b) and b.get("status") in ("direct", "filled", "forced")
 
 
+FRAC_TOL = 1e-6
+
+
+def is_whole(v):
+    """是整数（0.2 + 0.3 + 0.5 = 0.9999999… 也算 1）"""
+    try:
+        return abs(float(v) - round(float(v))) < FRAC_TOL
+    except (TypeError, ValueError):
+        return False
+
+
+SHARE_TOL = 0.01          # 一家店那一份离整件差不到这么多箱就认（三分之一箱写 0.33 / 0.34，真实单 IDEA PIOGGIA 11-10）
+
+
+def share_pieces(n, pack):
+    """一家店那一份箱数 → 件数（四舍五入到整件：0.33 箱 × 60 件 = 19.8 → 20 件）"""
+    return int(round(float(n) * float(pack or 1)))
+
+
+def share_pieces_ok(n, pack):
+    """这份箱数是不是整件数（允许 SHARE_TOL 箱的误差：0.33 / 0.34 箱 × 60 件都算 20 件；0.2 箱 × 12 件 = 2.4 件不行）"""
+    pack = float(pack or 1)
+    return abs(float(n) * pack - share_pieces(n, pack)) <= SHARE_TOL * pack + FRAC_TOL
+
+
+def fraction_problems(scheda, plan):
+    """
+    凑 BMS 的门店箱数可以填小数（2026-12-03 用户：审单时为了省钱几家店半箱半箱拼一箱，或者三家店 0.2 / 0.3 / 0.5）。
+    规则（用户 12-03 确认）：
+      · 只有并进 BMS（这张 BMS 单要下）的门店能填小数；直送门店还是整箱（供应商直送不拆箱）
+      · 同一个商品，凑 BMS 的几家店加起来要是整箱（1、2 … 都行）
+      · 每家店那一份折成件数要是整件（12 件一箱填 0.2 = 2.4 件不行）；三分之一箱写 0.33 / 0.34 也认（差不到 SHARE_TOL 箱），
+        四舍五入成件数后几家店加起来要正好是整箱的件数
+      · 这次不订的门店（不够起订量、没勾）不管
+    返回 [{"row", "kind", "stores": {门店号: 箱数}, "total", "pack"}]：
+      kind "direct" 直送门店填了小数 / "total" BMS 合计不是整箱 / "pieces" 折成件数不是整件。没问题返回 []
+    """
+    items = {it["row"]: it for it in scheda.get("items") or []}
+    out = []
+    for sid, st in (plan.get("stores") or {}).items():
+        if st.get("status") not in ("direct", "filled"):
+            continue
+        for row, n in sorted((st.get("lines") or {}).items()):
+            if n and not is_whole(n):
+                out.append({"row": row, "kind": "direct", "stores": {sid: n}, "total": n,
+                            "pack": float((items.get(row) or {}).get("pack") or 1)})
+    b = plan.get("bms")
+    if not bms_ordered(b):
+        return out
+    per = b.get("per_store") or {}
+    rows = sorted({row for ln in per.values() for row, n in (ln or {}).items() if n})
+    for row in rows:
+        vals = {sid: ln[row] for sid, ln in per.items() if (ln or {}).get(row)}
+        if all(is_whole(n) for n in vals.values()):
+            continue
+        pack = float((items.get(row) or {}).get("pack") or 1)
+        total = round(sum(vals.values()), 6)
+        if not is_whole(total):
+            out.append({"row": row, "kind": "total", "stores": vals, "total": total, "pack": pack})
+            continue
+        bad = {sid: n for sid, n in vals.items() if not share_pieces_ok(n, pack)}
+        if not bad and round(sum(share_pieces(n, pack) for n in vals.values())) != round(total * pack):
+            bad = {sid: n for sid, n in vals.items() if not is_whole(n * pack)}
+        if bad:
+            out.append({"row": row, "kind": "pieces", "stores": bad, "total": total, "pack": pack})
+    return out
+
+
+def fraction_text(p):
+    """一条小数箱数问题 → 给人看的一句话（中文原文，界面上再 tr）"""
+    if p["kind"] == "direct":
+        return ("直送门店不能拆箱：{0:g} 箱", p["total"])
+    if p["kind"] == "total":
+        return ("凑 BMS 的几家店合计 {0:g} 箱，不是整箱", p["total"])
+    n = next(iter(p["stores"].values()))
+    return ("{0:g} 箱 × 每箱 {1:g} 件 = {2:g} 件，不是整件", n, p["pack"], round(n * p["pack"], 3))
+
+
+class FractionError(ValueError):
+    """有小数箱数没拼成整箱（fraction_problems）：不生成订单文件。problems = [(scheda, 问题)]"""
+
+    def __init__(self, problems):
+        self.problems = problems
+        lines = []
+        for sc, p in problems[:10]:
+            it = next((x for x in sc.get("items") or [] if x["row"] == p["row"]), {})
+            fmt, *args = fraction_text(p)
+            lines.append(f"{sc.get('name', '')} · {it.get('desc', p['row'])}：" + fmt.format(*args))
+        super().__init__("小数箱数没拼成整箱，不生成订单：\n" + "\n".join(lines))
+
+
+def check_fractions(results):
+    """配货结果 [(星期, scheda, plan)] 里有小数箱数问题 → 抛 FractionError（最后一道关，界面上点配货前已经先挡过）"""
+    bad = [(sc, p) for _d, sc, plan in results for p in fraction_problems(sc, plan)]
+    if bad:
+        raise FractionError(bad)
+
+
 def plan_supplier(scheda, demand, fill=None, stores=None, colli=None, mode="auto", picks=None):
     """
     一个供应商的配货方案。
@@ -2315,7 +2413,7 @@ def read_colli(sc, path, sids=None):
     """
     订单文件 / 工作副本里各门店页 Colli 列的箱数 → {门店号: {SCHEDA 行号: 箱数}}（空 = 0）。
     sids：只读这几家店（BMS 文件里没凑单的门店页是清空的，不能当 0 读回来）；文件里没有那一页的门店不出现。
-    写错的格子（文字、负数、小数）→ 那一格记 None
+    写错的格子（文字、负数）→ 那一格记 None；小数照读（凑 BMS 拼箱，能不能用由 fraction_problems 判断）
     """
     from openpyxl import load_workbook
     wb = load_workbook(path, read_only=True, data_only=True)
@@ -2355,7 +2453,10 @@ def _box_value(v):
         f = float(str(v).strip().replace(",", ".")) if isinstance(v, str) else float(v)
     except (TypeError, ValueError):
         return None
-    return int(f) if f >= 0 and f == int(f) else None
+    if f < 0:
+        return None
+    # 小数照读（凑 BMS 的门店可以填 0.5 这种，2026-12-03）；能不能用由 fraction_problems 判断
+    return int(f) if f == int(f) else round(f, 4)
 
 
 def _int_keys(d):
@@ -2810,6 +2911,7 @@ def allocate(calc, colli, fill, out_root, log=print, date_tag=None, edited=None,
         if plan["bms"]:
             parts.append(f"BMS:{status_text(BMS, plan['bms']['status'])}")
         log(f"{sc['name']}：" + ("，".join(parts) if parts else "都不用订"))
+    check_fractions(results)
     progress(0, "done", f"{len(todo)} / {len(todo)}", "", 40.0)
     os.makedirs(out_root, exist_ok=True)
     written = write_plans(results, out_root, date_tag,
@@ -2841,6 +2943,7 @@ def reallocate_one(calc, colli, fill, result, index, mode, edited=None, log=prin
     """
     day, sc, _old = result["results"][index]
     plan = plan_supplier(sc, calc["demand"], fill, calc["stores"], colli.get(sc["path"], {}), mode, picks=picks)
+    check_fractions([(day, sc, plan)])
     keep = []
     for w in result["written"]:
         if written_source(w, result) == sc["path"]:
