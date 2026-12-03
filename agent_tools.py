@@ -400,7 +400,8 @@ def bms_split_detail(ctx, args):
                     "分货单": {B.STORE_NAMES[s]: n for s, n in x["planned"].items()}, "到了": x["A"],
                     "建议": {B.STORE_NAMES[s]: n for s, n in x["alloc"].items() if n}, "留 BMS": x["bms"],
                     "已调拨": {B.STORE_NAMES[s]: n for s, n in x["done"].items()},
-                    "提示": [f for _lv, f in x["flags"]]} for x in lines[: int(args.get("limit") or 60)]]}
+                    "提示": [f for _lv, f in x["flags"]],
+                    "疑似换条码": (x.get("swap") or {}).get("desc")} for x in lines[: int(args.get("limit") or 60)]]}
 
 
 def build_tools():

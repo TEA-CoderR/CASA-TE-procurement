@@ -2045,3 +2045,97 @@ def bms_split_export(settings, task, path, actor=None, via="desktop"):
             pass
         raise RuntimeError(tr("导出的文件和程序的分配对不上，已删掉：{0}", "；".join(problems[:3])))
     return path
+
+
+def bms_split_manual_add(settings, receipt, plan, supplier="", actor=None, via="desktop", path=None):
+    """
+    手动分货（用户 2026-12-03：程序对不上入库记录 / 分货单时，自己上传）：入库记录文件（CARICO 模板）+ 分货单（订单文件）。
+    先读一遍两个文件（读不了就报错、不记），记在这台电脑上（bms_split_manual.json），刷新后和自动的单一起显示 → 单号
+    """
+    import bms_split as B
+    a = B.read_receipt(receipt, supplier)
+    pl = B.read_plan(plan)
+    if not pl["items"]:
+        raise RuntimeError(tr("分货单里读不到商品（要有门店页 FOIANO / MARLIA…、GRIGLIA PER TUTTI PDV，或门店名做列名的表）"))
+    data = B.load_manual(path)
+    tid = B.add_upload(data, receipt, plan, supplier or a["supplier"], by=actor or "")
+    B.save_manual(data, path)
+    audit(actor or settings.get("user_name") or "", via, "bms_split_manual_add",
+          {"receipt": receipt, "plan": plan, "supplier": supplier or a["supplier"]},
+          {"id": tid, "lines": len(a["lines"]), "pcs": sum(x["qty"] for x in a["lines"]), "plan_items": len(pl["items"])})
+    return tid
+
+
+def bms_split_manual_remove(settings, task_id, actor=None, via="desktop", path=None):
+    """删掉一张手动分货（只删这台电脑上的记录，不动文件）"""
+    import bms_split as B
+    data = B.load_manual(path)
+    n = len(data["uploads"])
+    data["uploads"] = [u for u in data["uploads"] if u.get("id") != task_id]
+    B.save_manual(data, path)
+    audit(actor or settings.get("user_name") or "", via, "bms_split_manual_remove", {"id": task_id},
+          {"removed": n - len(data["uploads"])})
+    return n - len(data["uploads"])
+
+
+def bms_split_set_plan(settings, task, plan, actor=None, via="desktop", path=None):
+    """一张单换一个分货单（自动找的不对时）：先读一遍，读得到商品才记 → read_plan 的结果；plan=None 恢复自动找的"""
+    import bms_split as B
+    pl = None
+    if plan:
+        pl = B.read_plan(plan)
+        if not pl["items"]:
+            raise RuntimeError(tr("分货单里读不到商品（要有门店页 FOIANO / MARLIA…、GRIGLIA PER TUTTI PDV，或门店名做列名的表）"))
+    data = B.load_manual(path)
+    if task["order"].get("manual"):
+        u = next((u for u in data["uploads"] if u.get("id") == task["id"]), None)
+        if u is not None and plan:
+            u["plan"] = plan
+    elif plan:
+        data["plans"][str(task["id"])] = plan
+    else:
+        data["plans"].pop(str(task["id"]), None)
+    B.save_manual(data, path)
+    audit(actor or settings.get("user_name") or "", via, "bms_split_set_plan",
+          {"order": task["id"], "supplier": task["order"].get("supplier"), "plan": plan},
+          {"plan_items": len(pl["items"]) if pl else None})
+    return pl
+
+
+def bms_split_link(settings, task, key, yes, actor=None, via="desktop", path=None):
+    """
+    疑似换条码：人确认「是同一商品」（yes=True）/「不是同一商品」。记在这台电脑上（bms_split_links.json），
+    以后的单子这个新编号 / 条码也按原商品认。不改数据库（程序只读）；要关联的新条码用 bms_split_export_links 导出给人去录
+    """
+    import bms_split as B
+    ln = next(x for x in task["lines"] if x["key"] == key)
+    sw = ln.get("swap")
+    if not sw:
+        raise RuntimeError(tr("这一行没有疑似换条码"))
+    links = B.load_links(path)
+    B.set_link(links, ln, sw, yes, supplier=task["order"].get("supplier") or "", by=actor or "")
+    B.save_links(links, path)
+    audit(actor or settings.get("user_name") or "", via, "bms_split_link",
+          {"order": task["id"], "new": B.link_id(ln), "old": sw.get("code") or sw.get("ean"), "yes": bool(yes)}, None)
+    return links
+
+
+def bms_split_unlink(settings, task, key, actor=None, via="desktop", path=None):
+    """取消「是同一商品」：这个商品下面换了条码到的那几行回到订单外商品"""
+    import bms_split as B
+    ln = next(x for x in task["lines"] if x["key"] == key)
+    links = B.load_links(path)
+    ids = [sw["id"] for sw in ln.get("swap_in") or ()]
+    for lid in ids:
+        B.unset_link(links, lid)
+    B.save_links(links, path)
+    audit(actor or settings.get("user_name") or "", via, "bms_split_unlink", {"order": task["id"], "ids": ids}, None)
+    return links
+
+
+def bms_split_export_links(settings, out, actor=None, via="desktop", path=None):
+    """确认过的换条码 → Excel（给负责录数据的人在管理系统里关联新条码）→ 几条"""
+    import bms_split as B
+    n = B.export_links(B.load_links(path), out)
+    audit(actor or settings.get("user_name") or "", via, "bms_split_export_links", {"path": out}, {"rows": n})
+    return n

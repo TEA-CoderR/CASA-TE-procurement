@@ -82,6 +82,9 @@ class BmsSplitPage:
             "BMS 到了货，程序把入库单对到订单文件（分货单），算好每家店分几件：照分货单分；少到的按比例、整箱优先；"
             "多到的按各店订的比例加；供应商换的款先补原款没到的店。要人看的标出来，确认后导出门店分货清单。"
             "只读数据库，改的件数记在这台电脑上"))
+        self.b_manual = self.hero.add(button(tr("手动分货"), self._manual, tip=tr(
+            "程序对不上入库记录或分货单时用：选入库记录文件（管理系统导出的 CARICO：商品编号 / 商品条码 / 商家编码 / "
+            "商品名称 / 入货价格 / 数量）和分货单（订单文件），照同样的规则算每家店分几件")))
         self.b_refresh = self.hero.add(button(tr("刷新"), lambda: self.refresh(), primary=True,
                                               tip=tr("重新读订单跟踪、BMS 入库 / 调拨记录和订单文件")))
         lay.addWidget(self.hero)
@@ -139,14 +142,24 @@ class BmsSplitPage:
         self.b_reset = button(tr("恢复程序建议"), self._reset, tip=tr("去掉这张单上手改的件数和确认，回到程序算的"))
         self.b_export = button(tr("导出门店分货清单"), self._export, primary=True,
                                tip=tr("意大利文 Excel：总表（拣货用）+ 每家店一页；存好后逐行和程序的分配核对，对不上就不留文件"))
-        for b in (self.b_file, self.b_reset, self.b_export):
+        from page_kit import more_menu
+        self.b_more, self.acts = more_menu([
+            (tr("更换分货单"), self._change_plan, tr("程序找的订单文件不对：自己选这张单的分货单（只记在这台电脑上）")),
+            (tr("恢复自动找的分货单"), self._auto_plan, tr("去掉手动换的分货单，回到程序按供应商和日期找的")),
+            (tr("删除这张手动分货"), self._remove_manual, tr("只删这台电脑上的记录，不动文件")),
+            None,
+            (tr("导出要关联的新条码"), self._export_links,
+             tr("确认过「是同一商品」的换条码汇总成 Excel，给负责录数据的人在管理系统里把新条码关联到原商品（程序只读数据库，不自己加）")),
+        ])
+        for b in (self.b_file, self.b_reset, self.b_more, self.b_export):
             head.addWidget(b, 0, Qt.AlignTop)
         right.v.addLayout(head)
 
         bar = QHBoxLayout()
         bar.setSpacing(8)
-        self.seg = Seg([("all", tr("全部商品")), ("review", tr("要你看的")), ("diff", tr("和分货单不一样"))],
-                       self.view)
+        self.seg = Seg([("all", tr("全部商品")), ("review", tr("要你看的")), ("diff", tr("和分货单不一样")),
+                        ("swap", tr("疑似换条码"))], self.view,
+                       tip=tr("疑似换条码：到货的商品认不出来，但和订了没到的商品名称很像 / 供应商货号一样，可能是换了条码"))
         self.seg.changed.connect(self._set_view)
         bar.addWidget(self.seg)
         self.search = QLineEdit()
@@ -156,9 +169,18 @@ class BmsSplitPage:
         self.search.textChanged.connect(lambda _t: self.ctl.render())
         bar.addWidget(self.search)
         bar.addStretch()
+        self.b_same = button(tr("是同一商品"), lambda: self._swap(True), tip=tr(
+            "选中的疑似换条码：到的就是订的那个商品，只是换了条码 → 按原商品照分货单分；以后的单子也这样认（记在这台电脑上）"))
+        self.b_notsame = button(tr("不是同一商品"), lambda: self._swap(False), tip=tr(
+            "选中的疑似换条码：不是同一个商品（例如换了颜色 / 尺寸）→ 照订单外商品分，以后不再标"))
+        self.b_unlink = button(tr("取消关联"), self._unlink, tip=tr("选中的商品：去掉「是同一商品」，换了条码到的那几件回到订单外商品"))
         self.b_ack = button(tr("确认选中商品"), self._ack,
                             tip=tr("核对过了：这几行的少到 / 多到 / 换款提示不再算要看的（红字核对后也能确认）"))
-        bar.addWidget(self.b_ack)
+        for b in (self.b_same, self.b_notsame, self.b_unlink, self.b_ack):
+            bar.addWidget(b)
+        self.b_same.hide()
+        self.b_notsame.hide()
+        self.b_unlink.hide()
         self.count = QLabel("")
         self.count.setObjectName("Faint")
         bar.addWidget(self.count)
@@ -167,13 +189,14 @@ class BmsSplitPage:
         self.t = self.ui.make_table([tr(h) for h in LINE_HEADS],
                                     numeric_cols=tuple(range(3, C_DONE + 1)))
         self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        for c, wd in enumerate([170, 118, 84, 52, 56, 56] + [104] * 5 + [64, 70, 260]):
+        for c, wd in enumerate([170, 118, 100, 52, 56, 56] + [104] * 5 + [64, 70, 260]):
             self.t.setColumnWidth(c, wd)
         self.t.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.t.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
         for s_i in range(5):
             StepperDelegate.install(self.t, C_STORE0 + s_i, on_step=self._stepped)
         self.t.itemChanged.connect(self._typed)
+        self.t.itemSelectionChanged.connect(self._sel_changed)
         # 商品名左边小图（用户 12-03「BMS 分货列表没有图片什么都看不到」）：只画看得见的行、后台下载、本机缓存；设置里关了图片就不加
         self.thumbs = _add_thumbs(self.t, self.settings)
         self.ctl = TableSortFilter(self.t, lambda: len(self._lines()), self._text, self._fill,
@@ -250,7 +273,8 @@ class BmsSplitPage:
         self.res = res
         self.tasks = res["tasks"]
         self.edits = B.load_edits()
-        keep = self.cur["id"] if self.cur else None
+        keep = getattr(self, "_pending_pick", None) or (self.cur["id"] if self.cur else None)
+        self._pending_pick = None
         self._paint_kpis()
         self.ctl_t.render()
         row = next((k for k, i in enumerate(self.ctl_t.visible) if self.tasks[i]["id"] == keep), 0 if self.tasks else None)
@@ -339,8 +363,13 @@ class BmsSplitPage:
     def _show(self, t):
         self.cur = t
         on = t is not None
-        for b in (self.b_file, self.b_reset, self.b_export, self.b_ack):
+        for b in (self.b_file, self.b_reset, self.b_export, self.b_ack, self.b_more):
             b.setEnabled(on)
+        self._sel_changed()
+        if on:
+            man = bool(t["order"].get("manual"))
+            self.acts[tr("删除这张手动分货")].setEnabled(man)
+            self.acts[tr("恢复自动找的分货单")].setEnabled(not man and t["order"].get("file_how") == "manual")
         if not on:
             self.d_title.setText(tr("选一张单"))
             self.d_sub.setText(tr("左边选一张到了货的 BMS 单"))
@@ -354,7 +383,7 @@ class BmsSplitPage:
         t = self.cur
         o = t["order"]
         self.d_title.setText(f"{o['supplier']} · {tr(B.STATE_TEXT[t['state']])}")
-        how = {"manual": tr("手动指定的订单文件"), "program": tr("程序生成的订单文件"), "auto": tr("按供应商和日期找到的订单文件"),
+        how = {"manual": tr("手动分货：上传的入库记录 + 分货单") if o.get("manual") else tr("手动指定的订单文件"), "program": tr("程序生成的订单文件"), "auto": tr("按供应商和日期找到的订单文件"),
                "folder": tr("06 文件夹里的订单文件（订单跟踪里没有这张单）")}.get(o.get("file_how"), "")
         inv = "、".join(f"{a['date']:%d/%m}" + (f" · {a['invoice']}" if a.get("invoice") else "") for a in t["arrivals"])
         per = " · ".join(f"{B.STORE_SHORT[s]} {n:,}" for s, n in t["per_store"].items() if n)
@@ -383,6 +412,8 @@ class BmsSplitPage:
             return True
         if self.view == "diff" and x["alloc"] == {s: n for s, n in x["planned"].items()} and not x["bms"]:
             return True
+        if self.view == "swap" and not (x.get("swap") or x.get("swap_from") or x.get("swap_in")):
+            return True
         q = self.search.text().strip().lower()
         return bool(q) and q not in f"{x['desc']} {x['ean']} {x['code']} {x['sup_code']}".lower()
 
@@ -393,7 +424,9 @@ class BmsSplitPage:
         if c == 1:
             return x["ean"] or x["code"]
         if c == 2:
-            return tr(B.KIND_TEXT[x["kind"]])
+            if x.get("swap"):
+                return tr("疑似换条码")
+            return tr(B.KIND_TEXT[x["kind"]]) + (tr("（换了条码）") if x.get("swap_in") else "")
         if c == 3:
             return str(x["pack"]) if x["pack"] > 1 else ""
         if c == 4:
@@ -450,7 +483,7 @@ class BmsSplitPage:
                 it.setForeground(QColor(T("err" if lv == B.BLOCK else "warn")))
         it = t.item(k, 2)
         if it is not None:
-            it.setForeground(QColor(T(KIND_TONE[x["kind"]])))
+            it.setForeground(QColor(T("warn" if x.get("swap") else KIND_TONE[x["kind"]])))
             tip = [f for _lv, f in x["flags"]]
             if x["acked"]:
                 tip.append(tr("已确认") + (f" · {x['by']}" if x["by"] else ""))
@@ -611,6 +644,134 @@ class BmsSplitPage:
         self.win.log(tr("BMS 分货：导出 {0}（{1}）", os.path.basename(path), t["order"]["supplier"]))
         open_file(self.win, path)
 
+    # ------------------------------------------------------------------ 疑似换条码
+    def _sel_lines(self):
+        rows = sorted({i.row() for i in self.t.selectionModel().selectedRows()}) if self.t.selectionModel() else []
+        return [x for x in (self._cell_line(r) for r in rows) if x is not None]
+
+    def _sel_changed(self):
+        xs = self._sel_lines() if self.cur else []
+        sw = any(x.get("swap") for x in xs)
+        self.b_same.setVisible(sw)
+        self.b_notsame.setVisible(sw)
+        self.b_unlink.setVisible(any(x.get("swap_in") for x in xs))
+
+    def _swap(self, yes):
+        import commands as C
+        xs = [x for x in self._sel_lines() if x.get("swap")]
+        if not xs:
+            self.win.show_toast(tr("先在表格里选中标着「疑似换条码」的商品"))
+            return
+        if yes:
+            msg = "\n".join(f"· {x['desc']}  →  {x['swap']['desc']}" for x in xs[:10])
+            if QMessageBox.question(self.win, tr("是同一商品"), tr(
+                    "确认到的就是订的商品（换了条码）？按原商品照分货单分，以后的单子这个新条码也这样认（只记在这台电脑上，"
+                    "不改数据库；新条码要在管理系统里关联，可以「导出要关联的新条码」）：\n{0}", msg)) != QMessageBox.Yes:
+                return
+        try:
+            for x in xs:
+                C.bms_split_link(self.settings, self.cur, x["key"], yes, actor=self._me())
+        except Exception as e:
+            QMessageBox.warning(self.win, tr("BMS 分货"), str(e))
+            return
+        self._rebuild_cur()
+        self.win.show_toast(tr("已记下 {0} 个：是同一商品", len(xs)) if yes else tr("已记下 {0} 个：不是同一商品", len(xs)))
+
+    def _unlink(self):
+        import commands as C
+        xs = [x for x in self._sel_lines() if x.get("swap_in")]
+        if not xs:
+            return
+        for x in xs:
+            C.bms_split_unlink(self.settings, self.cur, x["key"], actor=self._me())
+        self._rebuild_cur()
+        self.win.show_toast(tr("已取消 {0} 个商品的换条码关联", len(xs)))
+
+    def _rebuild_cur(self):
+        """改了换条码确认以后只重算这一张（不重读数据库）"""
+        if not self.cur or not self.res:
+            return
+        t = B.rebuild(self.cur, self.res.get("ctx") or {}, self.edits, B.load_links())
+        k = next(i for i, x in enumerate(self.tasks) if x["id"] == self.cur["id"])
+        self.tasks[k] = t
+        self.cur = t
+        self._after_change()
+        self._sel_changed()
+
+    def _export_links(self):
+        from erp_widgets import open_file
+        import commands as C
+        if not B.load_links()["yes"]:
+            self.win.show_toast(tr("还没有确认过「是同一商品」的换条码"))
+            return
+        cfg = self.settings.setdefault("bms_split", {})
+        d = cfg.get("export_dir") or os.path.expanduser("~")
+        path, _f = QFileDialog.getSaveFileName(self.win, tr("导出要关联的新条码"),
+                                               os.path.join(d, f"Nuovi_EAN_BMS_{date.today():%d%m}.xlsx"), "Excel (*.xlsx)")
+        if not path:
+            return
+        try:
+            n = C.bms_split_export_links(self.settings, path, actor=self._me())
+        except Exception as e:
+            QMessageBox.warning(self.win, tr("导出要关联的新条码"), str(e))
+            return
+        self.win.log(tr("BMS 分货：导出要关联的新条码 {0} 条 → {1}", n, os.path.basename(path)))
+        open_file(self.win, path)
+
+    # ------------------------------------------------------------------ 手动分货 / 换分货单
+    def _pick_file(self, title, key):
+        cfg = self.settings.setdefault("bms_split", {})
+        path, _f = QFileDialog.getOpenFileName(self.win, title, cfg.get(key) or os.path.expanduser("~"),
+                                               "Excel (*.xlsx *.xlsm)")
+        if path:
+            cfg[key] = os.path.dirname(path)
+        return path
+
+    def _manual(self):
+        dlg = ManualDialog(self.win, self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        self.win.log(tr("BMS 分货：手动分货 {0}", dlg.result_id))
+        self._pending_pick = dlg.result_id
+        self.refresh()
+
+    def _change_plan(self):
+        from erp_widgets import BusyDialog
+        import commands as C
+        t = self.cur
+        if not t:
+            return
+        path = self._pick_file(tr("选这张单的分货单（订单文件）"), "plan_dir")
+        if not path:
+            return
+        _pl, err = BusyDialog.run(self.win, tr("更换分货单"), tr("正在读分货单"),
+                                  lambda: C.bms_split_set_plan(self.settings, t, path, actor=self._me()))
+        if err:
+            QMessageBox.warning(self.win, tr("更换分货单"), str(err))
+            return
+        self._pending_pick = t["id"]
+        self.refresh()
+
+    def _auto_plan(self):
+        import commands as C
+        t = self.cur
+        if t:
+            C.bms_split_set_plan(self.settings, t, None, actor=self._me())
+            self._pending_pick = t["id"]
+            self.refresh()
+
+    def _remove_manual(self):
+        import commands as C
+        t = self.cur
+        if not t or not t["order"].get("manual"):
+            return
+        if QMessageBox.question(self.win, tr("删除这张手动分货"), tr(
+                "删除 {0} 这张手动分货？（只删这台电脑上的记录，入库记录和分货单文件不动）", t["order"]["supplier"])) \
+                != QMessageBox.Yes:
+            return
+        C.bms_split_manual_remove(self.settings, t["id"], actor=self._me())
+        self.refresh()
+
     def _show_unmatched(self):
         if not self.res:
             return
@@ -674,3 +835,73 @@ class UnmatchedDialog(QDialog):
     def _fill(self, i, k):
         from main import table_set_row
         table_set_row(self.t, k, [self._text(i, c) for c in range(5)])
+
+
+class ManualDialog(QDialog):
+    """手动分货：入库记录文件 + 分货单 + 供应商名 → 先读一遍两个文件，读得到才记下来"""
+
+    def __init__(self, win, page):
+        super().__init__(win)
+        from erp_widgets import fit_to_screen
+        from page_kit import button
+        from PySide6.QtWidgets import QGridLayout
+        self.setObjectName("Dialog")
+        self.setWindowTitle(tr("手动分货"))
+        self.page, self.result_id = page, None
+        v = QVBoxLayout(self)
+        v.setContentsMargins(20, 16, 20, 16)
+        v.setSpacing(12)
+        g = QGridLayout()
+        g.setHorizontalSpacing(8)
+        g.setVerticalSpacing(10)
+        self.e_rc, self.e_plan, self.e_sup = QLineEdit(), QLineEdit(), QLineEdit()
+        for e in (self.e_rc, self.e_plan):
+            e.setReadOnly(True)
+            e.setMinimumWidth(360)
+        rows = [(tr("入库记录") + "  ⓘ", self.e_rc, tr("管理系统导出的入库记录（CARICO）：要有「商品编号」或「商品条码」，和「数量」；"
+                                                    "商家编码、商品名称、入货价格有就一起读"), "rc"),
+                (tr("分货单") + "  ⓘ", self.e_plan, tr("这批货的订单文件：门店页 FOIANO / MARLIA…、GRIGLIA PER TUTTI PDV，"
+                                                   "或门店名做列名的表都能读"), "plan"),
+                (tr("供应商"), self.e_sup, tr("显示在左边列表里的名字；默认按入库记录的文件名猜"), None)]
+        for r, (lab, e, tip, key) in enumerate(rows):
+            l = QLabel(lab)
+            l.setToolTip(tip)
+            e.setToolTip(tip)
+            g.addWidget(l, r, 0)
+            g.addWidget(e, r, 1)
+            if key:
+                g.addWidget(button(tr("选择文件"), lambda k=key: self._pick(k)), r, 2)
+        v.addLayout(g)
+        h = QHBoxLayout()
+        h.addStretch()
+        h.addWidget(button(tr("取消"), self.reject))
+        self.b_ok = button(tr("开始分货"), self._go, primary=True)
+        self.b_ok.setEnabled(False)
+        h.addWidget(self.b_ok)
+        v.addLayout(h)
+        fit_to_screen(self)
+
+    def _pick(self, key):
+        if key == "rc":
+            p = self.page._pick_file(tr("选入库记录文件"), "receipt_dir")
+            if p:
+                self.e_rc.setText(p)
+                if not self.e_sup.text().strip():
+                    self.e_sup.setText(B.receipt_supplier(p))
+        else:
+            p = self.page._pick_file(tr("选分货单（订单文件）"), "plan_dir")
+            if p:
+                self.e_plan.setText(p)
+        self.b_ok.setEnabled(bool(self.e_rc.text() and self.e_plan.text()))
+
+    def _go(self):
+        from erp_widgets import BusyDialog
+        import commands as C
+        rc, pl, sup = self.e_rc.text(), self.e_plan.text(), self.e_sup.text().strip()
+        tid, err = BusyDialog.run(self, tr("手动分货"), tr("正在读入库记录和分货单"),
+                                  lambda: C.bms_split_manual_add(self.page.settings, rc, pl, sup, actor=self.page._me()))
+        if err:
+            QMessageBox.warning(self, tr("手动分货"), str(err))
+            return
+        self.result_id = tid
+        self.accept()

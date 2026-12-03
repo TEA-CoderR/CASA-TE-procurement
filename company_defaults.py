@@ -4,7 +4,7 @@
 """
 import json
 
-COMPANY_DEFAULTS_VER = 40          # v3.3.45 发布时同步
+COMPANY_DEFAULTS_VER = 41          # v3.3.46 发布时同步
 
 COMPANY_DEFAULTS = json.loads(r'''
 {
@@ -66,11 +66,12 @@ COMPANY_DEFAULTS = json.loads(r'''
    13
   ],
   "lines_columns_ver": 1,
+  "lines_thumb_w": 1,
   "lines_widths": {
-   "0": 170,
+   "0": 459,
    "1": 0,
    "10": 104,
-   "11": 67,
+   "11": 71,
    "12": 0,
    "13": 0,
    "2": 92,
@@ -898,7 +899,30 @@ COMPANY_DEFAULTS = json.loads(r'''
   },
   "history_cols_hidden": [],
   "history_cols_hidden_ver": 1,
-  "history_columns_ver": 1
+  "history_columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7,
+   8
+  ],
+  "history_columns_ver": 1,
+  "history_thumb_w": 1,
+  "history_widths": {
+   "0": 130,
+   "1": 90,
+   "2": 110,
+   "3": 408,
+   "4": 120,
+   "5": 140,
+   "6": 160,
+   "7": 160,
+   "8": 80
+  }
  },
  "history_keep_days": 180,
  "image_size": "m",
@@ -1150,7 +1174,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "list_columns_ver": 1,
   "list_widths": {
    "0": 120,
-   "1": 2692,
+   "1": 2988,
    "2": 134,
    "3": 130,
    "4": 56,
