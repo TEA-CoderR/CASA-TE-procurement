@@ -705,7 +705,7 @@ class DetailWindow(ToolWindow):
         self._filling = False
         self._shown = 0
         self.cur_di = None
-        self._view = None             # (选中的行, 正在看的别的门店)：详情栏点了各店库存里的别的门店（只是看）
+        self._drawer_view = None             # (选中的行, 正在看的别的门店)：详情栏点了各店库存里的别的门店（只是看）
         self._view_sid = None         # 详情栏现在显示的是哪家店
         self._loading = False         # 正在分批填表（填完前不筛选、不排序）
         self._load_token = 0
@@ -1335,8 +1335,8 @@ class DetailWindow(ToolWindow):
         if di is None:
             return
         self.cur_di = di
-        v = self._view if (self._view and self._view[0] == di) else None   # 换了一行 → 回到那一行的门店
-        self._view = v
+        v = self._drawer_view if (self._drawer_view and self._drawer_view[0] == di) else None   # 换了一行 → 回到那一行的门店
+        self._drawer_view = v
         self._render_drawer(di, v[1] if v else None)
 
     def _pick_store(self, osid):
@@ -1344,8 +1344,8 @@ class DetailWindow(ToolWindow):
         if self.cur_di is None or not (0 <= self.cur_di < len(self.detail)):
             return
         home = self.detail[self.cur_di][2]
-        self._view = None if osid in (None, home) else (self.cur_di, osid)
-        self._render_drawer(self.cur_di, self._view[1] if self._view else None)
+        self._drawer_view = None if osid in (None, home) else (self.cur_di, osid)
+        self._render_drawer(self.cur_di, self._drawer_view[1] if self._drawer_view else None)
 
     def _render_drawer(self, di, view_sid=None):
         """画详情栏：di = 表格里选中的行；view_sid = 要看的别的门店（None = 这一行的门店）"""
@@ -1546,7 +1546,7 @@ class DetailWindow(ToolWindow):
         self.f_sup.blockSignals(False)
         self.setWindowTitle(tr("订货明细 — {0} 家供应商 · {1} 家门店", len(calc["schede"]), len(stores)))
         self._di_index = None
-        self._view = None
+        self._drawer_view = None
 
         self.detail = []
         import reorder_service as _R

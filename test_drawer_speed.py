@@ -98,3 +98,15 @@ def test_bms_stock_value():
     assert bms_stock({"gia_all": [24, 1, 2, 3, 4, 5]}) == 24.0
     assert bms_stock({"gia_all": [None, 1]}) == 0.0
     assert bms_stock({}) is None and bms_stock(None) is None
+
+
+def test_store_pick_does_not_touch_sheet_or_list_view():
+    """2026-12-03 真实数据试出来的：「正在看哪家店」以前和「订单表 / 列表」用了同一个名字 self._view，
+    载入 / 选一行后订单表看法丢了（从起订量检查点进来不跳到那家供应商）"""
+    import inspect
+    import store_detail_window as SW
+    src = inspect.getsource(SW.DetailWindow)
+    for fn in (SW.DetailWindow._select_row, SW.DetailWindow._pick_store, SW.DetailWindow.load):
+        body = inspect.getsource(fn)
+        assert "self._view =" not in body and "self._view if" not in body
+    assert "self._drawer_view = None" in src

@@ -483,8 +483,9 @@ class ItemDrawer(QScrollArea):
             empty = (inv is None or inv <= 0) and not on
             _css(row, f"QFrame {{ background:{T('accent_soft')}; border-radius:8px; }}" if me else
                  "QFrame { background:transparent; }")
-            col = ("#CFE0FF" if dark else T("accent")) if (me or home) else (T("faint") if empty else T("text"))
-            wt = "font-weight:600;" if me or home else ""
+            # 只有正在看的那家蓝字加粗有底色；本店没在看时只写「本店」两个字，颜色照普通行（第一眼分得清，2026-12-03 真实数据试过）
+            col = ("#CFE0FF" if dark else T("accent")) if me else (T("faint") if empty else T("text"))
+            wt = "font-weight:600;" if me else ""
             parts = [tr("数据库没有") if inv is None else f"{inv:g} " + tr("件")]
             if home:
                 parts.append(tr("本店"))
@@ -496,7 +497,7 @@ class ItemDrawer(QScrollArea):
             _css(n_, f"background:transparent; font-size:12px; color:{col}; {wt}")
             r_.setText(" · ".join(parts))
             _css(r_, f"background:transparent; font-family:'{NUM_FONT}'; font-size:12px; "
-                     f"color:{col if me or home else (T('faint') if empty else T('head'))}; {wt}")
+                     f"color:{col if me else (T('faint') if empty else T('head'))}; {wt}")
             tip = tr("够卖 {0} 天", days) if inv and inv > 0 and days else ""
             can = bool(on_pick) and key is not None and not me
             row.pick = (lambda k_=key: on_pick(k_)) if can else None
