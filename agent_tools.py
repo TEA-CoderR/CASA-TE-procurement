@@ -139,7 +139,7 @@ def store_lines(ctx, args):
 def store_set_boxes(ctx, args):
     calc = _calc(ctx, args["kind"])
     sid = _store_id(args["store"])
-    old = C.store_set_boxes(calc, args["supplier"], sid, int(args["row"]), int(args["boxes"]))
+    old = C.store_set_boxes(calc, args["supplier"], sid, int(args["row"]), float(args["boxes"]))
     _hook(ctx, "computed", args["kind"], calc)
     return f"已改：{args['supplier']} · 门店 {sid} · 第 {args['row']} 行 {old} → {int(args['boxes'])} 箱（生成订单时才写文件）"
 

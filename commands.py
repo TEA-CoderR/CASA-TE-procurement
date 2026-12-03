@@ -1795,6 +1795,9 @@ def store_set_boxes(calc, supplier, store, row, boxes):
     sc = _find_scheda(calc, supplier)
     colli = calc["_ui"]["colli"].setdefault(sc["path"], {}).setdefault(int(store), {})
     old = colli.get(row, 0)
+    if not float(boxes).is_integer():
+        # 2026-12-03 用户：小数箱数只有人手能填（凑 BMS 拼箱），程序任何时候都不填小数
+        raise ValueError(tr("箱数要是整数：小数箱数只能在订货明细里人手填"))
     colli[row] = max(0, int(boxes))
     calc.setdefault("_edited", set()).add((sc["path"], int(store), row))
     return old

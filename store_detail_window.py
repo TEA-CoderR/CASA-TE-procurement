@@ -1347,12 +1347,72 @@ class DetailWindow(ToolWindow):
         self._render_drawer(di, v[1] if v else None)
 
     def _pick_store(self, osid):
-        """详情栏各店库存里点了一家店：详情栏换成那家店的这个商品（只是看：不改订货箱数、不换门店区域、表格选中的行不变）"""
+        """
+        详情栏各店库存里点了一家店（2026-12-03 用户第 2 次：左边列表也切到那家店的同一个商品，好直接改那家店的箱数、
+        核对凑 BMS 的小数加起来是不是整箱）：门店按钮换成那家店（选的是「全部门店」就不换）、选中那一行，详情栏跟着换。
+        箱数一格都不改。这张订单没有那家店（没有那一行）→ 只在详情栏看那家店的数据（上面一条「正在看 … · 回到本店」）
+        """
         if self.cur_di is None or not (0 <= self.cur_di < len(self.detail)):
             return
-        home = self.detail[self.cur_di][2]
-        self._drawer_view = None if osid in (None, home) else (self.cur_di, osid)
-        self._render_drawer(self.cur_di, self._drawer_view[1] if self._drawer_view else None)
+        sc, it, home = self.detail[self.cur_di]
+        if osid in (None, home):
+            self._drawer_view = None
+            self._render_drawer(self.cur_di)
+            return
+        i = self._index_of(sc["path"], osid, it["row"])
+        if i is None or self._loading:
+            self._drawer_view = (self.cur_di, osid)
+            self._render_drawer(self.cur_di, osid)
+            self.flash(tr("还在载入，稍等一下") if i is not None else
+                       tr("这张订单没有 {0}，只能看这家店的数据", S.STORE_SHEETS.get(osid, osid)))
+            return
+        self.goto_row(i)
+
+    def _index_of(self, path, sid, row):
+        idx = getattr(self, "_di_index", None)
+        if idx is None or len(idx) != len(self.detail):
+            idx = {(sc["path"], s_, it["row"]): k for k, (sc, it, s_) in enumerate(self.detail)}
+            self._di_index = idx
+        return idx.get((path, sid, row))
+
+    def goto_row(self, i):
+        """列表切到第 i 行（明细里的序号）：门店按钮换成这一行的门店；被「看哪些 / 搜索 / 表头筛选」藏起来的就放开；选中、滚到中间"""
+        sc, it, sid = self.detail[i]
+        notes = []
+        btn = self.store_group.checkedButton()
+        if btn is not None and btn.property("sid") not in (None, ALL, sid):
+            for b in self.store_group.buttons():
+                if b.property("sid") == sid:
+                    b.setChecked(True)
+        sup = self.f_sup.currentData()
+        if sup not in (None, ALL) and sup != sc["path"]:
+            self.f_sup.blockSignals(True)
+            self.f_sup.setCurrentIndex(max(0, self.f_sup.findData(sc["path"])))
+            self.f_sup.blockSignals(False)
+        self._filter()
+        r = self.pos[i]
+        if self.table.isRowHidden(r) and self.f_view.currentData() != "all":
+            notes.append(self.f_view.currentText())
+            self.f_view.blockSignals(True)
+            self.f_view.setCurrentIndex(max(0, self.f_view.findData("all")))
+            self.f_view.blockSignals(False)
+            self._filter()
+        if self.table.isRowHidden(r) and self.f_text.text().strip():
+            notes.append(tr("搜索"))
+            self.f_text.blockSignals(True)
+            self.f_text.clear()
+            self.f_text.blockSignals(False)
+            self._filter()
+        if self.table.isRowHidden(r) and self.hf.active():
+            notes.append(tr("表头筛选"))
+            self.hf.clear()                       # 会重新筛选、表头的筛选标记也去掉
+        self._drawer_view = None
+        self.table.setCurrentCell(r, EDIT_COL)
+        self.table.scrollToItem(self.table.item(r, 0), QAbstractItemView.PositionAtCenter)
+        self._select_row(r)
+        name = S.STORE_SHEETS.get(sid, sid)
+        self.flash(tr("已切到 {0} 的这个商品，可以直接改箱数", name) +
+                   (tr("（这一行原来被「{0}」藏着，已放开）", "、".join(notes)) if notes else ""))
 
     def _render_drawer(self, di, view_sid=None):
         """画详情栏：di = 表格里选中的行；view_sid = 要看的别的门店（None = 这一行的门店）"""

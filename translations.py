@@ -5645,6 +5645,15 @@ TRANSLATIONS = {
     '手动分货：上传的入库记录 + 分货单': ('Manual distribution: uploaded receipt + distribution sheet', 'Distribuzione manuale: carico + piano caricati'),
     '分货单里读不到商品（要有门店页 FOIANO / MARLIA…、GRIGLIA PER TUTTI PDV，或门店名做列名的表）': ('No items found in the distribution sheet (it needs store sheets FOIANO / MARLIA…, GRIGLIA PER TUTTI PDV, or a table with store names as columns)', 'Nessun articolo nel piano di distribuzione (servono pagine negozio FOIANO / MARLIA…, GRIGLIA PER TUTTI PDV o una tabella con i negozi come colonne)'),
     '这一行没有疑似换条码': ('This row has no possible barcode change', 'Questa riga non ha un possibile cambio EAN'),
+    # 2026-12-03 A：详情栏点别的门店，左边列表也切过去
+    'BMS 仓库和五家门店的库存、这次订几箱；蓝底是详情栏正在显示的门店': ('Stock at the BMS warehouse and the five stores, and cases ordered this time; blue = the store shown in the panel', 'Giacenza del magazzino BMS e dei cinque negozi, colli ordinati questa volta; in blu il negozio mostrato nel pannello'),
+    '点一下切到 {0} 的这个商品（左边列表也跟着切，可以直接改箱数）': ('Click to switch to this item for {0} (the list on the left switches too, so you can change the cases)', 'Clicca per passare a questo articolo per {0} (anche l\'elenco a sinistra cambia, puoi modificare i colli)'),
+    '点别的门店：左边列表切到那家店的这个商品，可以直接改箱数': ('Click another store: the list on the left switches to this item for that store and you can change the cases', 'Clicca un altro negozio: l\'elenco a sinistra passa a questo articolo per quel negozio e puoi modificare i colli'),
+    '表头筛选': ('Column filter', 'Filtro colonna'),
+    '已切到 {0} 的这个商品，可以直接改箱数': ('Switched to this item for {0}, you can change the cases', 'Passato a questo articolo per {0}, puoi modificare i colli'),
+    '这张订单没有 {0}，只能看这家店的数据': ('{0} is not in this order, view only', '{0} non è in questo ordine, solo visualizzazione'),
+    '（这一行原来被「{0}」藏着，已放开）': (' (this row was hidden by "{0}", now shown)', ' (questa riga era nascosta da "{0}", ora è visibile)'),
+    '箱数要是整数：小数箱数只能在订货明细里人手填': ('Cases must be a whole number: fractional cases can only be entered by hand in the order detail', 'I colli devono essere un numero intero: i colli frazionati si inseriscono solo a mano nel dettaglio ordine'),
     # ==== A 新加的翻译写在这一行上面 ====
     # 2026-11-28 B：DETERSIVO 门店订货明细、修改分配显示供应商名称
     '门店订货明细': ('Store order detail', 'Dettaglio ordine PDV'),
