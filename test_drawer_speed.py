@@ -57,3 +57,56 @@ def test_no_image_does_not_touch_disk_again(tmp_path, monkeypatch):
     for _ in range(5):
         assert st.pixmap(e, 30, 1.0) is None
     assert calls["n"] == 0
+
+
+def test_drawer_bms_row_and_pick_store():
+    """2026-12-03：各店库存最上面一行 BMS；点别的门店回调门店键，正在看别的店时上面一条「正在看 … · 回到本店」"""
+    from item_drawer import ItemDrawer
+    d = ItemDrawer(350)
+    picked = []
+    rows = [("FOIANO", 3.0, "", 1, False, 1, False), ("MARLIA", 0.0, "", 1, True, 2, True),
+            ("S.FILIPPO", 0.0, "", 0, False, 3, False)]
+    d.show_viewing(None, "MARLIA")
+    d.show_stores(rows, 17.0, picked.append)
+    vis = [lb.text() for lb in d.findChildren(QLabel) if lb.isVisibleTo(d)]
+    assert "BMS" in vis and "17 件" in vis
+    assert not d.viewbar.isVisibleTo(d)
+    pool = d._store_pool
+    assert pool[1][0].pick is None                    # 正在看的那家点了没反应
+    pool[0][0].pick()
+    assert picked == [1]
+    # 换成看 FOIANO：FOIANO 高亮写「正在看」，MARLIA 还写「本店」、点了回去
+    back = []
+    d.show_viewing("FOIANO", "MARLIA", lambda: back.append(1))
+    rows2 = [("FOIANO", 3.0, "", 1, True, 1, False), ("MARLIA", 0.0, "", 1, False, 2, True),
+             ("S.FILIPPO", 0.0, "", 0, False, 3, False)]
+    d.show_stores(rows2, None, picked.append)
+    assert d.viewbar.isVisibleTo(d) and "FOIANO" in d.view_lbl.text()
+    assert "正在看" in pool[0][2].text() and "本店" in pool[1][2].text()
+    assert not d._bms_row.isVisibleTo(d)              # 没有 BMS 数据：不显示那一行
+    d.view_back.click()
+    assert back == [1]
+    pool[1][0].pick()
+    assert picked == [1, 2]
+    # 老的五项写法照样能用（检查门店订货清单）
+    d.show_stores([("FOIANO", 12.0, "30", 2, True)])
+    assert "本店" in pool[0][2].text()
+
+
+def test_bms_stock_value():
+    from store_detail_window import bms_stock
+    assert bms_stock({"gia_all": [24, 1, 2, 3, 4, 5]}) == 24.0
+    assert bms_stock({"gia_all": [None, 1]}) == 0.0
+    assert bms_stock({}) is None and bms_stock(None) is None
+
+
+def test_store_pick_does_not_touch_sheet_or_list_view():
+    """2026-12-03 真实数据试出来的：「正在看哪家店」以前和「订单表 / 列表」用了同一个名字 self._view，
+    载入 / 选一行后订单表看法丢了（从起订量检查点进来不跳到那家供应商）"""
+    import inspect
+    import store_detail_window as SW
+    src = inspect.getsource(SW.DetailWindow)
+    for fn in (SW.DetailWindow._select_row, SW.DetailWindow._pick_store, SW.DetailWindow.load):
+        body = inspect.getsource(fn)
+        assert "self._view =" not in body and "self._view if" not in body
+    assert "self._drawer_view = None" in src
