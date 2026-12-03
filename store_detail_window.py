@@ -68,7 +68,8 @@ _DEFAULT_HIDDEN = [0, 34, 14, 21, 23, 20, 19, 35, 24, 25, 26, 27, 28, 29, 30, 31
 
 def _edit_tip():
     return tr("点 − / ＋ 改 1 箱，双击直接输入，0 = 不订。像 Excel：选中一行直接打数字就是改这一行的箱数，回车跳到下一行；"
-              "选好几行按 Delete 清零，Ctrl+V 从 Excel 粘贴一列箱数，Ctrl+Z 撤销")
+              "选好几行按 Delete 清零，Ctrl+V 从 Excel 粘贴一列箱数，Ctrl+Z 撤销") + "\n" + \
+        tr("凑 BMS 的门店可以填小数（例如 0.5），几家店加起来要是整箱；没拼成整箱的标红，改好才能配货")
 
 
 def bms_stock(x):
@@ -85,7 +86,7 @@ def bms_stock(x):
 def parse_boxes(text):
     """
     从 Excel 复制来的一列箱数 → [箱数]（每行取第一格；空格子 = 0）。
-    有一格不是 0 或正整数就整个不要：抛 ValueError(第几行, 原文)，不粘半截
+    小数可以（凑 BMS 拼箱，2026-12-03）；有一格不是数字或是负数就整个不要：抛 ValueError(第几行, 原文)，不粘半截
     """
     lines = str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     while lines and not lines[-1].strip():
@@ -100,10 +101,16 @@ def parse_boxes(text):
             v = float(cell.replace(",", "."))
         except ValueError:
             raise ValueError(k + 1, cell)
-        if v < 0 or v != int(v):
+        if v < 0:
             raise ValueError(k + 1, cell)
-        out.append(int(v))
+        out.append(box_number(v))
     return out
+
+
+def box_number(v):
+    """输入的箱数 → 整数就是 int，小数留 3 位（凑 BMS 拼箱：0.5、0.25）"""
+    v = round(float(v), 3)
+    return int(v) if v == int(v) else v
 
 
 def big_boxes(n, pack, price, sugg):
@@ -1173,7 +1180,7 @@ class DetailWindow(ToolWindow):
             vals = parse_boxes(QApplication.clipboard().text())
         except ValueError as e:
             k, cell = e.args
-            self.flash(tr("第 {0} 行「{1}」不是箱数（要 0 或正整数），没有粘贴", k, cell))
+            self.flash(tr("第 {0} 行「{1}」不是箱数（要 0 或正数），没有粘贴", k, cell))
             return
         if not vals:
             self.flash(tr("剪贴板里没有箱数"))
@@ -2221,6 +2228,13 @@ class DetailWindow(ToolWindow):
         edited = (sc["path"], sid, it["row"]) in self.page.edited
         c.setForeground(QColor(T("warn") if edited else T("accent") if n > 0 else T("faint")))
         c.setBackground(QColor(T("warn_soft")) if edited else QColor(0, 0, 0, 0))
+        frac = (getattr(self.page, "frac_marks", None) or {}).get((sc["path"], sid, it["row"]))
+        if frac:                         # 小数箱数没拼成整箱（凑 BMS）：标红，改好才能配货
+            c.setForeground(QColor(T("err")))
+            c.setBackground(QColor(T("err_soft")))
+            c.setToolTip("⚠ " + frac + "\n\n" + _edit_tip())
+        elif c.toolTip().startswith("⚠"):
+            c.setToolTip(_edit_tip())
         qc = self.table.item(r, _col(QTA_K))
         if qc is not None:
             qc.setText(f"{n * it['pack']:g}" if n else "")
@@ -2290,11 +2304,11 @@ class DetailWindow(ToolWindow):
         text = item.text().strip().replace(",", ".")
         try:
             n = float(text or 0)
-            if n < 0 or n != int(n):
+            if n < 0:
                 raise ValueError
-            n = int(n)
+            n = box_number(n)            # 小数可以（凑 BMS 拼箱）：没拼成整箱的会标红、不能配货
         except ValueError:
-            self.flash(tr("箱数要填 0 或正整数"))
+            self.flash(tr("箱数要填 0 或正数"))
             self._show_qty(i)
             return
         old = self._cur(sc, sid, it["row"])
@@ -2305,6 +2319,19 @@ class DetailWindow(ToolWindow):
         self._update_status()
         if self.cur_di == i:
             self._select_row(self.pos[i])
+
+    def frac_changed(self, keys):
+        """小数箱数检查结果变了的格子（page._frac_update）→ 重画列表里这几行（订单表看法改完自己会整页重画）"""
+        if not self.detail or self._loading:
+            return
+        idx = getattr(self, "_di_index", None)
+        if idx is None or len(idx) != len(self.detail):
+            idx = {(sc["path"], sid, it["row"]): i for i, (sc, it, sid) in enumerate(self.detail)}
+            self._di_index = idx
+        for k in keys:
+            i = idx.get(k)
+            if i is not None:
+                self._show_qty(i)
 
     def flash(self, text):
         """提示显示在这个窗口的状态栏（主窗口底部的提示会被这个窗口挡住）"""

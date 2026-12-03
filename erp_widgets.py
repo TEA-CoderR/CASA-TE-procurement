@@ -1468,7 +1468,9 @@ class StepperDelegate(QStyledItemDelegate):
                 cur = self.current(idx)
                 new = cur + (1 if which == "+" else -1)
                 if new < self.minimum:
-                    return True
+                    if cur <= self.minimum:
+                        return True
+                    new = self.minimum             # 0.5 箱点 − → 0（凑 BMS 的小数箱数，2026-12-03）
                 new = int(new) if float(new).is_integer() else round(new, 2)
                 self.last_step = time.time()
                 pidx = QPersistentModelIndex(idx)

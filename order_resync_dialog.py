@@ -171,8 +171,12 @@ class OrderResyncDialog(QDialog):
                 lines.append(f"<span style='color:{T('err')}'>⚠ {x}</span>")
             for x in r["warns"]:
                 lines.append(f"<span style='color:{T('warn')}'>· {x}</span>")
-            if r["bad"]:
-                lines.append(f"<span style='color:{T('warn')}'>· " + tr("{0} 格写的不是箱数（文字、负数、小数），不改", len(r["bad"]))
+            nf = sum(1 for b in r["bad"] if b.get("fraction"))
+            if len(r["bad"]) > nf:
+                lines.append(f"<span style='color:{T('warn')}'>· " + tr("{0} 格写的不是箱数（文字、负数），不改", len(r["bad"]) - nf)
+                             + "</span>")
+            if nf:
+                lines.append(f"<span style='color:{T('warn')}'>· " + tr("{0} 格小数箱数没拼成整箱（只有凑 BMS 的门店能填小数，几家店合计要整箱），不改", nf)
                              + "</span>")
             if r["resend"]:
                 lines.append(f"<span style='color:{T('warn')}'>· " + tr("已经发给供应商的单箱数改了：同步后要重新发（{0}）",

@@ -81,7 +81,7 @@ def store_cols(days, sc=None):
 
 
 def parse_boxes(text):
-    """剪贴板 / 输入的一格 → 箱数（空 = 0）；不是 0 或正整数返回 None"""
+    """剪贴板 / 输入的一格 → 箱数（空 = 0）；小数可以（凑 BMS 拼箱，2026-12-03）；不是数字或是负数返回 None"""
     t = str(text or "").strip().replace(",", ".")
     if not t:
         return 0
@@ -89,7 +89,10 @@ def parse_boxes(text):
         v = float(t)
     except ValueError:
         return None
-    return int(v) if v >= 0 and v == int(v) else None
+    if v < 0:
+        return None
+    v = round(v, 3)
+    return int(v) if v == int(v) else v
 
 
 def parse_block(text):
@@ -695,6 +698,11 @@ class OrderSheet(QWidget):
             c.setToolTip(tr("系统建议 {0:g} 箱，改成了 {1:g} 箱", sug, n))
         else:
             c.setToolTip(tr("系统建议 {0:g} 箱", sug))
+        frac = (getattr(self.page, "frac_marks", None) or {}).get((sc["path"], sid, it["row"]))
+        if frac:                        # 小数箱数没拼成整箱（凑 BMS）：标红，改好才能配货
+            c.setBackground(QColor(T("err_soft")))
+            c.setForeground(QColor(T("err")))
+            c.setToolTip("⚠ " + frac + "\n" + c.toolTip())
         return c
 
     def _render_store(self, sid):
@@ -850,7 +858,7 @@ class OrderSheet(QWidget):
             self.b_undo.show()
             self.win.flash(tr("改了 {0} 格（{1}）· 可以撤销", len(undo), sc["name"]))
         if bad:
-            self.win.flash(tr("箱数要填 0 或正整数"))
+            self.win.flash(tr("箱数要填 0 或正数"))
         self.render()
         if keep:
             self.table.setCurrentCell(*keep)

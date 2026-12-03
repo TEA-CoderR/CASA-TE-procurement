@@ -11,7 +11,7 @@
 规则：
   · 箱数：哪个文件里改都算（和程序写进去的不一样的格子）；同一格几个文件都改了，用最后存的那个
   · 去向：只看汇总文件门店名上面那一格（DIRETTO / BMS / 空 = 这次不订）
-  · 写错的格子（文字、负数、小数）不改，列出来；数量 / 金额合理性检查（CLAUDE.md）：比程序写的多 10 倍以上、
+  · 写错的格子（文字、负数）不改，列出来；小数箱数只有 BMS 的门店能填、几家店合计要整箱（不对的不改，列出来）；数量 / 金额合理性检查（CLAUDE.md）：比程序写的多 10 倍以上、
     一个商品 ≥ €1,000 → 标出来要审核；不够起订量 → 标出来
   · 已经发给供应商的单不自动改去向（要先在订单跟踪处理）；箱数照改，提醒要重新发
   · 同步 = 按改好的内容重新生成要发的文件 + 汇总文件，订单跟踪的待登记跟着改（新的去向新建、没有了的删掉）；
@@ -237,6 +237,7 @@ def scan(meta_path_):
         else:
             ln.pop(row, None)
         cells.append({"sid": sid, "row": row, "old": old, "new": n, "file": p})
+    cells = _drop_fractions(sc, lines, dest, base, cells, bad)
     lines = {sid: ln for sid, ln in lines.items() if ln}
     flags = []
     for c in cells:
@@ -276,6 +277,41 @@ def scan(meta_path_):
     return {"meta": m, "sc": sc, "dest0": dest0, "dest": dest, "base": base, "lines": lines, "cells": cells,
             "bad": bad, "moves": moves, "totals": totals, "flags": flags, "warns": warns,
             "changed": bool(cells or moves)}
+
+
+def _drop_fractions(sc, lines, dest, base, cells, bad):
+    """
+    人手改的小数箱数（2026-12-03 用户：凑 BMS 的几家店可以半箱半箱拼一箱）：只有 BMS 的门店能填小数，
+    同一个商品几家店合计要整箱、每家折成件数要整件（规则和配货一样，store_orders.fraction_problems）。
+    不对的：这几格改回程序写的、算进 bad（不改，列出来）。返回剩下的 cells
+    """
+    plan = {"stores": {sid: {"status": "direct", "lines": lines.get(sid) or {}}
+                       for sid, d in dest.items() if d == DEST_DIRECT},
+            "bms": {"status": "direct", "per_store": {sid: lines.get(sid) or {}
+                                                      for sid, d in dest.items() if d == DEST_BMS}}}
+    probs = S.fraction_problems(sc, plan)
+    if not probs:
+        return cells
+    keys = set()
+    for p in probs:
+        if p["kind"] == "total":          # 合计不对：这个商品 BMS 门店里改过的格子都不算
+            keys |= {(c["sid"], c["row"]) for c in cells if c["row"] == p["row"] and dest.get(c["sid"]) == DEST_BMS}
+        else:
+            keys |= {(sid, p["row"]) for sid in p["stores"]}
+    keep = []
+    for c in cells:
+        k = (c["sid"], c["row"])
+        if k not in keys:
+            keep.append(c)
+            continue
+        old = (base.get(c["sid"]) or {}).get(c["row"], 0)
+        ln = lines.setdefault(c["sid"], {})
+        if old:
+            ln[c["row"]] = old
+        else:
+            ln.pop(c["row"], None)
+        bad.append({"sid": c["sid"], "row": c["row"], "file": c["file"], "fraction": True})
+    return keep
 
 
 def _groups(dest, lines):
