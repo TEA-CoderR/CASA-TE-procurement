@@ -1186,7 +1186,7 @@ def bms_orders(rows, today=None, days=ORDER_DAYS):
 
 
 def load(settings, db=None, st=None, today=None, log=None, progress=None, read_plan_fn=None, cache_path=None,
-         manual_path_fn=manual_path, edits_path_fn=edits_path, links_path_fn=links_path):
+         manual_path_fn=None, edits_path_fn=None, links_path_fn=None):
     """
     读全部：→ {"tasks": [到了货的 BMS 单的分货任务], "unmatched": [对不上 BMS 单的入库单], "errors": [...]}
     progress(步骤号, 文字, 细节=None, 这一步做了几成=None)。在后台线程里调。
@@ -1199,6 +1199,10 @@ def load(settings, db=None, st=None, today=None, log=None, progress=None, read_p
     today = today or date.today()
     log = log or (lambda *a: None)
     progress = progress or (lambda *a: None)
+    # 本机记录的位置：None = 用本模块的 manual_path / edits_path / links_path（调用时才取，测试 monkeypatch 得到）；False = 不用
+    manual_path_fn = manual_path if manual_path_fn is None else manual_path_fn
+    edits_path_fn = edits_path if edits_path_fn is None else edits_path_fn
+    links_path_fn = links_path if links_path_fn is None else links_path_fn
     if cache_path is None and read_plan_fn is None:
         cache_path = plan_cache_path()
     read_plan_fn = read_plan_fn or read_plan

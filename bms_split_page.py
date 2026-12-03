@@ -161,11 +161,14 @@ class BmsSplitPage:
                         ("swap", tr("疑似换条码"))], self.view,
                        tip=tr("疑似换条码：到货的商品认不出来，但和订了没到的商品名称很像 / 供应商货号一样，可能是换了条码"))
         self.seg.changed.connect(self._set_view)
+        from PySide6.QtWidgets import QSizePolicy
+        self.seg.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         bar.addWidget(self.seg)
         self.search = QLineEdit()
         self.search.setPlaceholderText(tr("商品 / 条码"))
         self.search.setClearButtonEnabled(True)
-        self.search.setFixedWidth(200)
+        self.search.setMinimumWidth(110)          # 选中疑似换条码时工具条多两个按钮：搜索框让出位置，筛选的字不被切
+        self.search.setMaximumWidth(200)
         self.search.textChanged.connect(lambda _t: self.ctl.render())
         bar.addWidget(self.search)
         bar.addStretch()
@@ -189,7 +192,7 @@ class BmsSplitPage:
         self.t = self.ui.make_table([tr(h) for h in LINE_HEADS],
                                     numeric_cols=tuple(range(3, C_DONE + 1)))
         self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        for c, wd in enumerate([170, 118, 100, 52, 56, 56] + [104] * 5 + [64, 70, 260]):
+        for c, wd in enumerate([170, 118, 92, 52, 50, 50] + [104] * 5 + [58, 70, 260]):
             self.t.setColumnWidth(c, wd)
         self.t.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.t.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
@@ -204,11 +207,11 @@ class BmsSplitPage:
         self.ctl.rendered.connect(lambda n, tot: self.count.setText(tr("{0:,} / {1:,}", n, tot)))
         # 条码 / 每箱 / 已调拨 / 提示默认不显示（在鼠标提示里；已调拨和建议不一样的格子底色变黄；右键表头「显示哪些列」可以打开）
         self.ctl.remember(cfg, "lines", save, list(range(len(LINE_HEADS))), default_hidden=(1, 3, C_DONE, C_NOTE))
-        if self.thumbs is not None and not cfg.get("lines_thumb_w"):
-            # 第一次加图：商品列加宽一张图的宽度（以前拖过、记住的列宽也加；只加一次）
-            self.t.setColumnWidth(0, self.t.columnWidth(0) + self.thumbs.size + 10)
-            cfg["lines_thumb_w"] = 1
-            save()
+        # 商品列铺满剩下的宽度（12-03 实测：加了小图以后 1366 宽的屏幕上表格比卡片宽，最右边的列要横着拖）；
+        # 最窄留一张图 + 120 像素的名字；用户自己拖过就照用户的
+        from erp_widgets import FillColumn
+        self.fill0 = FillColumn(self.t, 0, min_w=120 + ((self.thumbs.size + 10) if self.thumbs is not None else 0),
+                                last_w=58, cfg=cfg, key="lines_fill_user", save=save)
         right.v.addWidget(self.t, 1)
         body.addWidget(right, 1)
         lay.addLayout(body, 1)
