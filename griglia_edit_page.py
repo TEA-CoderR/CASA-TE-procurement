@@ -382,6 +382,8 @@ class BatchDialog(QDialog):
         for c, wd in ((1, 130), (2, 190), (3, 190)):
             hh.setSectionResizeMode(c, QHeaderView.Interactive)
             self.t.setColumnWidth(c, wd)
+        import product_images as PI                         # 商品名左边小图（用户 12-03）
+        PI.add_thumbs(self.t, 0, 1, getattr(page, "settings", None))
         v.addWidget(self.t, 1)
         bb = QHBoxLayout()
         self.note = QLabel("")
@@ -526,11 +528,19 @@ class HistoryPage:
         self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         for c, wd in enumerate((130, 90, 110, 260, 120, 140, 160, 160, 80)):
             self.t.setColumnWidth(c, wd)
+        import product_images as PI                         # 商品名左边小图（用户 12-03）
+        thumbs = PI.add_thumbs(self.t, 3, 4, self.settings)
         self.t.itemSelectionChanged.connect(self._sel)
         self.ctl = TableSortFilter(self.t, lambda: len(self.rows), self._text, self._fill, hide=self._hidden)
         self.ctl.rendered.connect(lambda n, tot: self.count.setText(tr("{0:,} / {1:,}", n, tot)))
         self.ctl.remember(self.settings.setdefault("griglia_db_cols", {}), "history",
                           lambda: ST.save_settings(self.settings), list(range(len(heads))))
+        cfg = self.settings.setdefault("griglia_db_cols", {})
+        if thumbs is not None and not cfg.get("history_thumb_w"):
+            # 第一次加图：商品列加宽一张图的宽度（记住的列宽也加，只加一次）
+            self.t.setColumnWidth(3, self.t.columnWidth(3) + thumbs.size + 10)
+            cfg["history_thumb_w"] = 1
+            ST.save_settings(self.settings)
         card.v.addWidget(self.t, 1)
         lay.addWidget(card, 1)
         w.showEvent = lambda e: (QWidget.showEvent(w, e), self.refresh())

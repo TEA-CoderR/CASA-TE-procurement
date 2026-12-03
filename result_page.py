@@ -825,6 +825,12 @@ def _scen_dialog(win):
     win.scen_panel.hide()
 
 
+def _thumbs(win, t):
+    """商品名左边小图（用户 12-03「需要图片的列表都补上」）：第 0 列条码、第 1 列商品名"""
+    import product_images as PI
+    PI.add_thumbs(t, 1, 0, getattr(win, "_S", None) or getattr(win, "settings", None))
+
+
 def _big_dialog(win, items, labels):
     """金额异常的商品：门店清单几箱 → 分到的那家订几箱、几件、多少钱"""
     from PySide6.QtWidgets import QDialog, QVBoxLayout, QTableWidget, QTableWidgetItem, QHeaderView, QDialogButtonBox
@@ -860,6 +866,7 @@ def _big_dialog(win, items, labels):
     ctl.render()
     d._ctl = ctl
     t.setColumnWidth(1, 320)
+    _thumbs(win, t)
     v.addWidget(t)
     bb = QDialogButtonBox(QDialogButtonBox.Close)
     bb.button(QDialogButtonBox.Close).setText(tr("关闭"))
@@ -896,6 +903,7 @@ def _linked_dialog(win, items, labels):
     ctl.render()
     d._ctl = ctl
     t.setColumnWidth(1, 320)
+    _thumbs(win, t)
     v.addWidget(t)
     bb = QDialogButtonBox(QDialogButtonBox.Close)
     bb.button(QDialogButtonBox.Close).setText(tr("关闭"))
@@ -941,6 +949,7 @@ def _pack_dialog(win, items, labels):
     ctl.render()
     d._ctl = ctl
     t.setColumnWidth(1, 320)
+    _thumbs(win, t)
     v.addWidget(t)
     bb = QDialogButtonBox(QDialogButtonBox.Close)
     bb.button(QDialogButtonBox.Close).setText(tr("关闭"))

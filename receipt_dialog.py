@@ -157,6 +157,9 @@ class ReceiptDialog(QDialog):
             except Exception:
                 pass
             self.t.itemChanged.connect(self._edited)
+            import product_images as PI                     # 商品名左边小图（用户 12-03）
+            if PI.add_thumbs(self.t, 1, 0, self.settings) is not None:
+                self.t.setColumnWidth(1, 300)                   # 窗口不加宽：「收到（箱）」要一直看得见
             lay.addWidget(self.t, 1)
         else:
             self.t.setVisible(False)
