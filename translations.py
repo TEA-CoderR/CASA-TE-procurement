@@ -5658,6 +5658,8 @@ TRANSLATIONS = {
     '订几件：双击直接填件数，程序换成箱数（例如每箱 60 件填 20 = 1/3 箱）。凑 BMS 拆箱时用：几家店的件数加起来要正好是整箱；直送门店只能整箱': ('Pieces ordered: double-click to type pieces, the program converts them to cases (e.g. 60 per case, type 20 = 1/3 case). Use it to split cases for BMS: the stores together must add up to whole cases; direct-delivery stores can only order whole cases', 'Pezzi ordinati: doppio clic per scrivere i pezzi, il programma li converte in colli (es. 60 per collo, scrivi 20 = 1/3 di collo). Serve per dividere i colli BMS: i negozi insieme devono fare colli interi; i negozi a consegna diretta solo colli interi'),
     '{0} 件 = {1:g} 箱（每箱 {2:g} 件）': ('{0} pcs = {1:g} cases ({2:g} per case)', '{0} pz = {1:g} colli ({2:g} per collo)'),
     '凑 BMS 的几家店合计 {0:g} 件（{1:g} 箱），差 {2:g} 件凑满整箱': ('Stores pooling into BMS total {0:g} pcs ({1:g} cases), {2:g} pcs short of a full case', 'I negozi uniti in BMS fanno {0:g} pz ({1:g} colli), mancano {2:g} pz per un collo intero'),
+    '原来审的': ('was reviewing', 'in revisione prima'),
+    '你原来在审 {0} 的单，点这里回去': ('You were reviewing the {0} order, click to go back', 'Stavi rivedendo l\'ordine di {0}, clicca per tornare'),
     # ==== A 新加的翻译写在这一行上面 ====
     # 2026-11-28 B：DETERSIVO 门店订货明细、修改分配显示供应商名称
     '门店订货明细': ('Store order detail', 'Dettaglio ordine PDV'),

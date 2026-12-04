@@ -58,6 +58,7 @@
 - 商品详情栏用 `item_drawer.ItemDrawer`；能改箱数的列用 `StepperDelegate.install`；表格一列铺满用 `erp_widgets.FillColumn`（别用 Stretch）；按钮上的数字用 `CountButton`。
 - 导出用 `xlsx_report`（意大利文给门店 / 供应商的），存好就 `erp_widgets.open_file` 打开。
 - 用 `product_images.set_label_image` 又要自己处理点击，先设 `label._img_click = True`。
+- 自己处理鼠标点击的一块（QFrame 重写 mousePressEvent）里面放 QLabel：给这一块设 `setProperty("noTextSelect", True)`，不然全程序的「文字可选中」（CopyHelper）会把里面的字做成可选，点在字上没反应（2026-12-04 订货明细详情栏各店库存）。
 - 订单文件路径：订单跟踪读进来时已换成本机同步文件夹里的（`sync_paths.local_path`）；新加记路径 / 打开别人电脑生成的文件的地方也用它。总仓采购生成订单会写 `_programma\供应商_日月.json`（程序写进去的箱数 / 去向），「订单文件改动」靠它同步人手改的（`order_resync`），新加生成订单文件的路也要写。
 - 扫码枪（Prenotazione_Scarico 仓库）加功能：`Guide.kt` 的 RELEASES 最上面加一版（新 id）+ 截图页。
 
