@@ -407,8 +407,14 @@ def apply(res, st=None, actor=None, now=None):
     S.write_order_file(sc, allp, summ, marks=marks)          # 汇总文件自己当模板（附加列、图片公式都在）
     written.append(summ)
     store_names = set(sc["sheets"].values())
+    kept = []
     for key, sids in groups.items():
         p = targets[key]
+        if _file_matches(sc, p, sids, lines):
+            # 要发的文件里的箱数已经就是同步后的（同事就是在这个文件里改的）：不重写，
+            # 同事改的抬头（送货门店、日期）、删掉的行和列都留着（2026-12-04 ZAMBETTI）
+            kept.append(p)
+            continue
         if key == S.BMS:
             S.write_order_file(sc, {sid: lines[sid] for sid in sids}, p,
                                marks={k: (v if k in {S.STORE_SHEETS[s] for s in sids} else "") for k, v in marks.items()})
@@ -420,7 +426,7 @@ def apply(res, st=None, actor=None, now=None):
                     None)
         written.append(p)
     # 不再需要的文件挪到 _Sostituiti（不删）
-    keep = {os.path.normcase(p) for p in written}
+    keep = {os.path.normcase(p) for p in written + kept}
     moved = []
     for k, n in m["files"].items():
         p = os.path.join(folder, n)
@@ -446,9 +452,27 @@ def apply(res, st=None, actor=None, now=None):
                 "synced": now.isoformat(timespec="seconds"), "synced_by": actor})
     with open(m["_path"], "w", encoding="utf-8", newline="") as f:
         json.dump(new, f, ensure_ascii=False, indent=1)
-    return {"files": written, "moved": moved, "orders": n_orders,
+    return {"files": written, "kept": kept, "moved": moved, "orders": n_orders,
             "undo": {"backup": bdir, "folder": folder, "meta": m["_path"], "created": [p for p in written
                      if not os.path.exists(os.path.join(bdir, os.path.basename(p)))], "moved": moved, "prev": prev}}
+
+
+def _file_matches(sc, p, sids, lines):
+    """要发的文件里每家店的箱数和同步后的一样（别的门店页没有箱数）→ True（这个文件不用重写）"""
+    if not os.path.exists(p):
+        return False
+    try:
+        got = S.read_colli(sc, p)
+    except Exception:
+        return False
+    if not all(sid in got for sid in sids):
+        return False
+    for sid, rows in got.items():
+        want = {r: n for r, n in ((lines.get(sid) or {}) if sid in sids else {}).items() if n}
+        have = {r: n for r, n in rows.items() if n != 0}
+        if have != want:
+            return False
+    return True
 
 
 TRACK_FIELDS = ("amount", "colli", "file", "bms_of", "shares", "draft")

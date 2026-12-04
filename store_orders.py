@@ -2429,12 +2429,18 @@ def read_colli(sc, path, sids=None):
     订单文件 / 工作副本里各门店页 Colli 列的箱数 → {门店号: {SCHEDA 行号: 箱数}}（空 = 0）。
     sids：只读这几家店（BMS 文件里没凑单的门店页是清空的，不能当 0 读回来）；文件里没有那一页的门店不出现。
     写错的格子（文字、负数）→ 那一格记 None；小数照读（凑 BMS 拼箱，能不能用由 fraction_problems 判断）
+
+    按商品认行，不按行号（2026-12-04 ZAMBETTI：同事把要发的文件里没订的商品整行删掉、右边数据列删掉，
+    商品往上挪了 → 以前按行号读，读成别的商品 20 箱，同步出错）：
+      · 这一页自己找表头（Colli / Cod.Art. / EAN 在哪一列，删了列也认得）
+      · 原来那一行还是这个商品（编号 / EAN 对得上）就用那一行；对不上按编号 / EAN / 货号 + 品名找
+      · 文件里找不到的商品 = 删掉了 = 不订（0）
+      · 一个商品都认不出来的页（编号列也删了）不读，当没有这一页（不能把整张单当成全删了）
     """
     from openpyxl import load_workbook
     wb = load_workbook(path, read_only=True, data_only=True)
     try:
         titles = {ws.title.strip().upper(): ws.title for ws in wb.worksheets}
-        col = sc["cols"]["colli"]
         out = {}
         for sid, sheet in sc["sheets"].items():
             if sids is not None and sid not in sids:
@@ -2447,18 +2453,82 @@ def read_colli(sc, path, sids=None):
             for it in sc["items"]:
                 tr_ = rm.get(it["row"], it["row"])
                 if tr_ is not None:
-                    want[tr_] = it["row"]
+                    want[it["row"]] = tr_
             if not want:
                 continue
-            got = {}
-            for r, row in enumerate(wb[t].iter_rows(min_row=min(want), max_row=max(want), min_col=col, max_col=col,
-                                                    values_only=True), min(want)):
-                if r in want:
-                    got[want[r]] = _box_value(row[0] if row else None)
-            out[sid] = got
+            got = _colli_by_item(sc, wb[t], want)
+            if got is not None:
+                out[sid] = got
         return out
     finally:
         wb.close()
+
+
+def _cell_key(v):
+    return str(int(v)) if isinstance(v, float) and v == int(v) else str(v if v is not None else "").strip()
+
+
+def _colli_by_item(sc, ws, want):
+    """一页里每个商品的箱数（want {SCHEDA 行号: 这一页原来的行号}）；一个商品都认不出 → None"""
+    cols, hdr = _find_header(ws)
+    if not hdr:                                   # 找不到表头：照原来的行号、SCHEDA 的列读
+        cols, hdr = sc["cols"], min(want.values()) - 1
+    col = cols.get("colli") or sc["cols"]["colli"]
+    rows = {}
+    for r, row in enumerate(ws.iter_rows(min_row=hdr + 1, values_only=True), hdr + 1):
+        def g(k):
+            c = cols.get(k)
+            return row[c - 1] if c and c - 1 < len(row) else None
+        v = {k: _cell_key(g(k)) for k in ("code", "ean", "sup_code", "desc")}
+        rows[r] = (v, row[col - 1] if col - 1 < len(row) else None)
+    can_check = any(cols.get(k) for k in ("code", "ean"))
+    by_key = {}
+    for r, (v, _n) in rows.items():
+        for k in ("code", "ean"):
+            if v[k]:
+                by_key.setdefault((k, v[k]), []).append(r)
+        if not v["code"] and not v["ean"] and v["desc"]:
+            by_key.setdefault(("nobar", nobar_key(v)), []).append(r)
+
+    def keys_of(it):
+        ks = []
+        if it.get("code"):
+            ks.append(("code", str(it["code"])))
+        if it.get("ean"):
+            ks.append(("ean", str(it["ean"])))
+        if it.get("nobar"):
+            ks.append(("nobar", nobar_key(it)))
+        return ks
+
+    def same(r, it):
+        if r not in rows:
+            return False
+        v = rows[r][0]
+        if not can_check or not keys_of(it):
+            return True                           # 认不了商品（表里没有编号列 / 商品没编号）：照行号
+        if it.get("nobar"):
+            return not v["code"] and not v["ean"] and nobar_key(v) == nobar_key(it)
+        if it.get("code") and v["code"]:
+            return v["code"] == str(it["code"])
+        return bool(it.get("ean")) and v["ean"] == str(it["ean"])
+    items = [it for it in sc["items"] if it["row"] in want]
+    pos, used = {}, set()
+    for it in items:
+        if same(want[it["row"]], it):
+            pos[it["row"]] = want[it["row"]]
+            used.add(want[it["row"]])
+    for it in items:
+        if it["row"] in pos:
+            continue
+        for key in keys_of(it):
+            r = next((x for x in by_key.get(key, []) if x not in used), None)
+            if r is not None:
+                pos[it["row"]] = r
+                used.add(r)
+                break
+    if not pos:
+        return None
+    return {it["row"]: (_box_value(rows[pos[it["row"]]][1]) if it["row"] in pos else 0) for it in items}
 
 
 def _box_value(v):
