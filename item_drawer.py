@@ -33,15 +33,29 @@ def _css(w, css):
 
 
 class _ClickRow(QFrame):
-    """各店库存的一行：设了 pick 就能点（换成看那家店）"""
+    """各店库存的一行：设了 pick 就能点（换成看那家店）。
+    按下记住、松开在这一行里才算点了，等这次鼠标事件处理完再切（2026-12-04 用户：有时候点了没反应 ——
+    以前按下就在这一行自己的鼠标事件里重画整个详情栏、换表格选中行）"""
     pick = None
+    _down = False
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton and self.pick:
-            self.pick()
+            self._down = True
             e.accept()
             return
         super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self._down:
+            self._down = False
+            fn = self.pick
+            if fn and self.rect().contains(e.position().toPoint()):
+                from PySide6.QtCore import QTimer
+                QTimer.singleShot(0, fn)
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
 
 
 def _clear(lay):
@@ -431,10 +445,10 @@ class ItemDrawer(QScrollArea):
         self.viewbar.show()
 
     # ---------- 各店库存 ----------
-    def show_stores(self, rows, bms=None, on_pick=None):
+    def show_stores(self, rows, bms=None, on_pick=None, origin=None):
         """rows = [(店名, 库存件数 或 None（数据库没有）, 够卖天数文字, 这次订几箱, 是不是正在看的店[, 门店键[, 是不是本店]])]。
         bms = BMS 仓库库存件数（None = 没数据，不显示那一行）；on_pick(门店键) = 点了一家店（行里有门店键才能点）。
-        第 7 项不给 = 正在看的就是本店。
+        第 7 项不给 = 正在看的就是本店。origin = 原来在审的门店键：那一行（不是正在看的时候）店名橙色、写「原来审的」。
         每一行的控件重复用：只改文字，样式变了才重套（以前每选一行删掉重建五行、套十几次样式，上下翻很卡）"""
         pool = self.__dict__.setdefault("_store_pool", [])
         if not pool:
@@ -481,30 +495,35 @@ class ItemDrawer(QScrollArea):
             name, inv, days, on, me = rows[k][:5]
             key = rows[k][5] if len(rows[k]) > 5 else None
             home = rows[k][6] if len(rows[k]) > 6 else me
+            was = origin is not None and key == origin and not me
             empty = (inv is None or inv <= 0) and not on
             _css(row, f"QFrame {{ background:{T('accent_soft')}; border-radius:8px; }}" if me else
                  "QFrame { background:transparent; }")
             # 只有正在看的那家蓝字加粗有底色；本店没在看时只写「本店」两个字，颜色照普通行（第一眼分得清，2026-12-03 真实数据试过）
-            col = ("#CFE0FF" if dark else T("accent")) if me else (T("faint") if empty else T("text"))
-            wt = "font-weight:600;" if me else ""
+            col = ("#CFE0FF" if dark else T("accent")) if me else T("warn") if was else (T("faint") if empty else T("text"))
+            wt = "font-weight:600;" if me or was else ""
             parts = [tr("数据库没有") if inv is None else f"{inv:g} " + tr("件")]
             if home:
                 parts.append(tr("本店"))
             elif me:
                 parts.append(tr("正在看"))
+            if was:
+                parts.insert(0, tr("原来审的"))
             if on:
                 parts.append(tr("订 {0:g} 箱", on))
             n_.setText(name)
             _css(n_, f"background:transparent; font-size:12px; color:{col}; {wt}")
             r_.setText(" · ".join(parts))
             _css(r_, f"background:transparent; font-family:'{NUM_FONT}'; font-size:12px; "
-                     f"color:{col if me else (T('faint') if empty else T('head'))}; {wt}")
+                     f"color:{col if me or was else (T('faint') if empty else T('head'))}; {wt}")
             tip = tr("够卖 {0} 天", days) if inv and inv > 0 and days else ""
             can = bool(on_pick) and key is not None and not me
             row.pick = (lambda k_=key: on_pick(k_)) if can else None
             row.setCursor(Qt.PointingHandCursor if can else Qt.ArrowCursor)
             if can:
                 tip = (tip + "\n" if tip else "") + tr("点一下切到 {0} 的这个商品（左边列表也跟着切，可以直接改箱数）", name)
+            if was:
+                tip = tr("你原来在审 {0} 的单，点这里回去", name) + ("\n" + tip if tip else "")
             row.setToolTip(tip)
             row.show()
         self._no_store.setVisible(not rows and bms is None)

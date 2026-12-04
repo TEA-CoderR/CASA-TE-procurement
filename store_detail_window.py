@@ -739,6 +739,7 @@ class DetailWindow(ToolWindow):
         self._filling = False
         self._shown = 0
         self.cur_di = None
+        self._origin_sid = None              # 原来在审的门店（详情栏点别的店跳过去之前那家，2026-12-04 用户：会忘了原来在审哪家）
         self._drawer_view = None             # (选中的行, 正在看的别的门店)：详情栏点了各店库存里的别的门店（只是看）
         self._view_sid = None         # 详情栏现在显示的是哪家店
         self._loading = False         # 正在分批填表（填完前不筛选、不排序）
@@ -790,6 +791,7 @@ class DetailWindow(ToolWindow):
             tb.addWidget(b)
         self._list_tools += list(self.store_group.buttons())
         self.store_group.buttonClicked.connect(lambda _b: self._filter())
+        self.store_group.buttonClicked.connect(lambda _b: self._set_origin(None))   # 自己点门店按钮 = 换了要审的店
         for c in self.store_group.buttons():
             c.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)   # 文字长（英文）时不被挤掉
             bf = c.font()
@@ -1395,6 +1397,17 @@ class DetailWindow(ToolWindow):
             return
         self.goto_row(i)
 
+    def _set_origin(self, sid):
+        """原来在审的门店：门店按钮加橙色框（没选中时），详情栏各店库存里那家店名字橙色、写「原来审的」"""
+        self._origin_sid = sid
+        for b in self.store_group.buttons():
+            mark = sid is not None and b.property("sid") == sid
+            css = (f"QPushButton#Chip {{ border:2px solid {T('warn')}; color:{T('warn')}; font-weight:600; }} "
+                   f"QPushButton#Chip:checked {{ border:2px solid {T('warn')}; }}") if mark else ""
+            if b.styleSheet() != css:
+                b.setStyleSheet(css)
+            b.setToolTip(tr("你原来在审 {0} 的单，点这里回去", b.text()) if mark else "")
+
     def _index_of(self, path, sid, row):
         idx = getattr(self, "_di_index", None)
         if idx is None or len(idx) != len(self.detail):
@@ -1407,6 +1420,14 @@ class DetailWindow(ToolWindow):
         sc, it, sid = self.detail[i]
         notes = []
         btn = self.store_group.checkedButton()
+        if self._origin_sid is None:            # 第一次跳：记下原来在审的店（选了具体门店 = 那家；全部门店 = 选中那一行的店）
+            cur = btn.property("sid") if btn is not None else ALL
+            if cur in (None, ALL) and self.cur_di is not None and 0 <= self.cur_di < len(self.detail):
+                cur = self.detail[self.cur_di][2]
+            if cur not in (None, ALL) and cur != sid:
+                self._set_origin(cur)
+        elif sid == self._origin_sid:           # 回到原来在审的店：不用再标
+            self._set_origin(None)
         if btn is not None and btn.property("sid") not in (None, ALL, sid):
             for b in self.store_group.buttons():
                 if b.property("sid") == sid:
@@ -1535,7 +1556,7 @@ class DetailWindow(ToolWindow):
             on = self._cur(sc, osid, it["row"]) if osid in sc["sheets"] else 0
             rows.append((S.STORE_SHEETS[osid], float(ox.get("inv_raw", ox["inv"]) or 0) if ox else None,
                          S.days_text(S.cover_days(ox)) if ox else "", on, osid == sid, osid, osid == home))
-        dr.show_stores(rows, bms, self._pick_store)
+        dr.show_stores(rows, bms, self._pick_store, origin=self._origin_sid)
 
     # ---------- 近两年每月销量（后台按门店读，只读数据库）----------
     def _show_months(self, sid, code, in_db=True):
@@ -1641,6 +1662,7 @@ class DetailWindow(ToolWindow):
         self.setWindowTitle(tr("订货明细 — {0} 家供应商 · {1} 家门店", len(calc["schede"]), len(stores)))
         self._di_index = None
         self._drawer_view = None
+        self._set_origin(None)
 
         self.detail = []
         import reorder_service as _R
@@ -2505,6 +2527,7 @@ class DetailWindow(ToolWindow):
         self.flash(tr("已恢复 {0} 行", n))
 
     def set_filter(self, path=ALL, sid=ALL):
+        self._set_origin(None)                  # 从起订量检查点进来：要审的就是这家店
         if self._view == "sheet" and path not in (None, ALL):
             if not self.sheet.sc:
                 self.sheet.reload()
