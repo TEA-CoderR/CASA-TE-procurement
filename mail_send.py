@@ -94,6 +94,12 @@ def profile(settings, code):
     return p
 
 
+def booking_in_mail(settings):
+    """订单信里写不写「只收预约的货，请到预约平台约卸货」那段：2026-12-04 用户：暂时不考虑网站预约 → 默认不写
+    （设置 order_mail.booking_in_mail = true 再打开）"""
+    return bool(order_cfg(settings).get("booking_in_mail"))
+
+
 def booking_url(settings):
     return (order_cfg(settings).get("booking_url") or BOOKING_URL).strip().replace("casa-te.top", "casaete.top")
 
@@ -215,7 +221,9 @@ def compose(supplier, orders, settings, day=None, name=None):
         return compose_deter(supplier, orders, settings, day, name=name)
     day = day or date.today()
     sup = str(supplier or "").strip()
-    url = booking_url(settings)
+    booking = (f"Le consegne si ricevono solo su prenotazione: il vettore deve prenotare lo scarico su {booking_url(settings)} "
+               "indicando il numero d'ordine. Le consegne senza prenotazione verranno respinte.\n\n"
+               if booking_in_mail(settings) else "")
     rows = [(oid, o, order_no(oid, o)) for oid, o in orders]
     d0 = min((OT.to_date(o.get("date")) or day) for _i, o, _n in rows) if rows else day
 
@@ -226,14 +234,17 @@ def compose(supplier, orders, settings, day=None, name=None):
         except (TypeError, ValueError):
             return ""
         return f"{c:g}" if c else ""
+
+    def amount(o):
+        a = _num(o.get("amount"))
+        return eur_it(a) if a else ""
     hi = f"Ciao {name}," if name else "Buongiorno,"
     tail = ("Vi chiediamo di segnalarci eventuali mancanze, prodotti fuori produzione, variazioni di prezzo, "
             "modifiche di EAN o packaging, proponendo eventuali alternative.\n\n"
             "Una volta verificato l'ordine, abbiamo bisogno della conferma in formato XLSX, con la data di consegna "
             "prevista, entro due giorni dalla ricezione di questa e-mail, rispondendo senza modificarne l'oggetto. "
             "Vi preghiamo di riportare il numero d'ordine sul documento di trasporto (DDT).\n\n"
-            f"Le consegne si ricevono solo su prenotazione: il vettore deve prenotare lo scarico su {url} "
-            "indicando il numero d'ordine. Le consegne senza prenotazione verranno respinte.\n\n"
+            + booking +
             "Ringraziandovi per la collaborazione, restiamo in attesa di un vostro riscontro.\n\n"
             "Cordiali saluti\nUfficio Acquisti – CASA & TE")
 
@@ -242,16 +253,17 @@ def compose(supplier, orders, settings, day=None, name=None):
             return f"per il magazzino {p['name']}"
         return f"per il punto vendita di {STORE_LABEL.get(code, code)} ({p['name']})"
 
-    def where(p, c):
+    def where(p, c, a=""):
+        # 2026-12-04 用户：箱数下面加总金额（不含税，和订单文件里的 Tot.imponibile 一样）
         return (f"{p['name']}\n{p['address']}\n" + (f"Contatto scarico: {p['phone']}\n" if p.get("phone") else "")
-                + (f"Colli ordinati: {c}\n" if c else ""))
+                + (f"Colli ordinati: {c}\n" if c else "") + (f"Totale imponibile: {a}\n" if a else ""))
     if len(rows) == 1:
         oid, o, no = rows[0]
         code = str(o.get("store") or "")
         p = profile(settings, code)
         subject = f"{subject_for(sup, [code], day)} · n. {no}"
         body = (f"{hi}\n\nin allegato il nuovo ordine n. {no} di {sup} {dest(code, p)}.\n\n"
-                f"Consegna presso:\n{where(p, colli(o))}\n" + tail)
+                f"Consegna presso:\n{where(p, colli(o), amount(o))}\n" + tail)
         return subject, body
     main = next((r for r in rows if str(r[1].get("store")) == "BMS"), rows[0])
     subject = f"{subject_for(sup, [str(o.get('store') or '') for _i, o, _n in rows], day)} · n. {main[2]}"
@@ -259,9 +271,11 @@ def compose(supplier, orders, settings, day=None, name=None):
     for _oid, o, no in rows:
         code = str(o.get("store") or "")
         p = profile(settings, code)
-        parts.append(f"{STORE_LABEL.get(code, code)} – ordine n. {no}\n{where(p, colli(o))}")
+        parts.append(f"{STORE_LABEL.get(code, code)} – ordine n. {no}\n{where(p, colli(o), amount(o))}")
+    tot = sum(_num(o.get("amount")) or 0 for _i, o, _n in rows)
     body = (f"{hi}\n\nin allegato il nuovo ordine di {sup} per {len(rows)} punti vendita. "
-            "Ogni punto vendita ha il suo numero d'ordine e la sua consegna:\n\n" + "\n".join(parts) + "\n" + tail)
+            "Ogni punto vendita ha il suo numero d'ordine e la sua consegna:\n\n" + "\n".join(parts) + "\n"
+            + (f"Totale imponibile di tutti gli ordini: {eur_it(tot)}\n\n" if tot else "") + tail)
     return subject, body
 
 
@@ -416,11 +430,13 @@ def load_contacts(st):
         return {}
 
 
-def save_contact(st, supplier, to, me=None):
-    """人手确认过的收件人存进共享通讯录（读最新的再写，别人同时存的不丢）"""
+def save_contact(st, supplier, to, me=None, cc=None):
+    """人手确认过的收件人（和抄送，2026-12-04）存进共享通讯录（读最新的再写，别人同时存的不丢）"""
     sk = st.canon(OT.sup_key(supplier))
     d = load_contacts(st)
     d[sk] = {"name": str(supplier or ""), "to": list(to), "by": me or st.me, "at": datetime.now().isoformat(timespec="seconds")}
+    if cc is not None:
+        d[sk]["cc"] = list(cc)
     os.makedirs(st.dir, exist_ok=True)
     tmp = contacts_path(st) + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -439,6 +455,20 @@ def recipients(st, supplier, history, contacts=None):
         if h["sup"] == sk or MM._like(h["sup"], sk):
             return list(h["to"]), "history"
     return [], ""
+
+
+def saved_cc(st, supplier, contacts=None):
+    """
+    上次发订单信填的抄送（2026-12-04 用户：之前写好的抄送人要记下来，不用每次重填）：
+    这家供应商上次发信时的抄送 > 最近一次发任何一家时的抄送；从来没存过 → None（用「已发送」里学到的）
+    """
+    contacts = load_contacts(st) if contacts is None else contacts
+    c = contacts.get(st.canon(OT.sup_key(supplier))) or {}
+    if isinstance(c.get("cc"), list):
+        return list(c["cc"])
+    last = max((v for v in contacts.values() if isinstance(v, dict) and isinstance(v.get("cc"), list)),
+               key=lambda v: str(v.get("at") or ""), default=None)
+    return list(last["cc"]) if last else None
 
 
 def last_sent(history, st, supplier, mailbox=None, strict=False):
@@ -495,6 +525,88 @@ def build(frm, to, cc, subject, body, files, domain=None, reply_to=None):
         with open(path, "rb") as f:
             msg.add_attachment(f.read(), maintype=main, subtype=sub, filename=name)
     return msg
+
+
+# ===================================================================== 附件太大（2026-12-04）
+# S.CONCORDIO 的 ZAMBETTI 订单文件 75 MB 发不出去（「服务器未连接」）：同事用 WPS 打开存了一下，WPS 把
+# 157 张商品原图（每张 1–2 MB）存进了文件。邮件服务器收不下这么大的信，传到一半就断开。网页邮箱会自动改成
+# 「超大附件」（链接），所以网页能发。程序发信前把订单文件里的图片缩成小图（只缩发出去的那份，原文件不动）
+SHRINK_OVER_MB = 8          # 附件加起来超过这么多 MB → 把订单文件里的图片缩小再发
+MAX_MAIL_MB = 20            # 缩完还超过这么多 MB → 不发，说清楚（服务器收不下）
+SHRINK_BOX = 240            # 图片缩到不超过这么多像素（订单里看商品用，够了）
+
+
+def mb(n):
+    return n / 1024 / 1024
+
+
+def shrink_xlsx(src, dst, box=SHRINK_BOX):
+    """订单文件里的图片（xl/media）缩小、减色后另存；表格内容一个字不改。返回 (原大小, 新大小)"""
+    import io
+    import zipfile
+    from PIL import Image
+    with zipfile.ZipFile(src) as zi, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zo:
+        for i in zi.infolist():
+            b = zi.read(i.filename)
+            ext = os.path.splitext(i.filename)[1].lower()
+            if i.filename.startswith("xl/media/") and ext in (".png", ".jpg", ".jpeg") and len(b) > 40000:
+                try:
+                    im = Image.open(io.BytesIO(b))
+                    im.thumbnail((box, box))
+                    o = io.BytesIO()
+                    if ext == ".png":
+                        im = im.convert("RGBA").quantize(256)
+                        im.save(o, "PNG", optimize=True)
+                    else:
+                        im.convert("RGB").save(o, "JPEG", quality=80, optimize=True)
+                    if o.tell() < len(b):
+                        b = o.getvalue()
+                except Exception:
+                    pass                     # 读不了的图照原样放回
+            zo.writestr(i, b)
+    return os.path.getsize(src), os.path.getsize(dst)
+
+
+def attach_size(files):
+    return sum(os.path.getsize(p) for p, _n in files if os.path.exists(p))
+
+
+def fit_attachments(files, tmp_dir=None, limit_mb=SHRINK_OVER_MB, max_mb=MAX_MAIL_MB):
+    """
+    附件加起来超过 limit_mb：Excel 附件里的图片缩小（临时副本，原文件不动）→ (新的 [(路径, 附件名)], 说明 或 "")。
+    缩完还超过 max_mb → 抛错（不发）
+    """
+    import tempfile
+    total = attach_size(files)
+    if mb(total) <= limit_mb:
+        return list(files), ""
+    tmp_dir = tmp_dir or tempfile.mkdtemp(prefix="ordine_mail_")
+    os.makedirs(tmp_dir, exist_ok=True)
+    out = []
+    for p, n in files:
+        if p.lower().endswith((".xlsx", ".xlsm")) and os.path.getsize(p) > 1024 * 1024:
+            q = os.path.join(tmp_dir, os.path.basename(n))
+            try:
+                shrink_xlsx(p, q)
+                out.append((q, n))
+                continue
+            except Exception:
+                pass
+        out.append((p, n))
+    new = attach_size(out)
+    if mb(new) > max_mb:
+        raise RuntimeError(f"附件太大（{mb(total):.0f} MB，图片缩小后还有 {mb(new):.0f} MB），邮件服务器收不下，没有发送。"
+                           f"请用网页邮箱发（会自动变成超大附件）")
+    return out, f"附件 {mb(total):.0f} MB 太大，发出去的那份把图片缩小了（{mb(new):.1f} MB），原文件没动"
+
+
+def send_error_text(e, files=None):
+    """发信失败给人看的话：服务器断开 + 附件大 → 说是附件太大"""
+    import smtplib
+    size = mb(attach_size(files or []))
+    if isinstance(e, (smtplib.SMTPServerDisconnected, smtplib.SMTPSenderRefused, ConnectionError)) and size > 5:
+        return f"邮件服务器断开了连接，多半是附件太大（{size:.0f} MB）：{e}"
+    return str(e)
 
 
 def valid_address(a):
