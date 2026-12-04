@@ -535,8 +535,11 @@ class OrderSheet(QWidget):
             self.tab = sid
         for i in range(self.sups.count()):
             if self.sups.item(i).data(Qt.UserRole) == path:
-                self.sups.setCurrentRow(i)
-                self._pick_sup(i)
+                # 换行会经 currentRowChanged 调 _pick_sup 画一遍；以前这里又调一次 → 整张订单表画两遍（大供应商 1 秒多，2026-12-04 实测）
+                if self.sups.currentRow() != i:
+                    self.sups.setCurrentRow(i)
+                else:
+                    self._pick_sup(i)
                 return
 
     def _pick_tab(self, k):

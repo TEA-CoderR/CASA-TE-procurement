@@ -2310,7 +2310,7 @@ class DetailWindow(ToolWindow):
         was = self._filling
         self._filling = True
         c = self.table.item(r, EDIT_COL)
-        c.setText(f"{n:g}" if n else "0")
+        c.setText(f"{round(n, 3):g}" if n else "0")      # 1/3 箱显示 0.333（格子窄，0.333333 会被截断）
         c.setData(KEY_ROLE, float(n))
         f = c.font()
         f.setBold(n > 0)

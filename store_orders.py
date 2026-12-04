@@ -1490,7 +1490,11 @@ def fraction_text(p):
     if p["kind"] == "direct":
         return ("直送门店不能拆箱：{0:g} 箱", p["total"])
     if p["kind"] == "total":
-        return ("凑 BMS 的几家店合计 {0:g} 箱，不是整箱", p["total"])
+        # 2026-12-04 实测：「合计 0.666667 箱」不好懂 → 写件数、差几件凑满一箱
+        pack = float(p.get("pack") or 1)
+        pcs = round(p["total"] * pack, 2)
+        short = round(pack - pcs % pack, 2)
+        return ("凑 BMS 的几家店合计 {0:g} 件（{1:g} 箱），差 {2:g} 件凑满整箱", pcs, round(p["total"], 3), short)
     n = next(iter(p["stores"].values()))
     return ("{0:g} 箱 × 每箱 {1:g} 件 = {2:g} 件，不是整件", n, p["pack"], round(n * p["pack"], 3))
 

@@ -215,3 +215,13 @@ def test_pieces_boxes_survive_order_file_roundtrip():
     assert back == b and S.is_whole(back * 3)
     assert S._box_value("0.5") == 0.5 and S._box_value(2.0) == 2 and S._cell_xml("A1", 3.0, "") == '<c r="A1"><v>3</v></c>'
     assert S._cell_xml("A1", 1.7425, "") == '<c r="A1"><v>1.7425</v></c>'
+
+
+def test_total_problem_text_in_pieces():
+    """合计不是整箱：提示写件数、差几件（2026-12-04 实测：「0.666667 箱」不好懂）"""
+    from store_detail_window import pieces_to_boxes
+    sc = {"items": [{"row": 5, "pack": 24}]}
+    b = pieces_to_boxes(8, 24)
+    plan = {"stores": {}, "bms": {"status": "direct", "per_store": {1: {5: b}, 2: {5: b}}}}
+    fmt, *args = S.fraction_text(S.fraction_problems(sc, plan)[0])
+    assert fmt.format(*args) == "凑 BMS 的几家店合计 16 件（0.667 箱），差 8 件凑满整箱"
