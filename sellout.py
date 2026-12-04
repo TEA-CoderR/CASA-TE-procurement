@@ -546,13 +546,31 @@ def group(rows, by):
             key, name = (r["cat"], r["sub"]), r["small"] or r["mid"] or "—"
         a = g.setdefault(key, dict(_zero(), key=key, name=name, n=0, cat_name=r["cat_name"],
                                    mid=r["mid"] if by in ("mid", "small") else "",
-                                   small=r["small"] if by == "small" else ""))
+                                   small=r["small"] if by == "small" else "", per_st={}))
         for k in SUMS:
             a[k] += r.get(k) or 0.0
         a["n"] += 1
+        for s, x in (r.get("per") or {}).items():          # 各店的采销平衡（几家店一起看时；仓库不卖东西，不算）
+            if s == WAREHOUSE:
+                continue
+            b = a["per_st"].setdefault(s, [0.0, 0.0, 0.0])
+            b[0] += x.get("pv") or 0.0
+            b[1] += x.get("cost") or 0.0
+            b[2] += x.get("sv") or 0.0
     out = [metrics(a, agg=True) for a in g.values()]
     out.sort(key=lambda r: -r["sv"])
     return out
+
+
+def group_bal(res, by):
+    """group + 每行的采销平衡（res = build / view 的结果，要它的门店范围和开始日期）"""
+    scope, start = tuple(res.get("scope") or ()), res.get("start")
+    rows = group(res["rows"], by)
+    for r in rows:
+        balance(r, by, scope, start)
+        if r.get("per_bal") is not None and len(r["per_bal"]) < 2:
+            r["per_bal"] = None
+    return rows
 
 
 def bucket_counts(rows):
@@ -563,6 +581,130 @@ def bucket_counts(rows):
         a[0] += 1
         a[1] += r["rem_v"] or 0.0
     return [(k, n, t, c[k][0], c[k][1]) for k, n, t in BUCKETS]
+
+
+# ---------------------------------------------------------------- 采销平衡（2026-12-04 用户：L−N 评判标准）
+# 采销平衡 = 差额率 − 毛利率 = (销售额 − 采购额) ÷ 销售额 − (销售额 − 成本) ÷ 销售额 = (成本 − 采购额) ÷ 销售额
+#   = 这段时间库存（按进价）减少了多少，占销售额百分之几。正 = 在消化库存，负 = 在压货。
+# 库存增减 = 成本 − 采购额（€，= 销售−采购 − 毛利额；负 = 买的比卖掉的多，钱压在库存里）
+# 毛利用程序的（退货抵掉成本），不用 ERP 进销存报表的（退货成本当正数加，L−N 会偏高 0–4 个点）—— 用户 2026-12-04 定
+BAL_TOL = 0.03            # ±3 个点以内 = 平衡
+BAL_STRONG = 0.08         # 超过 ±8 个点 = 严重
+BAL_L_LOW, BAL_L_HIGH = 0.35, 0.40    # 差额率（L）健康区间：辅助提醒
+BAL_MIN_SV = 500.0        # 销售额不到 € 500 不评判
+SEASON_WORDS = ("NATAL", "CHRISTMAS", "XMAS", "HALLOWEEN", "CARNEVAL", "PASQUA", "BEFANA", "PRESEP")
+OPENED = {5: date(2026, 10, 15)}      # 新开的店：开业日（开业不到 90 天的时间段 = 开业铺货，不评判）
+OPEN_DAYS = 90
+BAL_LEVELS = (("over2", "压货严重", "err", "暂停进货一个月，缺货先调货"),
+              ("over1", "在压货", "warn", "只补紧急商品，观察一个月"),
+              ("ok", "平衡", "ok", "照常订货"),
+              ("under1", "库存在减少", "accent", "照常订，留意断货"),
+              ("under2", "库存减少快", "violet", "加订，先看卖完的商品"),
+              ("season", "季节货", "muted", "季节货：季末再评"),
+              ("opening", "开业铺货", "muted", "开业铺货：满 90 天再评"),
+              ("few", "数据不足", "muted", "销售额太少或进价不对，不评判"))
+BAL_NAME = {k: n for k, n, _t, _a in BAL_LEVELS}
+BAL_TONE = {k: t for k, _n, t, _a in BAL_LEVELS}
+BAL_ACTION = {k: a for k, _n, _t, a in BAL_LEVELS}
+BAL_ORDER = {k: i for i, (k, *_r) in enumerate(BAL_LEVELS)}
+# 导出给门店 / 老板看的意大利文（照用户 Excel「ANALISI ACQUISTI」的写法）
+BAL_IT = {"over2": "Scarto <−8 p.p. | acquisti eccessivi; scorte elevate: sospendere i riordini per un mese",
+          "over1": "Scarto −3/−8 p.p. | acquisti alti; scorte in aumento: ridurre gli acquisti",
+          "ok": "Equilibrio ±3 p.p. | mantenere il riordino",
+          "under1": "Scarto +3/+8 p.p. | smaltimento moderato: attenzione alle rotture",
+          "under2": "Scarto >+8 p.p. | acquisti bassi; scorte in calo: aumentare i riordini",
+          "season": "Merce stagionale: valutare a fine stagione",
+          "opening": "Apertura negozio: valutare dopo 90 giorni",
+          "few": "Dati insufficienti"}
+BAL_FILL = {"over2": ("FEE2E2", "B91C1C"), "over1": ("FEF3C7", "A16207"), "ok": ("DCFCE7", "15803D"),
+            "under1": ("DBEAFE", "1D4ED8"), "under2": ("EDE9FE", "6D28D9")}
+
+
+def bal_value(pv, cost, sv):
+    """(采销平衡, 库存增减 €)；销售额 ≤ 0 时采销平衡是 None"""
+    chg = (cost or 0.0) - (pv or 0.0)
+    return (chg / sv if sv and sv > 0 else None), chg
+
+
+def bal_level(v, sv, pv=None, pq=None, season=False, opening=False):
+    """采销平衡 → 等级键（见 BAL_LEVELS）"""
+    if opening:
+        return "opening"
+    if v is None or (sv or 0) < BAL_MIN_SV or (pq and pv is not None and pq > 0 and pv < 0):
+        return "few"
+    if season:
+        return "season"
+    if v < -BAL_STRONG:
+        return "over2"
+    if v < -BAL_TOL - 1e-9:
+        return "over1"
+    if v <= BAL_TOL + 1e-9:
+        return "ok"
+    return "under1" if v <= BAL_STRONG else "under2"
+
+
+def is_season(*names):
+    t = " ".join(str(x or "") for x in names).upper()
+    return any(w in t for w in SEASON_WORDS)
+
+
+def is_opening(scope, start):
+    """看的门店里有开业不到 90 天的（这段时间开头离开业日不到 90 天）"""
+    for s in scope or ():
+        d = OPENED.get(s)
+        if d and start and (start - d).days < OPEN_DAYS:
+            return True
+    return False
+
+
+def l_hint(diff_rate):
+    """差额率（L）不在 35–40% → 一句辅助提醒；在就空"""
+    if diff_rate is None:
+        return ""
+    if diff_rate < BAL_L_LOW:
+        return "差额率低于 35%：看毛利和周转"
+    if diff_rate > BAL_L_HIGH:
+        return "差额率高于 40%：看会不会断货"
+    return ""
+
+
+def balance(r, by="item", scope=(), start=None):
+    """一行（商品 / 组）加上 bal（采销平衡）、bal_chg（库存增减 €）、bal_lv（等级）、bal_hint；
+       组（不是商品、不是门店）且看几家店时，per_bal = {门店: (采销平衡, 等级)}"""
+    v, chg = bal_value(r.get("pv"), r.get("cost"), r.get("sv"))
+    r["bal"], r["bal_chg"] = v, chg
+    if by == "item":
+        r["bal_lv"] = None                    # 一个商品的比例没意义，只看库存增减
+        r["bal_hint"] = ""
+        return r
+    if by == "store":
+        season = False
+        opening = is_opening((r.get("key"),), start)
+    else:
+        season = is_season(r.get("name"), r.get("cat_name"), r.get("mid"), r.get("small")) if by != "sup" else \
+            is_season(r.get("name")) or bool(r.get("season"))
+        opening = is_opening(scope, start) and len(tuple(scope)) == 1
+    r["bal_lv"] = bal_level(v, r.get("sv"), r.get("pv"), r.get("pq"), season, opening)
+    r["bal_hint"] = l_hint(r.get("diff_rate")) if r["bal_lv"] not in ("few", "opening") else ""
+    ps = r.get("per_st")
+    if ps:
+        out = {}
+        for s, (pv, cost, sv) in ps.items():
+            bv, _c = bal_value(pv, cost, sv)
+            out[s] = (bv, bal_level(bv, sv, season=season, opening=is_opening((s,), start)))
+        r["per_bal"] = out
+    return r
+
+
+def bal_counts(rows):
+    """[(等级, 名称, 颜色, 几行, 库存增减 €)]（只列有的等级里的前五种 + 不评判的合成一行）"""
+    c = {k: [0, 0.0] for k, *_r in BAL_LEVELS}
+    for r in rows:
+        lv = r.get("bal_lv")
+        if lv in c:
+            c[lv][0] += 1
+            c[lv][1] += r.get("bal_chg") or 0.0
+    return [(k, n, t, c[k][0], c[k][1]) for k, n, t, _a in BAL_LEVELS]
 
 
 def scope_label(scope):
@@ -585,7 +727,7 @@ WIDTHS = (6, 9, 14, 16, 44, 10, 10, 10, 12, 10, 10, 12, 9, 9, 10, 12, 10, 12, 10
 NAVY, INK, MUTED, LINE, ZEBRA = "1F3A5F", "1F2937", "6B7280", "D9DEE7", "F7F9FC"
 BAND_FILL = {"采购": ("EDE9FE", "5B21B6"), "销售量": ("DBEAFE", "1D4ED8"), "销售率": ("CFFAFE", "0E7490"),
              "销采率": ("FEF3C7", "A16207"), "毛利": ("DCFCE7", "15803D"), "剩余库存": ("FFE4E6", "BE123C"),
-             "分类": ("F3F4F6", "374151")}
+             "分类": ("F3F4F6", "374151"), "采销平衡": ("FCE7F3", "9D174D")}
 BUCKET_FILL = {"out": ("DCFCE7", "15803D"), "good": ("CFFAFE", "0E7490"), "mid": ("DBEAFE", "1D4ED8"),
                "slow": ("FEF3C7", "A16207"), "none": ("FEE2E2", "B91C1C"), "nobuy": ("EDE9FE", "6D28D9"),
                "stock": ("F3F4F6", "6B7280")}
@@ -654,21 +796,29 @@ def _head(ws, title, sub, t, ncol):
         ws.merge_cells(f"A{r}:{L(ncol)}{r}")
 
 
-def _item_sheet(wb, name, title, sub, rows, by, url):
-    """一张进销存表（照 SELLOUT 模板的列）"""
+BAL_HEAD = ("Scostamento L−N", "库存增减", "Analisi acquisti")
+BAL_WIDTHS = (12, 13, 58)
+
+
+def _item_sheet(wb, name, title, sub, rows, by, url, scope=(), start=None):
+    """一张进销存表（照 SELLOUT 模板的列）；按组看时最后多三列 采销平衡（2026-12-04）"""
     from openpyxl.styles import Alignment, Border, PatternFill, Side
     from openpyxl.utils import get_column_letter as L
     from openpyxl.formatting.rule import DataBarRule
     ws = wb.create_sheet(_sheet_name(wb, name))
     item = by == "item"
-    ncol = len(HEAD2) if item else 24
+    ncol = len(HEAD2) if item else 24 + len(BAL_HEAD)
+    if not item:
+        for r in rows:
+            if "bal_lv" not in r:
+                balance(r, by, scope, start)
     thin = Side(style="thin", color=LINE)
     box = Border(left=thin, right=thin, top=thin, bottom=thin)
     center = Alignment(horizontal="center", vertical="center", wrap_text=True)
     t = total(rows)
     _head(ws, title, sub, t, ncol)
     for c in range(1, ncol + 1):
-        ws.column_dimensions[L(c)].width = WIDTHS[c - 1]
+        ws.column_dimensions[L(c)].width = WIDTHS[c - 1] if c <= 24 or item else BAL_WIDTHS[c - 25]
     if not item:
         ws.column_dimensions["B"].width = 3
         ws.column_dimensions["C"].width = 3
@@ -677,7 +827,8 @@ def _item_sheet(wb, name, title, sub, rows, by, url):
     ws.row_dimensions[TOP].height = 30
     ws.row_dimensions[TOP + 1].height = 24
     # 分组表头 + 列名
-    for a, b, text in BANDS:
+    bands = BANDS if item else BANDS[:-1] + ((21, 24, "分类"), (25, 27, "采销平衡"))
+    for a, b, text in bands:
         b = min(b, ncol)
         bg, fg = BAND_FILL[text]
         ws.merge_cells(start_row=TOP - 1, start_column=a, end_row=TOP - 1, end_column=b)
@@ -689,16 +840,20 @@ def _item_sheet(wb, name, title, sub, rows, by, url):
         ws.cell(TOP - 1, a).alignment = center
     heads = list(HEAD2[:ncol])
     if not item:
+        heads = list(HEAD2[:24]) + list(BAL_HEAD)
         heads[1], heads[2], heads[3], heads[4] = "", "", "N. articoli", GROUP_LABEL.get(by, "")
     for c, h in enumerate(heads, 1):
-        band = next((tx for a, b, tx in BANDS if a <= c <= b), None)
+        band = next((tx for a, b, tx in bands if a <= c <= b), None)
         bg, fg = BAND_FILL[band] if band else ("E5E7EB", INK)
         cell = ws.cell(TOP, c, h)
         cell.fill = PatternFill("solid", fgColor=bg)
         cell.font = _font(bold=True, color=fg if band else INK)
         cell.alignment = center
         cell.border = box
-    for c, h in HINTS.items():
+    hints = dict(HINTS)
+    if not item:
+        hints.update({25: "(销售成本-采购)/销售", 26: "销售成本-采购"})
+    for c, h in hints.items():
         cell = ws.cell(TOP + 1, c, h)
         cell.font = _font(size=7, color="9CA3AF")
         cell.alignment = center
@@ -714,7 +869,8 @@ def _item_sheet(wb, name, title, sub, rows, by, url):
                     dict((k, n) for k, n, _t in BUCKETS).get(r.get("bucket"), "")]
         else:
             ids = [i + 1, "", "", r["n"], r["name"]]
-            tail = ["", r.get("cat_name") or "", r.get("mid") or "", r.get("small") or ""]
+            tail = ["", r.get("cat_name") or "", r.get("mid") or "", r.get("small") or "",
+                    r.get("bal"), r.get("bal_chg"), BAL_IT.get(r.get("bal_lv"), "")]
         vals = ids + [r["stock"], r["pq"], r["p_avg"], r["pv"], r["sq"], r["s_avg"], r["sv"], r["rate_q"], r["rate_v"],
                       r["diff_rate"], r["diff"], r["margin"], r["profit"], r["rem_q"], r["rem_v"]] + tail
         for c, v in enumerate(vals, 1):
@@ -725,8 +881,8 @@ def _item_sheet(wb, name, title, sub, rows, by, url):
             cell.font = _font(color=INK)
             if zebra is not None:
                 cell.fill = zebra
-            if c in FMTS:
-                cell.number_format = FMTS[c]
+            if c in FMTS or (not item and c in (25, 26)):
+                cell.number_format = FMTS.get(c) or (F_PCT if c == 25 else F_EUR)
                 cell.alignment = Alignment(horizontal="right", vertical="center")
             elif c == 4:
                 cell.number_format = "0"
@@ -737,6 +893,11 @@ def _item_sheet(wb, name, title, sub, rows, by, url):
                 cell.alignment = Alignment(vertical="center", wrap_text=c == 5)
         if not item:
             ws.cell(y, 5).font = _font(color=INK, bold=True)
+            bf = BAL_FILL.get(r.get("bal_lv"))
+            if bf:
+                for c in (25, 27):
+                    ws.cell(y, c).fill = PatternFill("solid", fgColor=bf[0])
+                    ws.cell(y, c).font = _font(bold=True, color=bf[1], size=9 if c == 27 else 10)
         if item:
             bg, fg = BUCKET_FILL.get(r.get("bucket"), ("FFFFFF", INK))
             cb = ws.cell(y, 25)
@@ -754,13 +915,15 @@ def _item_sheet(wb, name, title, sub, rows, by, url):
            19: S(19), 20: S(20)}
     if not item:
         tot[4] = S(4)
+        tot[26] = f"=L{y}-R{y}-I{y}"
+        tot[25] = f"=IFERROR(Z{y}/L{y},0)"
     for c in range(1, ncol + 1):
         cell = ws.cell(y, c, tot.get(c))
         cell.fill = PatternFill("solid", fgColor=NAVY)
         cell.font = _font(bold=True, color="FFFFFF")
         cell.border = box
-        if c in FMTS:
-            cell.number_format = FMTS[c].replace("[Red]", "")
+        if c in FMTS or (not item and c in (25, 26)):
+            cell.number_format = (FMTS.get(c) or (F_PCT if c == 25 else F_EUR)).replace("[Red]", "")
             cell.alignment = Alignment(horizontal="right", vertical="center")
     ws.row_dimensions[y].height = 24
     # 销售率两列：绿色数据条（一眼看出卖得快慢）
@@ -894,7 +1057,7 @@ def export(res, rows, path, title="", url=None, by="item", items=None, filters_t
     multi = len(shops) > 1
     # 汇总
     _item_sheet(wb, "TUTTI PDV" if scope == list(ALL_SCOPE) else lab, title or f"SELL OUT · {lab}",
-                sub + f" · {len(rows):,} righe", rows, by, url)
+                sub + f" · {len(rows):,} righe", rows, by, url, scope, res.get("start"))
     # 每家门店
     if multi:
         for s in (shops if by != "store" else []):
@@ -903,7 +1066,7 @@ def export(res, rows, path, title="", url=None, by="item", items=None, filters_t
                 continue
             data = sr if by == "item" else group(sr, by)
             _item_sheet(wb, NAMES.get(s, str(s)), f"SELL OUT · {NAMES.get(s, str(s))}",
-                        sub + f" · {len(data):,} righe", data, by, url)
+                        sub + f" · {len(data):,} righe", data, by, url, (s,), res.get("start"))
         _store_sheet(wb, f"SELL OUT · {lab} · confronto negozi", sub, items, shops)
         wb.active = 0
     wb.save(path)
