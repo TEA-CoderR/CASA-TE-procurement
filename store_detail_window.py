@@ -1397,7 +1397,7 @@ class DetailWindow(ToolWindow):
             return
         self.goto_row(i)
 
-    def _set_origin(self, sid):
+    def _set_origin(self, sid, render=True):
         """原来在审的门店：门店按钮加橙色框（没选中时），详情栏各店库存里那家店名字橙色、写「原来审的」"""
         self._origin_sid = sid
         for b in self.store_group.buttons():
@@ -1407,6 +1407,9 @@ class DetailWindow(ToolWindow):
             if b.styleSheet() != css:
                 b.setStyleSheet(css)
             b.setToolTip(tr("你原来在审 {0} 的单，点这里回去", b.text()) if mark else "")
+        if render and getattr(self, "drawer", None) is not None and self.cur_di is not None and 0 <= self.cur_di < len(self.detail) \
+                and not self._loading:
+            self._render_drawer(self.cur_di, self._drawer_view[1] if self._drawer_view and self._drawer_view[0] == self.cur_di else None)
 
     def _index_of(self, path, sid, row):
         idx = getattr(self, "_di_index", None)
@@ -1662,7 +1665,7 @@ class DetailWindow(ToolWindow):
         self.setWindowTitle(tr("订货明细 — {0} 家供应商 · {1} 家门店", len(calc["schede"]), len(stores)))
         self._di_index = None
         self._drawer_view = None
-        self._set_origin(None)
+        self._set_origin(None, render=False)     # 明细还是旧的：先不画详情栏
 
         self.detail = []
         import reorder_service as _R

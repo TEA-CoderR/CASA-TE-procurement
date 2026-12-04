@@ -236,6 +236,7 @@ class ItemDrawer(QScrollArea):
         self.boxes.setTextFormat(Qt.RichText)
         dv.addWidget(self.boxes)
         tw = QWidget()
+        tw.setFixedHeight(24)            # 没有标签时也留着这一行：结论卡高度不变，下面各店那几行不会上下跳（双击会点到旁边那家）
         self.tags = QHBoxLayout(tw)
         self.tags.setContentsMargins(0, 0, 0, 0)
         self.tags.setSpacing(6)
@@ -288,6 +289,9 @@ class ItemDrawer(QScrollArea):
         self.stores_title.setToolTip(self._stores_tip)
         ov.addWidget(self.stores_title)
         sw = QWidget()
+        # 各店那几行要能点：里面的字不让全程序的「文字可选中」（erp_widgets.CopyHelper）做成可选 ——
+        # 不然鼠标按在店名 / 数字上被文字拿去选中，这一行收不到，点了没反应（2026-12-04 用户电脑真鼠标复现：125 次 49 次没反应）
+        sw.setProperty("noTextSelect", True)
         self.stores = QVBoxLayout(sw)
         self.stores.setContentsMargins(0, 0, 0, 0)
         self.stores.setSpacing(2)

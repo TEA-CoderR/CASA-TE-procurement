@@ -133,3 +133,48 @@ def test_store_row_click_on_release_and_origin_mark():
     assert picked == [2]
     d.show_stores(rows, 0.0, picked.append, origin=None)
     assert not d._store_pool[1][2].text().startswith("原来审的")
+
+
+def test_store_row_click_on_text_with_copy_helper():
+    """真程序装了全程序「文字可选中复制」（CopyHelper）：各店那几行第一次画出来时正在看的那一行没设成能点，
+    店名 / 数字被做成可选中的文字 → 以后点字被文字拿走、没反应（2026-12-04 用户电脑真鼠标 125 次 49 次没反应）"""
+    from PySide6.QtCore import QPoint, QEvent
+    from PySide6.QtTest import QTest
+    from erp_widgets import CopyHelper
+    from item_drawer import ItemDrawer
+    helper = CopyHelper(app)
+    app.installEventFilter(helper)
+    try:
+        d = ItemDrawer(350)
+        d.resize(350, 900)
+        d.show()
+        picked = []
+        first = [("FOIANO", 3.0, "", 1, False, 1, False), ("MARLIA", 0.0, "", 1, False, 2, False),
+                 ("S.FILIPPO", 0.0, "", 1, True, 3, True)]                    # 先看 S.FILIPPO
+        d.show_stores(first, 0.0, picked.append)
+        app.processEvents()
+        d.show_stores([r[:4] + (r[5] == 2, r[5], r[5] == 2) for r in first], 0.0, picked.append)   # 再回 MARLIA
+        app.processEvents()
+        row, n_, r_ = d._store_pool[2]                                            # S.FILIPPO 那一行
+        assert not (n_.textInteractionFlags() & Qt.TextSelectableByMouse)
+        QTest.mouseClick(n_, Qt.LeftButton, pos=QPoint(5, 5))
+        QTest.mouseClick(r_, Qt.LeftButton, pos=QPoint(5, 5))
+        app.processEvents()
+        assert picked == [3, 3]
+    finally:
+        app.removeEventFilter(helper)
+
+
+def test_decision_card_height_fixed():
+    """结论卡高度不随有没有标签变：下面各店那几行不上下跳（双击第二下会点到旁边那家）"""
+    from item_drawer import ItemDrawer
+    d = ItemDrawer(350)
+    d.resize(350, 900)
+    d.show()
+    d.show_decision("不订", "muted", 0, ("建议", 0), ("订货", 0))
+    d.show_tags([], "")
+    app.processEvents()
+    h0 = d.dec.sizeHint().height()
+    d.show_tags([("慢销", "warn")], "x")
+    app.processEvents()
+    assert d.dec.sizeHint().height() == h0
