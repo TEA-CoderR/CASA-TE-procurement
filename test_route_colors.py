@@ -42,6 +42,7 @@ def test_page_route_update_notifies_changed_suppliers_only():
 
     class Pg:
         _plan_state = staticmethod(P.StoreOrderPage._plan_state)
+        _route_state = classmethod(P.StoreOrderPage._route_state.__func__)
         _route_update = P.StoreOrderPage._route_update
 
     pg = Pg()
@@ -124,3 +125,57 @@ def test_list_store_cell_colored():
     w.page.route_states = {"/a": {}}
     w._style_route(0, 0)
     assert cell.data(Qt.BackgroundRole) is None and not cell.font().bold() and cell.toolTip() == ""
+
+
+def test_bms_fail_state_separate_from_not_ordered():
+    """凑 BMS 没凑成（BMS 不够起订量、这次不下）的店单独一种状态（紫色），不和别的「这次不订」一样灰"""
+    import store_order_page as P
+    rs = P.StoreOrderPage._route_state
+    plan = {"stores": {1: {"status": "wait"}, 2: {"status": "wait"}, 3: {"status": "wait"}, 4: {"status": "none"}},
+            "bms": {"stores": [1, 2], "status": "short"}}
+    assert [rs(plan, s) for s in (1, 2, 3, 4)] == ["bms_fail", "bms_fail", "short", "none"]
+    plan["bms"]["status"] = "direct"
+    plan["stores"][1]["status"] = plan["stores"][2]["status"] = "bms"
+    assert [rs(plan, s) for s in (1, 2, 3)] == ["bms_ok", "bms_ok", "short"]
+    plan["bms"] = None
+    assert rs(plan, 1) == "short"
+    w = _Stub()
+    w.page.route_states = {"/a": {1: "bms_fail"}}
+    w._paint_chips()
+    assert f"color:{T('violet')}" in w.btns[1].styleSheet() and "没凑成" in w.btns[1].toolTip()
+
+
+def _note_stub(qty, bms):
+    w = _Stub()
+    w.page._plans = {"/a": {"stores": {}, "bms": bms}}
+    w._cur = lambda sc, sid, row: qty.get(sid, 0)
+    w._bms_note = SW.DetailWindow._bms_note.__get__(w)
+    sc = {"path": "/a", "name": "SUPA", "sheets": {1: 0, 2: 0, 3: 0}, "moq_colli": 10, "moq_amount": 0}
+    return w, sc, {"row": 5, "pack": 50}
+
+
+def test_bms_note_total_and_short_pieces():
+    w, sc, it = _note_stub({1: 0.5, 2: 0.3, 3: 2}, {"stores": [1, 2], "status": "direct", "colli": 12, "amount": 300})
+    text, tok, tip = w._bms_note(sc, it, {1})
+    assert text == "凑 BMS 合计 0.8 箱（40 件），差 10 件凑满整箱" and tok == "err"
+    assert "FOIANO  0.5 箱（25 件）" in tip and "S." not in tip.splitlines()[0]
+    w, sc, it = _note_stub({1: 0.5, 2: 0.5}, {"stores": [1, 2], "status": "direct", "colli": 12, "amount": 300})
+    assert w._bms_note(sc, it, {1})[:2] == ("凑 BMS 合计 1 箱（50 件）", "warn")
+    # BMS 不够起订量：多一行、紫色
+    w, sc, it = _note_stub({1: 0.5, 2: 0.5}, {"stores": [1, 2], "status": "short", "colli": 6, "amount": 120})
+    text, tok, _ = w._bms_note(sc, it, {1})
+    assert tok == "violet" and text.splitlines()[1].startswith("BMS 合起来 6 箱 / €120，不够起订")
+    # 这家供应商没有凑 BMS：不显示
+    w, sc, it = _note_stub({1: 1}, None)
+    assert w._bms_note(sc, it, {1})[0] == ""
+
+
+def test_drawer_bms_note_and_violet_name():
+    from item_drawer import ItemDrawer
+    d = ItemDrawer(350)
+    d.show_stores([("FOIANO", 3.0, "", 0.5, True, 1, True, "bms_fail")], 0.0, lambda k: None)
+    assert f"color:{T('violet')}" in d._store_pool[0][1].styleSheet()
+    d.show_bms_note("凑 BMS 合计 0.8 箱", "err", "tip")
+    assert not d.bms_note.isHidden() and T("err") in d.bms_note.styleSheet() and d.bms_note.toolTip() == "tip"
+    d.show_bms_note("")
+    assert d.bms_note.isHidden()

@@ -191,10 +191,11 @@ class _ExcelKeys(QObject):
 
 VERDICT_TOKEN = {"transfer": "ok", "more": "accent", "less": "warn", "none": "faint", "same": "text", "nodb": "err"}
 # 这家店这次怎么订（和起订量检查表同一套颜色，2026-12-04 用户：用小数凑整箱时要在订货明细里就看得出哪几家是凑 BMS 的）
-ROUTE_FG = {"ok": "ok", "fill": "ok", "bms_ok": "warn", "short": "muted"}
-ROUTE_BG = {"ok": "ok_soft", "fill": "ok_soft", "bms_ok": "warn_soft", "short": "track"}
+# 2026-12-04 用户第 2 次：凑 BMS 凑不成时那几家和别的「这次不订」一样灰，认不出来 → 单独用紫色「凑 BMS 没凑成」
+ROUTE_FG = {"ok": "ok", "fill": "ok", "bms_ok": "warn", "bms_fail": "violet", "short": "muted"}
+ROUTE_BG = {"ok": "ok_soft", "fill": "ok_soft", "bms_ok": "warn_soft", "bms_fail": "violet_soft", "short": "track"}
 ROUTE_TEXT = {"ok": "直送（单独够起订量）", "fill": "凑单后直送", "bms_ok": "凑 BMS（BMS 订货后分货）",
-              "short": "这次不订（不够起订量）"}
+              "bms_fail": "凑 BMS 没凑成（BMS 合起来还不够起订量，这次不下）", "short": "这次不订（不够起订量）"}
 
 
 def route_tip(sup, state):
@@ -203,7 +204,7 @@ def route_tip(sup, state):
 
 
 def route_legend():
-    return tr("店名颜色 = 这个供应商这次怎么订：绿色 直送，橙色 凑 BMS，灰色 这次不订（和起订量检查表一样）")
+    return tr("店名颜色 = 这个供应商这次怎么订：绿色 直送，橙色 凑 BMS，紫色 凑 BMS 没凑成，灰色 这次不订")
 
 
 def _col(k):
@@ -1484,7 +1485,7 @@ class DetailWindow(ToolWindow):
             return
         st = self._route(sc["path"], sid)
         f = cell.font()
-        f.setBold(st in ("ok", "fill", "bms_ok"))
+        f.setBold(st in ("ok", "fill", "bms_ok", "bms_fail"))
         cell.setFont(f)
         if st:
             cell.setBackground(QColor(T(ROUTE_BG[st])))
@@ -1494,6 +1495,39 @@ class DetailWindow(ToolWindow):
             cell.setData(Qt.BackgroundRole, None)
             cell.setData(Qt.ForegroundRole, None)
             cell.setToolTip("")
+
+    def _bms_note(self, sc, it, here):
+        """
+        详情栏各店库存下面一行（2026-12-04 用户：用小数凑整箱时一眼看到）：凑 BMS 的几家店这个商品合计几箱、差几件凑满整箱；
+        BMS 合起来不够起订量（这次不下）也写出来。→ (文字, 颜色, 鼠标提示)；不相关返回空文字
+        """
+        plan = (self.page.__dict__.get("_plans") or {}).get(sc["path"])
+        b = (plan or {}).get("bms") or {}
+        members = [s_ for s_ in (b.get("stores") or []) if s_ in sc["sheets"]]
+        if not members:
+            return "", "warn", ""
+        ordered = S.bms_ordered(b)
+        pack = float(it.get("pack") or 1)
+        vals = {s_: self._cur(sc, s_, it["row"]) for s_ in members}
+        vals = {s_: n for s_, n in vals.items() if n}
+        lines, tok = [], ("warn" if ordered else "violet")
+        if vals:
+            total = S.box_round(sum(vals.values()))
+            pcs = round(total * pack, 2)
+            t = tr("凑 BMS 合计 {0:g} 箱（{1:g} 件）", round(total, 3), pcs)
+            if not S.is_whole(total):
+                t += tr("，差 {0:g} 件凑满整箱", round(pack - pcs % pack, 2))
+                tok = "err"
+            lines.append(t)
+        if not ordered and (vals or here & set(members)):
+            lines.append(tr("BMS 合起来 {0:g} 箱 / €{1:,.0f}，不够起订 {2}，这次不下",
+                            round(b.get("colli") or 0, 3), b.get("amount") or 0, S.moq_label(S.sc_moq(sc), mark=False)))
+        if not lines:
+            return "", tok, ""
+        tip = "\n".join([tr("凑 BMS 的门店：{0}", "、".join(S.STORE_SHEETS.get(s_, s_) for s_ in members))] +
+                         [f"{S.STORE_SHEETS.get(s_, s_)}  {round(n, 3):g} " + tr("箱") + f"（{pieces_text(n, pack)} " + tr("件") + "）"
+                          for s_, n in vals.items()])
+        return "\n".join(lines), tok, tip
 
     def routes_changed(self, paths):
         """起订量模拟变了（改了箱数、BMS 调整……）：这几家供应商的店名颜色重画；详情栏在改箱数时本来就会重画"""
@@ -1664,6 +1698,7 @@ class DetailWindow(ToolWindow):
                          self._route(sc["path"], osid)))
         dr.show_stores(rows, bms, self._pick_store, origin=self._origin_sid,
                        route_tip=lambda st: route_tip(sc["name"], st), legend=route_legend())
+        dr.show_bms_note(*self._bms_note(sc, it, {sid, home}))
         self._paint_chips()
 
     # ---------- 近两年每月销量（后台按门店读，只读数据库）----------

@@ -296,6 +296,11 @@ class ItemDrawer(QScrollArea):
         self.stores.setContentsMargins(0, 0, 0, 0)
         self.stores.setSpacing(2)
         ov.addWidget(sw)
+        # 凑 BMS 这个商品合计几箱、差几件凑满（2026-12-04 用户：用小数凑整箱时一眼看到）
+        self.bms_note = QLabel("")
+        self.bms_note.setWordWrap(True)
+        self.bms_note.hide()
+        ov.addWidget(self.bms_note)
         v.addLayout(ov)
         v.addStretch()
         d.setMaximumWidth(width)
@@ -449,6 +454,18 @@ class ItemDrawer(QScrollArea):
         self.viewbar.show()
 
     # ---------- 各店库存 ----------
+    def show_bms_note(self, text="", tok="warn", tip=""):
+        """各店库存下面一行：凑 BMS 的几家店这个商品合计几箱、差几件凑满整箱；text 空 = 不显示"""
+        n = self.bms_note
+        if not text:
+            n.hide()
+            return
+        n.setText(text)
+        n.setToolTip(tip)
+        _css(n, f"background:{T(tok + '_soft')}; color:{T(tok)}; border-radius:8px; padding:6px 10px; "
+                f"font-size:12px; font-weight:600;")
+        n.show()
+
     def show_stores(self, rows, bms=None, on_pick=None, origin=None, route_tip=None, legend=""):
         """rows = [(店名, 库存件数 或 None（数据库没有）, 够卖天数文字, 这次订几箱, 是不是正在看的店[, 门店键[, 是不是本店[, 怎么订]]])]。
         bms = BMS 仓库库存件数（None = 没数据，不显示那一行）；on_pick(门店键) = 点了一家店（行里有门店键才能点）。
@@ -509,9 +526,9 @@ class ItemDrawer(QScrollArea):
             # 只有正在看的那家蓝字加粗有底色；本店没在看时只写「本店」两个字，颜色照普通行（第一眼分得清，2026-12-03 真实数据试过）
             col = ("#CFE0FF" if dark else T("accent")) if me else (T("faint") if empty else T("text"))
             wt = "font-weight:600;" if me else ""
-            rfg = {"ok": "ok", "fill": "ok", "bms_ok": "warn", "short": "muted"}.get(route)
+            rfg = {"ok": "ok", "fill": "ok", "bms_ok": "warn", "bms_fail": "violet", "short": "muted"}.get(route)
             ncol = T(rfg) if rfg else col            # 店名：按这次怎么订上色；正在看的那家照样有底色、加粗
-            nwt = "font-weight:600;" if me or route in ("ok", "fill", "bms_ok") else ""
+            nwt = "font-weight:600;" if me or route in ("ok", "fill", "bms_ok", "bms_fail") else ""
             parts = [tr("数据库没有") if inv is None else f"{inv:g} " + tr("件")]
             if home:
                 parts.append(tr("本店"))

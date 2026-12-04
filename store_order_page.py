@@ -1646,7 +1646,7 @@ class StoreOrderPage:
         {路径: {门店: 状态}}。2026-12-04 用户：在订货明细里用小数凑整箱时看不出哪几家是凑 BMS 的 → 变了的供应商通知订货明细窗口重画店名颜色
         """
         old = self.__dict__.get("route_states") or {}
-        new = {p: {sid: self._plan_state(plan, sid) for sid in plan["stores"]} for p, plan in self._plans.items()}
+        new = {p: {sid: self._route_state(plan, sid) for sid in plan["stores"]} for p, plan in self._plans.items()}
         self.route_states = new
         changed = {p for p in set(old) | set(new) if old.get(p) != new.get(p)}
         if changed and self.detail_win is not None:
@@ -1654,6 +1654,15 @@ class StoreOrderPage:
                 self.detail_win.routes_changed(changed)
             except RuntimeError:                      # 窗口已经关了
                 pass
+
+    @classmethod
+    def _route_state(cls, plan, sid):
+        """订货明细用：和 _plan_state 一样，只是并进了 BMS、BMS 却不够起订量（这次不下）的店单独叫 bms_fail ——
+        2026-12-04 用户：凑不成整箱 / 不够起订量时那几家和别的「这次不订」一样灰，就认不出哪几家是凑 BMS 的了"""
+        b = plan.get("bms") or {}
+        if sid in (b.get("stores") or ()) and not S.bms_ordered(b) and (plan["stores"].get(sid) or {}).get("status") != "none":
+            return "bms_fail"
+        return cls._plan_state(plan, sid)
 
     def frac_problems(self, paths):
         """这几家供应商的小数箱数问题 → [(scheda, 问题)]（点配货前挡住用）"""
