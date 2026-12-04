@@ -309,3 +309,18 @@ def test_export_group_sheet_has_balance_columns(monkeypatch):
     assert ws.cell(last, 26).value == f"=L{last}-R{last}-I{last}"
     st = wb["FOIANO"]                                 # 各店那页也算了采销平衡
     assert st.cell(S.TOP, 27).value == "Analisi acquisti" and st.cell(S.FIRST, 27).value
+
+
+def test_several_stores_are_summary_only_and_counted_per_store():
+    """用户 12-04 定：几家店合在一起只当汇总看（不给红绿等级），统计按「供应商 × 门店」"""
+    r = S.metrics(dict(stock=0, pq=0, pv=10000.0, sq=0, sv=10000.0, cost=8000.0, name="SAIS", key=418,
+                       per_st={1: [6000.0, 4000.0, 5000.0], 2: [4000.0, 4000.0, 5000.0]}), agg=True)
+    S.balance(r, "sup", (1, 2), date(2026, 9, 1))
+    assert r["bal_lv"] == "multi"
+    assert r["per_bal"][1][1] == "over2" and r["per_bal"][2][1] == "ok" and r["per_bal"][1][2] == -2000.0
+    cnt = {k: (n, v) for k, _nm, _t, n, v in S.bal_counts([r])}
+    assert cnt["over2"] == (1, -2000.0) and cnt["ok"] == (1, 0.0) and cnt["multi"][0] == 0
+    one = S.metrics(dict(stock=0, pq=0, pv=6000.0, sq=0, sv=5000.0, cost=4000.0, name="SAIS"), agg=True)
+    assert S.balance(one, "sup", (1,), date(2026, 9, 1))["bal_lv"] == "over2"
+    both = S.metrics(dict(stock=0, pq=0, pv=6000.0, sq=0, sv=5000.0, cost=4000.0, name="SAIS"), agg=True)
+    assert S.balance(both, "sup", (0, 1), date(2026, 9, 1))["bal_lv"] == "over2"     # 一家店 + 仓库还是评判

@@ -217,9 +217,10 @@ class PerStoreDelegate(QStyledItemDelegate):
         n = len(data)
         gap = 4
         w = min(64.0, (r.width() - gap * (n - 1)) / max(1, n))
-        h = max(18.0, r.height() - 8.0)
+        h = max(16.0, r.height() - 8.0)
         y = r.center().y() - h / 2
-        px = max(8, int(round(10 * getattr(self, "zoom", 1.0))))
+        px = max(9, int(round(10 * getattr(self, "zoom", 1.0))))
+        two = h >= 2.6 * px                     # 放得下两行：上店名、下数字；放不下只写数字（店名看鼠标提示 / 列名）
         for i, (sid, v, lv) in enumerate(data):
             x = r.left() + i * (w + gap)
             tone = SO.BAL_TONE.get(lv, "muted")
@@ -233,11 +234,13 @@ class PerStoreDelegate(QStyledItemDelegate):
             f.setPixelSize(px)
             p.setFont(f)
             p.setPen(QColor(T("muted")))
-            p.drawText(QRectF(x, y + 1, w, h * 0.45), Qt.AlignHCenter | Qt.AlignBottom, STORE_SHORT.get(sid, str(sid)))
+            if two:
+                p.drawText(QRectF(x, y + 1, w, h * 0.45), Qt.AlignHCenter | Qt.AlignBottom,
+                           STORE_SHORT.get(sid, str(sid)))
             p.setFont(_num_font(px + 2, True))
             p.setPen(col)
-            p.drawText(QRectF(x, y + h * 0.45, w, h * 0.55 - 1), Qt.AlignHCenter | Qt.AlignVCenter,
-                       "–" if v is None else f"{v * 100:+.0f}")
+            p.drawText(QRectF(x, y + h * 0.45, w, h * 0.55 - 1) if two else QRectF(x, y, w, h),
+                       Qt.AlignHCenter | Qt.AlignVCenter, "–" if v is None else f"{v * 100:+.0f}")
         p.restore()
 
 
@@ -255,12 +258,30 @@ class GroupHeader(QHeaderView):
         return QSize(s.width(), int(58 * self.zoom))
 
     def paintSection(self, p, rect, logical):
-        if logical in self.bands:
-            r = rect.adjusted(0, rect.height() // 2, 0, 0)
-        else:
-            r = rect
+        """自己画列名（2026-12-04：程序统一的表头上下各留 9 像素、不跟着缩放，80% 时分组列下半截只剩 5 像素给字）"""
+        import theme
+        r = rect.adjusted(0, rect.height() // 2, 0, 0) if logical in self.bands else rect
         p.save()
-        super().paintSection(p, r, logical)
+        dark = theme.current() == "dark"
+        p.fillRect(r, QColor("#0A1020" if dark else T("surface2")))
+        p.setPen(QPen(QColor(T("line")), 1))
+        p.drawLine(QPointF(r.left(), r.bottom() + 0.5), QPointF(r.right() + 1, r.bottom() + 0.5))
+        m = self.model()
+        text = str(m.headerData(logical, Qt.Horizontal, Qt.DisplayRole) or "") if m is not None else ""
+        al = m.headerData(logical, Qt.Horizontal, Qt.TextAlignmentRole) if m is not None else None
+        try:
+            al = Qt.AlignmentFlag(int(al)) if al is not None else self.defaultAlignment()
+        except (TypeError, ValueError):
+            al = self.defaultAlignment()
+        f = QFont(self.font())
+        f.setPixelSize(max(9, int(round(11 * self.zoom))))
+        f.setBold(False)
+        p.setFont(f)
+        p.setPen(QColor(T("muted")))
+        pad = max(3, int(round(8 * self.zoom)))
+        tr_ = QRectF(r).adjusted(pad, 0, -pad, 0)
+        p.drawText(tr_, (al & Qt.AlignHorizontal_Mask) | Qt.AlignVCenter,
+                   QFontMetrics(f).elidedText(text, Qt.ElideRight, int(tr_.width())))
         p.restore()
 
     def paintEvent(self, e):
@@ -268,7 +289,7 @@ class GroupHeader(QHeaderView):
         p = QPainter(self.viewport())
         f = QFont(self.font())
         f.setBold(True)
-        f.setPixelSize(int(round(12 * self.zoom)))
+        f.setPixelSize(max(10, int(round(12 * self.zoom))))
         p.setFont(f)
         h = self.height() // 2
         runs = []
@@ -294,6 +315,22 @@ class GroupHeader(QHeaderView):
             p.setPen(QColor(T("head")))
             p.drawText(r, Qt.AlignCenter, tr(b))
         p.end()
+
+
+def _zoom_delegate(base, page):
+    """表格的格子代理：字号按页面的缩放比例放大缩小（缩放时不用重填每一格，只重画）"""
+    class Z(base):
+        def initStyleOption(self, o, idx):
+            super().initStyleOption(o, idx)
+            z = page.zoom
+            if z != 1.0:
+                f = QFont(o.font)
+                if f.pixelSize() > 0:
+                    f.setPixelSize(max(8, int(round(f.pixelSize() * z))))
+                elif f.pointSizeF() > 0:
+                    f.setPointSizeF(max(6.0, f.pointSizeF() * z))
+                o.font = f
+    return Z
 
 
 # =====================================================================
@@ -1002,8 +1039,9 @@ class SelloutPage:
         self.thumb = PI.thumb_size(self.settings) if self.settings.get("show_images", True) else 0
         for c, wd in enumerate(WIDTHS):
             t.setColumnWidth(c, wd + (self.thumb + 10 if c == 2 and self.thumb else 0))
+        t.setItemDelegate(_zoom_delegate(type(t.itemDelegate()), self)(t))
         if self.thumb:
-            t.setItemDelegateForColumn(2, PI.ThumbDelegate(t, 0, None, self.settings))
+            t.setItemDelegateForColumn(2, _zoom_delegate(PI.ThumbDelegate, self)(t, 0, None, self.settings))
         self.per_dlg = PerStoreDelegate(t)
         t.setItemDelegateForColumn(C_PER, self.per_dlg)
         self.t = t
@@ -1385,7 +1423,7 @@ class SelloutPage:
         import sellout as SO
         res = self.res
         bk = dict((k, (n, tone)) for k, n, tone in SO.BUCKETS)
-        data = SO.group_bal(res, self.view)
+        data = self._groups(self.view)
         rows = []
         item = self.view == "item"
         for r in data:
@@ -1408,12 +1446,21 @@ class SelloutPage:
             pb = r.get("per_bal") or {}
             disp += ["" if r.get("bal") is None or item else f"{r['bal'] * 100:+.1f}",
                      tr(SO.BAL_NAME[lv]) if lv else "", _eur(r.get("bal_chg"), 0), ""]
-            worst = min((v for v, _l in pb.values() if v is not None), default=None)
+            worst = min((x[0] for x in pb.values() if x[0] is not None), default=None)
             keys += [-1e18 if r.get("bal") is None or item else r["bal"], SO.BAL_ORDER.get(lv, 99),
                      r.get("bal_chg") or 0.0, 1e18 if worst is None else worst]
             rows.append((r, disp, keys))
         self.rows = rows
-        if self.bal_pick and (item or not any(r.get("bal_lv") == self.bal_pick for r, _d, _k in rows)):
+        self._longest = {}                       # 每个数字列最长的字（等宽字体：最长的就是最宽的），缩放后列宽至少放得下它
+        for c in NUMERIC:
+            best = ""
+            for _r, d, _k in rows:
+                if len(d[c]) > len(best):
+                    best = d[c]
+            self._longest[c] = best
+        if self.bal_pick and (item or not any(r.get("bal_lv") == self.bal_pick or
+                                              any(x[1] == self.bal_pick for x in (r.get("per_bal") or {}).values())
+                                              for r, _d, _k in rows)):
             self.bal_pick = None
             self.bal_chip.hide()
         t = self.t
@@ -1440,10 +1487,20 @@ class SelloutPage:
             self.ctl.sort_col, self.ctl.sort_desc = 9, True             # 默认按销售额从高到低
         self.ctl.render()
         self._update_sum()
+        self._fit_numbers()
         QTimer.singleShot(0, self._sync_sum)
         self._update_bal_list(None if item else data)
 
     # ---------- 采销平衡 ----------
+    def _groups(self, by):
+        """SO.group_bal 的结果按（这次的数据, 看法）存起来：切看法、点等级、切右上不再重算 3 万个商品"""
+        import sellout as SO
+        if getattr(self, "_gc_res", None) is not self.res:
+            self._gc_res, self._gc = self.res, {}
+        if by not in self._gc:
+            self._gc[by] = SO.group_bal(self.res, by)
+        return self._gc[by]
+
     def set_side(self, k):
         self.side = k
         self.cfg["side"] = k
@@ -1454,6 +1511,8 @@ class SelloutPage:
             b.setChecked(kk == self.side)
         bal = self.side == "bal"
         self.side_stack.setCurrentIndex(1 if bal else 0)
+        if bal and self.res is not None:
+            self._update_bal_list(None if self.view == "item" else self._groups(self.view))
         if bal:
             self.c_bk.set_title(tr("采销平衡"), tr(
                 "采销平衡 = 差额率 − 毛利率 = 这段时间库存（按进价）减少了多少，占销售额百分之几。\n"
@@ -1466,14 +1525,16 @@ class SelloutPage:
     def _update_bal_list(self, data):
         """右上「采销平衡」：按现在明细的看法分组（按商品看时按供应商）"""
         import sellout as SO
-        if self.res is None:
+        if self.res is None or self.side != "bal":           # 右上没在看采销平衡：不算
             return
         by = self.view if data is not None else "sup"
         if data is None:
-            data = SO.group_bal(self.res, by)
+            data = self._groups(by)
         self._bal_by = by
         self.bal_list.set(SO.bal_counts(data), self.bal_pick)
-        self.bal_cap.setText(tr("按{0}分 · 右边：几行 · 库存增减（€）", tr(SO.GROUP_LABEL.get(by, ""))))
+        multi = any(r.get("bal_lv") == "multi" for r in data)
+        self.bal_cap.setText(tr("按{0} × 门店分 · 右边：几个 · 库存增减（€）", tr(SO.GROUP_LABEL.get(by, ""))) if multi
+                             else tr("按{0}分 · 右边：几行 · 库存增减（€）", tr(SO.GROUP_LABEL.get(by, ""))))
         res = self.res
         nd = (res["end"] - res["start"]).days + 1
         notes = []
@@ -1498,7 +1559,7 @@ class SelloutPage:
                 self.ctl.sort_col, self.ctl.sort_desc = C_CHG, False      # 压得最多的在最上面
             self.ctl.render()
             self._update_sum()
-            self._update_bal_list(None if self.view == "item" else SO.group_bal(self.res, self.view))
+            self._update_bal_list(None if self.view == "item" else self._groups(self.view))
 
     # ---------- 全屏 / 缩放 ----------
     def set_full(self, on):
@@ -1554,36 +1615,76 @@ class SelloutPage:
         self.set_zoom(zs[max(0, min(len(zs) - 1, i + d))])
 
     def set_zoom(self, z, first=False):
-        """表格（字、行高、列宽、表头、合计行）一起放大缩小；记在自己电脑上"""
+        """表格（字、行高、列宽、表头、合计行）一起放大缩小；记在自己电脑上。
+        列宽从「100% 时的宽度」算（_wbase），来回缩放不会越变越宽；最小列宽也跟着缩。只重画，不重填表格"""
         z = max(ZOOMS[0], min(ZOOMS[-1], float(z)))
-        old = 1.0 if first else self.zoom
+        old = self.zoom
+        if not first and abs(z - old) < 1e-6:
+            return
+        t, s = self.t, self.t_sum
+        hh = t.horizontalHeader()
+        if not hasattr(self, "_wbase"):
+            self._wbase = {}
+            self._zooming = False
+            hh.sectionResized.connect(self._user_resized)
+        for c in range(t.columnCount()):                 # 还没记的：按现在的宽度折回 100%
+            if c not in self._wbase and not t.isColumnHidden(c):
+                self._wbase[c] = t.columnWidth(c) / old
         self.zoom = z
         self.cfg["zoom"] = z
         self.z_lab.setText(f"{z * 100:.0f}%")
-        t, s = self.t, self.t_sum
-        hh = t.horizontalHeader()
         hh.zoom = z
         self.per_dlg.zoom = z
-        px = int(round(13 * z))
-        t.setStyleSheet(f"QTableWidget {{ font-size:{px}px; }} QHeaderView::section {{ font-size:{max(8, int(round(11 * z)))}px; }}")
-        hh.setMinimumHeight(int(58 * z))
-        hh.setMaximumHeight(int(58 * z))
-        if not first and old != z:
-            r = z / old
-            hh.blockSignals(True)
-            for c in range(t.columnCount()):
-                if not t.isColumnHidden(c):
-                    t.setColumnWidth(c, max(30, int(round(t.columnWidth(c) * r))))
-            hh.blockSignals(False)
-            hh.sectionResized.emit(0, t.columnWidth(0), t.columnWidth(0))
+        self._zooming = True
+        try:
+            hh.setMinimumSectionSize(max(20, int(round(36 * z))))
+            hh.setMinimumHeight(int(58 * z))
+            hh.setMaximumHeight(int(58 * z))
+            if not first:
+                for c, w in self._wbase.items():
+                    if not t.isColumnHidden(c):
+                        t.setColumnWidth(c, max(20, int(round(w * z))))
+        finally:
+            self._zooming = False
         h = int(round(38 * z))
         s.setFixedHeight(h)
         s.verticalHeader().setDefaultSectionSize(h)
         self._row_h()
+        hh.viewport().update()
+        t.viewport().update()
         if self.res is not None and not first:
-            self.ctl.render()
             self._update_sum()
+            self._fit_numbers()
         QTimer.singleShot(0, self._sync_sum)
+
+    def _fit_numbers(self):
+        """数字列至少放得下最长的数（以前 100% 时也会显示成「27,692.…」；缩小后字体变窄的比例和列宽不一样）"""
+        import theme
+        if not getattr(self, "_longest", None):
+            return
+        z = self.zoom
+        f = theme.num_font(10)
+        f.setPointSizeF(max(6.0, 10 * z))
+        fb = _num_font(int(round(13 * z)), True)
+        fm, fmb = QFontMetrics(f), QFontMetrics(fb)
+        pad = 32                                  # 格子左右留白是样式表里固定的 10 像素，不跟着缩放
+        sums = getattr(self, "_sum_txt", {}) or {}
+        t = self.t
+        self._zooming = True
+        try:
+            for c, txt in self._longest.items():
+                if t.isColumnHidden(c):
+                    continue
+                need = max(fm.horizontalAdvance(txt), fmb.horizontalAdvance(sums.get(c, ""))) + pad
+                if t.columnWidth(c) < need:
+                    t.setColumnWidth(c, need)
+        finally:
+            self._zooming = False
+
+    def _user_resized(self, c, _old, new):
+        """用户自己拖了列宽：记成 100% 时的宽度（缩放时程序改的不算）"""
+        if not getattr(self, "_zooming", False) and new > 0:
+            self._wbase[c] = new / self.zoom
 
     def _search_for(self, text):
         self.set_bucket(None)
@@ -1597,7 +1698,8 @@ class SelloutPage:
         r, disp, _ = self.rows[i]
         if self.bucket and self.view == "item" and r.get("bucket") != self.bucket:
             return True
-        if self.bal_pick and self.view != "item" and r.get("bal_lv") != self.bal_pick:
+        if self.bal_pick and self.view != "item" and r.get("bal_lv") != self.bal_pick and \
+                not any(x[1] == self.bal_pick for x in (r.get("per_bal") or {}).values()):
             return True
         q = self.search.text().strip().lower()
         if q:
@@ -1616,10 +1718,6 @@ class SelloutPage:
             x = self.t.item(k, c)
             if x is not None and lv:
                 x.setForeground(tc)
-                if c == C_LV:
-                    fb = x.font()
-                    fb.setBold(True)
-                    x.setFont(fb)
                 tip = tr("建议：{0}", tr(SO.BAL_ACTION.get(lv, "")))
                 if r.get("bal") is not None:
                     tip = tr("采销平衡 {0:+.1f} = 差额率 {1} − 毛利率 {2}", r["bal"] * 100, _pct(r.get("diff_rate")),
@@ -1634,22 +1732,12 @@ class SelloutPage:
         x = self.t.item(k, C_PER)
         if x is not None:
             if pb:
-                x.setData(Qt.UserRole, [(sid, v, l_) for sid, (v, l_) in sorted(pb.items(), key=lambda kv: (kv[0] == 0, kv[0]))])
-                x.setToolTip("\n".join(f"{SO.NAMES.get(sid, sid)}：" + ("–" if v is None else f"{v * 100:+.1f}") +
-                                       f" · {tr(SO.BAL_NAME.get(l_, ''))}"
-                                       for sid, (v, l_) in sorted(pb.items(), key=lambda kv: (kv[0] == 0, kv[0]))))
+                its = sorted(pb.items())
+                x.setData(Qt.UserRole, [(sid, v[0], v[1]) for sid, v in its])
+                x.setToolTip("\n".join(f"{SO.NAMES.get(sid, sid)}：" + ("–" if v[0] is None else f"{v[0] * 100:+.1f}") +
+                                       f" · {tr(SO.BAL_NAME.get(v[1], ''))} · € {v[2]:,.0f}" for sid, v in its))
             else:
                 x.setData(Qt.UserRole, None)
-        if self.zoom != 1.0:
-            for c in range(self.t.columnCount()):
-                x = self.t.item(k, c)
-                if x is not None:
-                    f = x.font()
-                    if f.pixelSize() > 0:
-                        f.setPixelSize(max(7, int(round(f.pixelSize() * self.zoom))))
-                    elif f.pointSizeF() > 0:
-                        f.setPointSizeF(max(6.0, f.pointSizeF() * self.zoom))
-                    x.setFont(f)
         err, faint = QColor(T("err")), QColor(T("faint"))
         for c in range(3, 18):
             v = keys[c]
@@ -1701,6 +1789,7 @@ class SelloutPage:
         import sellout as SO
         bal, chg = SO.bal_value(t["pv"], t["cost"], t["sv"])
         vals += ["" if bal is None else f"{bal * 100:+.1f}", "", _eur(chg, 0), ""]
+        self._sum_txt = {c: v for c, v in enumerate(vals) if c in NUMERIC}
         nums = [None, None, None, t["stock"], t["pq"], t["p_avg"], t["pv"], t["sq"], t["s_avg"], t["sv"], t["rate_q"],
                 t["rate_v"], t["diff_rate"], t["diff"], t["margin"], t["profit"], t["rem_q"], t["rem_v"]] + \
             [None] * 6 + [bal, None, chg, None]

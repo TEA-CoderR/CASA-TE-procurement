@@ -602,7 +602,8 @@ BAL_LEVELS = (("over2", "压货严重", "err", "暂停进货一个月，缺货�
               ("under2", "库存减少快", "violet", "加订，先看卖完的商品"),
               ("season", "季节货", "muted", "季节货：季末再评"),
               ("opening", "开业铺货", "muted", "开业铺货：满 90 天再评"),
-              ("few", "数据不足", "muted", "销售额太少或进价不对，不评判"))
+              ("few", "数据不足", "muted", "销售额太少或进价不对，不评判"),
+              ("multi", "几家店合看", "muted", "几家店合在一起不评判：点一家门店，或看「各店」一列"))
 BAL_NAME = {k: n for k, n, _t, _a in BAL_LEVELS}
 BAL_TONE = {k: t for k, _n, t, _a in BAL_LEVELS}
 BAL_ACTION = {k: a for k, _n, _t, a in BAL_LEVELS}
@@ -615,7 +616,8 @@ BAL_IT = {"over2": "Scarto <−8 p.p. | acquisti eccessivi; scorte elevate: sosp
           "under2": "Scarto >+8 p.p. | acquisti bassi; scorte in calo: aumentare i riordini",
           "season": "Merce stagionale: valutare a fine stagione",
           "opening": "Apertura negozio: valutare dopo 90 giorni",
-          "few": "Dati insufficienti"}
+          "few": "Dati insufficienti",
+          "multi": "Più negozi insieme: valutare negozio per negozio"}
 BAL_FILL = {"over2": ("FEE2E2", "B91C1C"), "over1": ("FEF3C7", "A16207"), "ok": ("DCFCE7", "15803D"),
             "under1": ("DBEAFE", "1D4ED8"), "under2": ("EDE9FE", "6D28D9")}
 
@@ -684,14 +686,17 @@ def balance(r, by="item", scope=(), start=None):
         season = is_season(r.get("name"), r.get("cat_name"), r.get("mid"), r.get("small")) if by != "sup" else \
             is_season(r.get("name")) or bool(r.get("season"))
         opening = is_opening(scope, start) and len(tuple(scope)) == 1
+    shops = [s for s in (scope or ()) if s != WAREHOUSE]
     r["bal_lv"] = bal_level(v, r.get("sv"), r.get("pv"), r.get("pq"), season, opening)
+    if by != "store" and len(shops) > 1 and r["bal_lv"] not in ("few", "season"):
+        r["bal_lv"] = "multi"             # 用户 12-04 定：几家店合在一起只当汇总看，等级按每家店自己的（各店）
     r["bal_hint"] = l_hint(r.get("diff_rate")) if r["bal_lv"] not in ("few", "opening") else ""
     ps = r.get("per_st")
     if ps:
         out = {}
         for s, (pv, cost, sv) in ps.items():
             bv, _c = bal_value(pv, cost, sv)
-            out[s] = (bv, bal_level(bv, sv, season=season, opening=is_opening((s,), start)))
+            out[s] = (bv, bal_level(bv, sv, season=season, opening=is_opening((s,), start)), cost - pv)
         r["per_bal"] = out
     return r
 
@@ -701,7 +706,12 @@ def bal_counts(rows):
     c = {k: [0, 0.0] for k, *_r in BAL_LEVELS}
     for r in rows:
         lv = r.get("bal_lv")
-        if lv in c:
+        pb = r.get("per_bal")
+        if lv == "multi" and pb:                  # 几家店合看：按「这一组 × 每家店」数
+            for _v, l2, chg in pb.values():
+                c[l2][0] += 1
+                c[l2][1] += chg
+        elif lv in c:
             c[lv][0] += 1
             c[lv][1] += r.get("bal_chg") or 0.0
     return [(k, n, t, c[k][0], c[k][1]) for k, n, t, _a in BAL_LEVELS]
