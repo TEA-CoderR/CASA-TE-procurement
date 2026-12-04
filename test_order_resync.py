@@ -226,3 +226,38 @@ def test_commands_find_changed_files_and_sync(tmp_path):
     CMD.order_file_sync(st, res, actor="t")
     st.reload()
     assert CMD.order_file_changes(st) == []                    # 同步后记录里的修改时间更新了
+
+
+def test_order_merged_with_excel_row_found_by_file_no_duplicate(tmp_path):
+    """2026-12-04 ZAMBETTI S.CONCORDIO：待登记和 PIANO 手填的那行合并了（单号换了）→ 同步按文件名 + 门店 + 供应商找到它，不多建一张"""
+    sc, rows, folder, st, mp, written = _setup(tmp_path, {1: {0: 30}, 2: {1: 5}}, {})
+    day = RS.load_meta(mp)["day"]
+    old = OT.draft_id("store_orders", day, "1", "PROVA")
+    o = dict(st.orders[old])
+    st.delete([old])
+    o.update({"draft": None, "date": day, "supplier": "Prova"})  # PIANO 里供应商写法不一样
+    new = st.add(o)                                            # Excel 那张：单号不一样，已下单
+    st.reload()
+    assert new != old and not OT.is_draft(st.orders[new])
+    f1 = os.path.join(folder, "Ordine_PROVA_MARLIA_0112.xlsx")
+    _set(f1, "MARLIA", f"H{rows[1]}", 6)                       # MARLIA 5 → 6（FOIANO 没改）
+    res = RS.scan(mp)
+    assert RS._orders(st, res["meta"])[1][0] == new
+    RS.apply(res, st, actor="t")
+    st.reload()
+    assert old not in st.orders and st.orders[new]["colli"] == 30
+    assert len([k for k, x in st.orders.items() if x.get("store") == "1"]) == 1
+
+
+def test_no_resend_warning_when_edited_file_was_the_one_sent(tmp_path):
+    """2026-12-04 用户「这是错误的提醒」：已发出的单在订单跟踪里的箱数、金额已经就是同步后的 → 不提示「同步后要重新发」"""
+    sc, rows, folder, st, mp, written = _setup(tmp_path, {1: {0: 30}}, {})
+    f1 = os.path.join(folder, "Ordine_PROVA_FOIANO_0112.xlsx")
+    _set(f1, "FOIANO", f"H{rows[0]}", 20)
+    oid = OT.draft_id("store_orders", RS.load_meta(mp)["day"], "1", "PROVA")
+    st.set(oid, {"draft": None, "colli": 20, "amount": 20 * 12})      # 发出去的就是 20 箱（订单跟踪已经是）
+    res = RS.scan(mp)
+    assert [(c["old"], c["new"]) for c in res["cells"]] == [(30, 20)]
+    assert RS.sent_changed(res, st) == []
+    st.set(oid, {"colli": 30, "amount": 30 * 12})                    # 发出去的是 30 箱 → 要重新发
+    assert RS.sent_changed(res, st) == [1]
