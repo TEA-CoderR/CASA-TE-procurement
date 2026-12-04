@@ -1352,17 +1352,28 @@ class TrackingPage:
         self.btn_files.set_count(len(self._fc_items))
         self.btn_files.setVisible(bool(self._fc_items))
 
-    def open_file_changes(self):
-        items = getattr(self, "_fc_items", None) or []
-        if not items or self.st is None:
+    def open_file_changes(self, metas=None):
+        """metas：只看这几家供应商（总仓采购结果页「同步订单文件改动」，2026-12-04）；None = 顶栏按钮，有改动的全部"""
+        if metas is None:
+            metas = [x["meta"] for x in getattr(self, "_fc_items", None) or []]
+            if not metas:
+                return
+        if self.st is None:
+            QMessageBox.information(self.win, tr("订单文件改动"), tr("还没设置订单跟踪文件夹（采购订单跟踪 → 设置）"))
+            return
+        if not metas:
+            QMessageBox.information(self.win, tr("订单文件改动"), tr("这次生成的订单文件没有找到程序的记录（_programma），没法同步"))
             return
         from erp_widgets import BusyDialog
         import commands as CMD
         st = self.st
-        res, err = BusyDialog.run(self.win, tr("订单文件改动"), tr("正在读 {0} 家供应商的订单文件…", len(items)),
-                                  lambda: CMD.order_file_scan(st, [x["meta"] for x in items]))
+        res, err = BusyDialog.run(self.win, tr("订单文件改动"), tr("正在读 {0} 家供应商的订单文件…", len(metas)),
+                                  lambda: CMD.order_file_scan(st, metas))
         if err:
             QMessageBox.warning(self.win, tr("订单文件改动"), tr("订单文件读不了：{0}", err))
+            return
+        if not any(r is not None and r["changed"] for r, _e in res) and not any(e for _r, e in res):
+            QMessageBox.information(self.win, tr("订单文件改动"), tr("订单文件里的箱数、去向和程序里的一样，不用同步"))
             return
         from order_resync_dialog import OrderResyncDialog
 
@@ -1381,7 +1392,7 @@ class TrackingPage:
                     self.win.show_toast(tr("已撤销：订单文件和订单跟踪都改回同步之前"))
                 except Exception as e:
                     self.win.show_toast(tr("撤销没成功：{0}", e))
-            self.win.show_toast(tr("✓ {0} 家供应商的订单文件已同步，要发的文件已重新生成", len(undos)), 12000,
+            self.win.show_toast(tr("✓ {0} 家供应商的订单文件已同步进订单跟踪", len(undos)), 12000,
                                 action=(tr("撤销"), back))
         OrderResyncDialog(self, res, on_done=done).exec()
 
@@ -1398,6 +1409,22 @@ class TrackingPage:
         self.render()
         self._portal_tick()
 
+    def show_drafts(self, paths):
+        """
+        总仓采购结果页「前往订单跟踪发送」（2026-12-04）：切到看板，选中这次生成的第一张待登记（详情栏「发送订单邮件」）。
+        paths：这次生成的订单文件。返回找到几张待登记
+        """
+        if self.st is None:
+            return 0
+        want = {os.path.normcase(os.path.abspath(p)) for p in paths or [] if p}
+        ids = [r["id"] for r in self.rows if OT.is_draft(r) and r.get("file")
+               and os.path.normcase(os.path.abspath(str(r["file"]))) in want]
+        self._show_view(0)
+        for oid in ids:
+            if self.board.select_id(oid):
+                break
+        return len(ids)
+
     def send_order(self, r):
         from send_order_dialog import open_send
         # 2026-12-01：这家供应商这次的订单文件有人在 Excel 里改过、还没同步 → 先问（发出去的就是改过的文件，程序里的金额对不上）
@@ -1410,7 +1437,7 @@ class TrackingPage:
             box.setIcon(QMessageBox.Warning)
             box.setWindowTitle(tr("发送此订单"))
             box.setText(tr("{0} 的订单文件有人在 Excel 里改过，还没同步进程序", fc["supplier"]))
-            box.setInformativeText(tr("先同步：程序按改好的内容重新生成要发的文件，订单跟踪的金额 / 去向跟着改。\n照样发：发的是现在的文件，程序里的金额可能对不上。"))
+            box.setInformativeText(tr("先同步：订单跟踪的金额 / 箱数 / 去向照改好的文件改（同事改的文件留着）。\n照样发：发的是现在的文件，程序里的金额可能对不上。"))
             b_sync = box.addButton(tr("先同步"), QMessageBox.AcceptRole)
             b_send = box.addButton(tr("照样发"), QMessageBox.DestructiveRole)
             box.addButton(tr("取消"), QMessageBox.RejectRole)

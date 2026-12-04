@@ -291,3 +291,35 @@ def test_deleted_program_row_not_restored_again_and_identical_row_adopted():
     assert len(OT.read_excel(x)[0]) == n0                         # 没多一行
     assert st2.orders[again]["ref"] and st2.orders[again]["xid"]
     assert XS.pending(st2, "pc2", everyone=True) == []
+
+
+def test_new_order_written_under_dated_orders_not_under_preorders():
+    """2026-12-04 用户：新的单写在有下单日期的单下面，不要写到「预订单」那一段下面"""
+    from openpyxl import Workbook, load_workbook
+    ws = Workbook().active
+    for r, (d, sup) in {4: (datetime(2026, 12, 1), "A"), 5: (datetime(2026, 12, 3), "B"), 9: ("预订单", "RUBIES"),
+                        10: (datetime(2026, 12, 4), "ZAMBETTI")}.items():      # 第 10 行：以前写错到预订单下面的
+        ws.cell(r, 1).value, ws.cell(r, 2).value = d, sup
+    assert XS._append_row(ws, 3, 1) == 6
+    ws.cell(6, 1).value, ws.cell(7, 2).value, ws.cell(8, 1).value = datetime(2026, 12, 4), "X", datetime(2026, 12, 4)
+    assert XS._append_row(ws, 3, 1) == 11                     # 预订单上面没有空行了：照以前写在最后
+    ws2 = Workbook().active
+    ws2.cell(9, 1).value = "预订单"                            # 月初还没有单：写在表头下面第一行
+    assert XS._append_row(ws2, 3, 1) == 4
+    assert XS._append_row(Workbook().active, 3, 1) == 4
+    # 整个写回：新的单在预订单上面
+    d = tempfile.mkdtemp()
+    x = os.path.join(d, "PIANO ACQUISTO MESILE  NUOVO.xlsx")
+    _piano(x, [(datetime(2026, 11, 2), "SAIS", 100.0, None, None)] + [(None, None, None, None, None)] * 4
+           + [("预订单", "RUBIES", 300.0, None, None)])
+    wb = load_workbook(x)
+    for r in range(5, 9):
+        wb["NOV"].cell(r, 3).value = None                     # 空行（_piano 每行都写了下单人）
+    wb.save(x)
+    _set_mtime(x, time.time() - 3600)
+    st = OT.Store(d, me="pc1", host="h1").reload()
+    OT.import_file(st, x)
+    st.add({"date": "2026-11-04", "store": "1", "supplier": "ZAMBETTI", "amount": 751.28, "buyer": "XH"})
+    assert XS.writeback(st, x, "pc1")["status"] == "ok"
+    w = load_workbook(x)["NOV"]
+    assert w.cell(5, 2).value == "ZAMBETTI" and w.cell(9, 1).value == "预订单" and w.cell(10, 2).value is None

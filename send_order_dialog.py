@@ -215,6 +215,14 @@ class SendOrderDialog(QDialog):
             row.addStretch()
             av.addLayout(row)
             self.att.append((cb, path, name))
+        size = MS.mb(d.get("size") or 0)
+        if size > MS.SHRINK_OVER_MB:
+            # 2026-12-04 S.CONCORDIO 75 MB 发不出去：WPS 把商品原图存进了订单文件
+            big = QLabel(tr("附件 {0} MB，发送时自动把图片缩小 ⓘ", f"{size:.0f}"))
+            big.setStyleSheet(f"color:{T('warn')};")
+            big.setToolTip(tr("订单文件用 WPS 存过以后会把商品原图存进去，文件很大，邮件服务器收不下（会显示服务器断开）。\n"
+                              "发出去的那份把图片缩成小图，表格内容不变；原文件不动。"))
+            av.addWidget(big)
         lay.addWidget(att_box)
         # 底部
         foot = QHBoxLayout()

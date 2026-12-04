@@ -112,6 +112,50 @@ def test_boxes_changed_in_direct_file_sync_back(tmp_path):
     assert RS.scan(mp)["changed"]
 
 
+def test_trimmed_file_rows_deleted_and_header_changed(tmp_path):
+    """2026-12-04 ZAMBETTI：同事把要发的文件里没订的商品整行删掉、右边数据列删掉、抬头改了，商品往上挪
+    → 按商品认行（不按行号），删掉的商品 = 不订；同步时这个文件不重写（同事改的抬头留着）"""
+    sc, rows, folder, st, mp, written = _setup(tmp_path, {1: {1: 3, 2: 4}}, {})
+    f1 = os.path.join(folder, "Ordine_PROVA_FOIANO_0112.xlsx")
+    wb = load_workbook(f1)
+    ws = wb["FOIANO"]
+    ws.delete_rows(rows[0])                                  # ART 0 没订，整行删掉 → ART 1 / ART 2 往上挪一行
+    ws.delete_cols(12, 30)                                   # 右边的数据列删掉
+    ws["F2"] = "CASA & TE SRL · Foiano"                       # 抬头换成门店的
+    ws[f"H{rows[0] + 1}"] = 6                                # ART 2：4 → 6
+    wb.save(f1)
+    os.utime(f1, (os.path.getmtime(f1) + 5,) * 2)
+    res = RS.scan(mp)
+    assert [(c["sid"], c["row"], c["old"], c["new"]) for c in res["cells"]] == [(1, rows[2], 4, 6)]
+    assert res["flags"] == [] and res["bad"] == []
+    out = RS.apply(res, st, actor="t")
+    assert out["kept"] == [f1] and f1 not in out["files"]
+    assert load_workbook(f1)["FOIANO"]["F2"].value == "CASA & TE SRL · Foiano"     # 同事改的留着
+    st.reload()
+    oid = OT.draft_id("store_orders", RS.load_meta(mp)["day"], "1", "PROVA")
+    assert st.orders[oid]["colli"] == 9 and st.orders[oid]["amount"] == 9 * 12
+    assert not RS.scan(mp)["changed"]
+    # 删掉一个订了的商品 = 这个商品不订了
+    wb = load_workbook(f1)
+    wb["FOIANO"].delete_rows(rows[0])                        # ART 1（3 箱）删掉
+    wb.save(f1)
+    os.utime(f1, (os.path.getmtime(f1) + 10,) * 2)
+    res = RS.scan(mp)
+    assert [(c["row"], c["old"], c["new"]) for c in res["cells"]] == [(rows[1], 3, 0)]
+
+
+def test_sheet_without_any_known_item_not_read_as_all_deleted(tmp_path):
+    """编号 / EAN 列都删了、一个商品都认不出来：不能当成整张单都删了"""
+    sc, rows, folder, st, mp, written = _setup(tmp_path, {1: {1: 3}}, {})
+    f1 = os.path.join(folder, "Ordine_PROVA_FOIANO_0112.xlsx")
+    wb = load_workbook(f1)
+    for r in range(rows[0], rows[0] + 3):
+        wb["FOIANO"].cell(r, 3).value = None
+        wb["FOIANO"].cell(r, 5).value = None
+    wb.save(f1)
+    assert 1 not in S.read_colli(sc, f1, {1})
+
+
 def test_direct_store_moved_into_bms_via_summary_mark(tmp_path):
     sc, rows, folder, st, mp, written = _setup(tmp_path, {1: {0: 30}, 2: {0: 40}}, {3: {1: 5}, 4: {2: 6}})
     summ = os.path.join(folder, "Riepilogo_PROVA_0112.xlsx")

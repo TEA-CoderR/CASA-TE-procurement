@@ -444,6 +444,18 @@ class OrderBoard(QWidget):
     def counts(self):
         return {k: ln.list.count() for k, ln in self.lanes.items()}
 
+    def select_id(self, oid):
+        """选中这张单（看得到的话）并滚到它；找不到返回 False"""
+        for ln in self.lanes.values():
+            for i in range(ln.list.count()):
+                it = ln.list.item(i)
+                if it.data(Qt.UserRole) == oid:
+                    ln.list.setCurrentItem(it)
+                    it.setSelected(True)
+                    ln.list.scrollToItem(it)
+                    return True
+        return False
+
     def _picked(self, lane):
         its = lane.list.selectedItems()
         if not its:

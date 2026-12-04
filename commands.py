@@ -1015,7 +1015,9 @@ def order_mail_draft(settings, st, oid, fetch_body=True, factory=None, today=Non
         f = str(o.get("file") or "").strip()
         if f:
             files.append((f, MS.attachment_name(subject, f), os.path.exists(f)))
-    cc = MS.usual_cc(hist)
+    cc = MS.saved_cc(st, supplier)              # 上次发信填的抄送（2026-12-04）；没存过 → 「已发送」里学到的
+    if cc is None:
+        cc = MS.usual_cc(hist)
     if deter:                                  # DETERSIVO 一定抄送 lucas@（2026-11-22 用户）
         cc += [a for a in MS.deter_cc(settings) if a.lower() not in {x.lower() for x in cc + to}]
     return {"ids": ids, "stores": stores, "supplier": supplier, "from": acc["address"], "accounts": accs,
@@ -1023,6 +1025,7 @@ def order_mail_draft(settings, st, oid, fetch_body=True, factory=None, today=Non
             "nos": {k: MS.order_no(k, st.orders[k]) for k in ids},
             "to": to, "to_src": to_src, "cc": cc, "subject": subject, "body": body, "body_src": body_src,
             "files": files, "last": last, "need_last": need_last,
+            "size": MS.attach_size([(p, n_) for p, n_, ok in files if ok]),
             "amount": sum(float((st.orders.get(k) or {}).get("amount") or 0) for k in ids),
             "sent_before": [k for k in ids if (st.orders.get(k) or {}).get("sent")]}
 
@@ -1069,19 +1072,23 @@ def send_order(settings, st, ids, frm, to, cc, subject, body, files, via="deskto
         if not os.path.exists(p):
             raise RuntimeError(tr("附件找不到：{0}", p))
     _check_attachments(files)
-    msg = MS.build(acc["address"], to, cc, subject, body, files)
-    mid, saved = MS.send(acc, pw, msg, smtp_factory=smtp_factory, imap_factory=imap_factory)
+    sent_files, shrunk = MS.fit_attachments(files)          # 附件太大（WPS 存进了原图）：发出去的那份图片缩小
+    msg = MS.build(acc["address"], to, cc, subject, body, sent_files)
+    try:
+        mid, saved = MS.send(acc, pw, msg, smtp_factory=smtp_factory, imap_factory=imap_factory)
+    except Exception as e:
+        raise RuntimeError(MS.send_error_text(e, sent_files)) from e
     supplier = str(st.orders[ids[0]].get("supplier") or "")
     n = MS.mark_sent(st, ids, {"to": to, "from": acc["address"], "subject": subject, "mid": mid}, today=today,
                      buyer=buyer)
     try:
-        MS.save_contact(st, supplier, to)
+        MS.save_contact(st, supplier, to, cc=cc)        # 抄送也记下来，下次不用重填（2026-12-04）
     except OSError:
         pass
     audit(st.me, via, "send_order", {"ids": ids, "from": acc["address"], "to": to, "cc": cc, "subject": subject,
                                      "files": [n_ for _p, n_ in files], "force": force},
-          {"message_id": mid, "saved_in_sent": saved, "orders": n})
-    return {"mid": mid, "saved": saved, "n": n}
+          {"message_id": mid, "saved_in_sent": saved, "orders": n, "shrunk": shrunk})
+    return {"mid": mid, "saved": saved, "n": n, "shrunk": shrunk}
 
 
 def remind_draft(settings, st, oid, now=None):
@@ -1156,8 +1163,12 @@ def send_reminder(settings, st, ids, frm, to, cc, subject, body, files, reply_to
     for p, _n in files:
         if not os.path.exists(p):
             raise RuntimeError(tr("附件找不到：{0}", p))
-    msg = MS.build(acc["address"], to, cc, subject, body, files, reply_to=reply_to or None)
-    mid, saved = MS.send(acc, pw, msg, smtp_factory=smtp_factory, imap_factory=imap_factory)
+    sent_files, _shrunk = MS.fit_attachments(files)
+    msg = MS.build(acc["address"], to, cc, subject, body, sent_files, reply_to=reply_to or None)
+    try:
+        mid, saved = MS.send(acc, pw, msg, smtp_factory=smtp_factory, imap_factory=imap_factory)
+    except Exception as e:
+        raise RuntimeError(MS.send_error_text(e, sent_files)) from e
     n = MS.mark_reminded(st, ids, {"to": to, "from": acc["address"], "subject": subject, "mid": mid})
     audit(st.me, via, "send_reminder", {"ids": ids, "from": acc["address"], "to": to, "cc": cc, "subject": subject,
                                         "files": [n_ for _p, n_ in files], "reply_to": reply_to or ""},

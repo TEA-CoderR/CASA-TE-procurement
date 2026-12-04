@@ -60,6 +60,7 @@
 - 用 `product_images.set_label_image` 又要自己处理点击，先设 `label._img_click = True`。
 - 自己处理鼠标点击的一块（QFrame 重写 mousePressEvent）里面放 QLabel：给这一块设 `setProperty("noTextSelect", True)`，不然全程序的「文字可选中」（CopyHelper）会把里面的字做成可选，点在字上没反应（2026-12-04 订货明细详情栏各店库存）。
 - 订单文件路径：订单跟踪读进来时已换成本机同步文件夹里的（`sync_paths.local_path`）；新加记路径 / 打开别人电脑生成的文件的地方也用它。总仓采购生成订单会写 `_programma\供应商_日月.json`（程序写进去的箱数 / 去向），「订单文件改动」靠它同步人手改的（`order_resync`），新加生成订单文件的路也要写。
+- 读人手改过的订单文件（箱数）一律按商品认行（编号 / EAN / 货号 + 品名），不按行号：同事会删掉没订的行、删右边数据列、改抬头（2026-12-04 ZAMBETTI，`store_orders.read_colli`）。发订单信附件超过 8 MB 自动缩图（WPS 存过会把原图存进去，`mail_send.fit_attachments`）。
 - 扫码枪（Prenotazione_Scarico 仓库）加功能：`Guide.kt` 的 RELEASES 最上面加一版（新 id）+ 截图页。
 
 ## 开发记录

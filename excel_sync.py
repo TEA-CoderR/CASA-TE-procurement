@@ -330,6 +330,34 @@ def _weeks(ws, hr, blk, iva):
         ws.cell(row, c + 5).value = (f"=SUM({amt}{min(rr)}:{amt}{max(rr)})" + ("*1.22" if iva else "")) if rr else None
 
 
+def _row_empty(ws, r, c):
+    return all(ws.cell(r, cc).value in (None, "") for cc in range(c, c + 8))
+
+
+def _append_row(ws, hr, c):
+    """
+    新的单写在哪一行：有下单日期的单下面第一个空行（在「预订单」那一段上面）。
+    2026-12-04 用户：同事在下面隔几行写「预订单」（日期那一格写「预订单」这种字，不是日期），以前程序写在全部内容的最后
+    → 跑到预订单下面去了。预订单那一段从第一个日期格写着字（不是日期）的行开始；它上面有日期的单下面已经没有空行了，
+    才照以前写在全部内容的最后
+    """
+    last_dated, last, stop = hr, hr, None
+    for r in range(hr + 1, ws.max_row + 1):
+        if _row_empty(ws, r, c):
+            continue
+        last = r
+        d, text = OT.parse_date(ws.cell(r, c).value)
+        if stop is None:
+            if d:
+                last_dated = r
+            elif text:
+                stop = r
+    for r in range(last_dated + 1, (stop or last + 1)):
+        if _row_empty(ws, r, c):
+            return r
+    return last + 1
+
+
 def _append(wb, lay, o, fields):
     d = OT.to_date(fields["date"])
     ws = _month_sheet(wb, lay, (d.year, d.month))
@@ -338,11 +366,8 @@ def _append(wb, lay, o, fields):
     if blk is None:
         raise ValueError(OT.STORE_NAMES.get(str(o.get("store")), str(o.get("store"))) + " ?")
     c = blk[0]
-    last = hr
-    for r in range(hr + 1, ws.max_row + 1):
-        if ws.cell(r, c + 1).value not in (None, "") or ws.cell(r, c).value not in (None, ""):
-            last = r
-    r = last + 1
+    r = _append_row(ws, hr, c)
+    last = r - 1
     src = last if last > hr else hr + 1
     for cc in range(c, c + 8):
         if r != src:

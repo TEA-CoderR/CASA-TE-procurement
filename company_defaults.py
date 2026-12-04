@@ -4,7 +4,7 @@
 """
 import json
 
-COMPANY_DEFAULTS_VER = 45          # v3.3.51 发布时同步
+COMPANY_DEFAULTS_VER = 46          # v3.3.52 发布时同步
 
 COMPANY_DEFAULTS = json.loads(r'''
 {
@@ -1174,7 +1174,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "list_columns_ver": 1,
   "list_widths": {
    "0": 120,
-   "1": 3284,
+   "1": 3358,
    "2": 134,
    "3": 130,
    "4": 56,
@@ -1467,7 +1467,7 @@ COMPANY_DEFAULTS = json.loads(r'''
    "merge_direct": true
   },
   "transfer": {
-   "enabled": true,
+   "enabled": false,
    "exclude_stores": [
     1
    ],
@@ -1511,6 +1511,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "detail_columns": [
    1,
    38,
+   43,
    3,
    36,
    4,
@@ -1554,6 +1555,7 @@ COMPANY_DEFAULTS = json.loads(r'''
    31
   ],
   "detail_columns_ver": 6,
+  "detail_img_col_v1": true,
   "detail_widths": {
    "0": 0,
    "1": 0,
@@ -1589,10 +1591,11 @@ COMPANY_DEFAULTS = json.loads(r'''
    "37": 76,
    "38": 51,
    "39": 92,
-   "4": 211,
+   "4": 132,
    "40": 105,
    "41": 58,
    "42": 101,
+   "43": 87,
    "5": 76,
    "6": 71,
    "7": 44,
@@ -1717,7 +1720,7 @@ COMPANY_DEFAULTS = json.loads(r'''
    "28": 114,
    "29": 59,
    "3": 139,
-   "30": 88,
+   "30": 62,
    "4": 138,
    "5": 270,
    "6": 97,
@@ -1784,8 +1787,10 @@ COMPANY_DEFAULTS = json.loads(r'''
    "1": 78
   },
   "MainWindow|供应商|起订量|五家门店|状态|金额": {
-   "0": 682,
-   "1": 66
+   "0": 688,
+   "1": 73,
+   "3": 67,
+   "4": 69
   },
   "OldOrdersDialog|下单日期|门店|供应商|金额|现在状态|入库日期|入库|数据库供应商": {
    "5": 85,
@@ -1816,6 +1821,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "budget_cols_hidden_ver": 2,
   "budget_columns_ver": 2,
   "deduct_transit": true,
+  "draft_days": 7,
   "eval_months": 0,
   "lines_cols_hidden": [],
   "lines_cols_hidden_ver": 1,
@@ -1943,6 +1949,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "transit_dlg_cols_hidden": [],
   "transit_dlg_cols_hidden_ver": 1,
   "transit_dlg_columns_ver": 1,
+  "write_excel": true,
   "written_at": "12-01 19:06"
  },
  "update_auto": true,
