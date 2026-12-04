@@ -18,7 +18,7 @@ from PySide6.QtGui import QColor, QPainter, QPen, QFont, QFontMetrics, QPainterP
 from PySide6.QtWidgets import (QWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QDateEdit,
                                QLineEdit, QListWidget, QListWidgetItem, QMenu, QHeaderView, QTableWidget,
                                QTableWidgetItem, QAbstractItemView, QSizePolicy, QScrollArea, QButtonGroup,
-                               QFileDialog, QMessageBox, QStackedWidget)
+                               QFileDialog, QMessageBox, QStackedWidget, QStyledItemDelegate)
 
 from i18n import tr
 
@@ -200,6 +200,63 @@ class MultiPick(QPushButton):
 # =====================================================================
 # 两行表头：上面一行分组（采购 / 销售 / 销售率 …），下面列名
 # =====================================================================
+class PerStoreDelegate(QStyledItemDelegate):
+    """「各店」：每家店一个小方块（店名缩写 + 采销平衡），按等级上色"""
+
+    def paint(self, p, opt, idx):
+        import sellout as SO
+        from PySide6.QtWidgets import QStyle
+        data = idx.data(Qt.UserRole)
+        if opt.state & QStyle.State_Selected:
+            p.fillRect(opt.rect, QColor(T("accent_soft")))
+        if not data:
+            return
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        r = opt.rect.adjusted(6, 0, -4, 0)
+        n = len(data)
+        gap = 4
+        w = min(64.0, (r.width() - gap * (n - 1)) / max(1, n))
+        h = max(16.0, r.height() - 8.0)
+        y = r.center().y() - h / 2
+        px = max(9, int(round(10 * getattr(self, "zoom", 1.0))))
+        two = False                             # 店名写在列名上（GroupHeader.per），方块里只写数字
+        fl = QFont(opt.font)
+        fl.setPixelSize(px)
+        one_lab = False
+        for i, (sid, v, lv) in enumerate(data):
+            x = r.left() + i * (w + gap)
+            tone = SO.BAL_TONE.get(lv, "muted")
+            col = QColor(T(tone)) if tone != "muted" else QColor(T("faint"))
+            bg = QColor(col)
+            bg.setAlpha(30)
+            p.setPen(Qt.NoPen)
+            p.setBrush(bg)
+            p.drawRoundedRect(QRectF(x, y, w, h), 6, 6)
+            f = QFont(opt.font)
+            f.setPixelSize(px)
+            p.setFont(f)
+            p.setPen(QColor(T("muted")))
+            if two:
+                p.drawText(QRectF(x, y + 1, w, h * 0.45), Qt.AlignHCenter | Qt.AlignBottom,
+                           STORE_SHORT.get(sid, str(sid)))
+            val = "–" if v is None else ("0" if round(v * 100) == 0 else f"{v * 100:+.0f}")
+            nf = _num_font(px + 2, True)
+            if not two:                        # 一行：店名在左、数字在右（每个方块都一样：放得下就都写店名）
+                lab = STORE_SHORT.get(sid, str(sid))
+                if one_lab:
+                    p.drawText(QRectF(x + 4, y, w - 8, h), Qt.AlignLeft | Qt.AlignVCenter, lab)
+                    p.setFont(nf)
+                    p.setPen(col)
+                    p.drawText(QRectF(x + 4, y, w - 8, h), Qt.AlignRight | Qt.AlignVCenter, val)
+                    continue
+            p.setFont(nf)
+            p.setPen(col)
+            p.drawText(QRectF(x, y + h * 0.45, w, h * 0.55 - 1) if two else QRectF(x, y, w, h),
+                       Qt.AlignHCenter | Qt.AlignVCenter, val)
+        p.restore()
+
+
 class GroupHeader(QHeaderView):
     def __init__(self, bands, parent=None):
         super().__init__(Qt.Horizontal, parent)
@@ -207,17 +264,48 @@ class GroupHeader(QHeaderView):
         self.setSectionsMovable(True)
         self.setSectionsClickable(True)
 
+    zoom = 1.0
+    per = None                             # (列, [门店号])：「各店」列名写成每个方块上面的店名缩写
+
     def sizeHint(self):
         s = super().sizeHint()
-        return QSize(s.width(), 58)
+        return QSize(s.width(), int(58 * self.zoom))
 
     def paintSection(self, p, rect, logical):
-        if logical in self.bands:
-            r = rect.adjusted(0, rect.height() // 2, 0, 0)
-        else:
-            r = rect
+        """自己画列名（2026-12-04：程序统一的表头上下各留 9 像素、不跟着缩放，80% 时分组列下半截只剩 5 像素给字）"""
+        import theme
+        r = rect.adjusted(0, rect.height() // 2, 0, 0) if logical in self.bands else rect
         p.save()
-        super().paintSection(p, r, logical)
+        dark = theme.current() == "dark"
+        p.fillRect(r, QColor("#0A1020" if dark else T("surface2")))
+        p.setPen(QPen(QColor(T("line")), 1))
+        p.drawLine(QPointF(r.left(), r.bottom() + 0.5), QPointF(r.right() + 1, r.bottom() + 0.5))
+        m = self.model()
+        text = str(m.headerData(logical, Qt.Horizontal, Qt.DisplayRole) or "") if m is not None else ""
+        al = m.headerData(logical, Qt.Horizontal, Qt.TextAlignmentRole) if m is not None else None
+        try:
+            al = Qt.AlignmentFlag(int(al)) if al is not None else self.defaultAlignment()
+        except (TypeError, ValueError):
+            al = self.defaultAlignment()
+        f = QFont(self.font())
+        f.setPixelSize(max(9, int(round(11 * self.zoom))))
+        f.setBold(False)
+        p.setFont(f)
+        p.setPen(QColor(T("muted")))
+        pad = max(3, int(round(8 * self.zoom)))
+        if self.per and logical == self.per[0] and self.per[1]:
+            sids = self.per[1]
+            rr = QRectF(r).adjusted(6, 0, -4, 0)
+            n, gap = len(sids), 4
+            w = min(64.0, (rr.width() - gap * (n - 1)) / max(1, n))
+            for i, sid in enumerate(sids):
+                p.drawText(QRectF(rr.left() + i * (w + gap), rr.top(), w, rr.height()), Qt.AlignCenter,
+                           STORE_SHORT.get(sid, str(sid)))
+            p.restore()
+            return
+        tr_ = QRectF(r).adjusted(pad, 0, -pad, 0)
+        p.drawText(tr_, (al & Qt.AlignHorizontal_Mask) | Qt.AlignVCenter,
+                   QFontMetrics(f).elidedText(text, Qt.ElideRight, int(tr_.width())))
         p.restore()
 
     def paintEvent(self, e):
@@ -225,7 +313,7 @@ class GroupHeader(QHeaderView):
         p = QPainter(self.viewport())
         f = QFont(self.font())
         f.setBold(True)
-        f.setPixelSize(12)
+        f.setPixelSize(max(10, int(round(12 * self.zoom))))
         p.setFont(f)
         h = self.height() // 2
         runs = []
@@ -251,6 +339,194 @@ class GroupHeader(QHeaderView):
             p.setPen(QColor(T("head")))
             p.drawText(r, Qt.AlignCenter, tr(b))
         p.end()
+
+
+def _zoom_delegate(base, page):
+    """表格的格子代理：字号按页面的缩放比例放大缩小（缩放时不用重填每一格，只重画）"""
+    class Z(base):
+        def initStyleOption(self, o, idx):
+            super().initStyleOption(o, idx)
+            z = page.zoom
+            if z != 1.0:
+                f = QFont(o.font)
+                if f.pixelSize() > 0:
+                    f.setPixelSize(max(8, int(round(f.pixelSize() * z))))
+                elif f.pointSizeF() > 0:
+                    f.setPointSizeF(max(6.0, f.pointSizeF() * z))
+                o.font = f
+    return Z
+
+
+class FrozenName(QObject):
+    """明细左边固定住商品名（按组看时是供应商 / 类别名）那一列和它左边显示着的列（像 Excel「冻结窗格」）：
+    表格左边盖一张只显示这几列的小表格，用同一份数据、同一个选中，上下一起滚，左右滚时它不动。
+    合计行也盖一张，「合计 · n 行」一直看得见。太宽（超过表格宽度 45%）就只固定名字那一列，还放不下就不固定"""
+    NAME = 2
+    MAX_SHARE = 0.45
+
+    def __init__(self, page):
+        from PySide6.QtCore import QEvent
+        from PySide6.QtWidgets import QTableView
+        super().__init__(page.t)
+        self._QEvent = QEvent
+        self.page, t, s = page, page.t, page.t_sum
+        self.t, self.s = t, s
+        self.cols = []
+        self._busy = False
+        v = QTableView(t)
+        v.setObjectName(t.objectName())
+        v.setModel(t.model())
+        v.setSelectionModel(t.selectionModel())
+        v.setItemDelegate(t.itemDelegate())
+        vh = GroupHeader(BANDS, v)
+        v.setHorizontalHeader(vh)
+        vh.setSectionsMovable(False)
+        vh.setHighlightSections(False)
+        vh.setSectionResizeMode(QHeaderView.Interactive)
+        v.verticalHeader().hide()
+        for w in (v,):
+            w.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            w.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            w.setFrameShape(QFrame.NoFrame)
+        v.setShowGrid(t.showGrid())
+        v.setWordWrap(t.wordWrap())
+        v.setVerticalScrollMode(t.verticalScrollMode())
+        v.setSelectionBehavior(t.selectionBehavior())
+        v.setSelectionMode(t.selectionMode())
+        v.setEditTriggers(t.editTriggers())
+        v.setFocusPolicy(Qt.NoFocus)
+        v._copy_target = t
+        self.v = v
+        self.thumb = None
+        # 合计行
+        sv = QTableView(s)
+        sv.setObjectName(s.objectName())
+        sv.setModel(s.model())
+        sv.horizontalHeader().hide()
+        sv.verticalHeader().hide()
+        sv.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sv.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sv.setFrameShape(QFrame.NoFrame)
+        sv.setShowGrid(False)
+        sv.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        sv.setSelectionMode(QAbstractItemView.NoSelection)
+        sv.setFocusPolicy(Qt.NoFocus)
+        sv.setItemDelegate(s.itemDelegate())
+        self.sv = sv
+        t.verticalScrollBar().valueChanged.connect(v.verticalScrollBar().setValue)
+        v.verticalScrollBar().valueChanged.connect(t.verticalScrollBar().setValue)
+        hh = t.horizontalHeader()
+        for sgn in (hh.sectionResized, hh.sectionMoved, hh.geometriesChanged, hh.sortIndicatorChanged):
+            sgn.connect(self.later)
+        t.verticalHeader().sectionResized.connect(self.later)
+        vh.sectionResized.connect(self._resized_here)
+        vh.sectionClicked.connect(lambda c: hh.sectionClicked.emit(c))
+        vh.setContextMenuPolicy(Qt.CustomContextMenu)
+        vh.customContextMenuRequested.connect(
+            lambda pos: page.ctl.filter_menu(vh.logicalIndexAt(pos), vh.mapToGlobal(pos)))
+        v.doubleClicked.connect(lambda ix: page._double(ix.row(), ix.column()))
+        v.viewport().installEventFilter(page._whf)
+        t.installEventFilter(self)
+        s.installEventFilter(self)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(0)
+        self._timer.timeout.connect(self.sync)
+        self.set_thumbs()
+
+    def eventFilter(self, obj, e):
+        if e.type() in (self._QEvent.Resize, self._QEvent.Show):
+            self.later()
+        return False
+
+    def later(self, *_a):
+        if not self._busy:
+            self._timer.start()
+
+    def _resized_here(self, c, _old, new):
+        if not self._busy and new > 0:                  # 在固定住的表头上拖列宽 → 大表格跟着变
+            self.t.setColumnWidth(c, new)
+
+    def set_thumbs(self):
+        """小图要另外一份（图下载好了重画自己这张表）"""
+        import product_images as PI
+        d = self.t.itemDelegateForColumn(self.NAME)
+        if isinstance(d, PI.ThumbDelegate):
+            self.thumb = _zoom_delegate(PI.ThumbDelegate, self.page)(self.v, d.ean_col, d.size, self.page.settings)
+            self.v.setItemDelegateForColumn(self.NAME, self.thumb)
+
+    def pick(self):
+        """要固定的列：名字那一列，和排在它左边、显示着的列"""
+        t = self.t
+        hh = t.horizontalHeader()
+        if t.isColumnHidden(self.NAME):
+            return []
+        cols = [hh.logicalIndex(i) for i in range(hh.visualIndex(self.NAME) + 1)]
+        cols = [c for c in cols if not t.isColumnHidden(c)]
+        avail = t.viewport().width() * self.MAX_SHARE
+        if sum(t.columnWidth(c) for c in cols) > avail:
+            cols = [self.NAME] if t.columnWidth(self.NAME) <= avail else []
+        return cols
+
+    def sync(self):
+        t, v, s, sv = self.t, self.v, self.s, self.sv
+        hh, vh = t.horizontalHeader(), v.horizontalHeader()
+        cols = self.pick() if t.isVisible() else []
+        self.cols = cols
+        if not cols:
+            v.hide()
+            sv.hide()
+            return
+        self._busy = True
+        try:
+            keep = set(cols)
+            svh = sv.horizontalHeader()
+            for c in range(t.columnCount()):
+                v.setColumnHidden(c, c not in keep)
+                sv.setColumnHidden(c, c not in keep)
+            for pos, c in enumerate(cols):
+                for h in (vh, svh):
+                    cur = h.visualIndex(c)
+                    if cur != pos:
+                        h.moveSection(cur, pos)
+                v.setColumnWidth(c, t.columnWidth(c))
+                sv.setColumnWidth(c, t.columnWidth(c))
+            v.verticalHeader().setDefaultSectionSize(t.verticalHeader().defaultSectionSize())
+            sv.verticalHeader().setDefaultSectionSize(s.verticalHeader().defaultSectionSize())
+            vh.zoom = getattr(hh, "zoom", 1.0)
+            vh.setFixedHeight(hh.height())
+            vh.setDefaultAlignment(hh.defaultAlignment())
+            vh.setSortIndicatorShown(hh.isSortIndicatorShown())
+            vh.setSortIndicator(hh.sortIndicatorSection(), hh.sortIndicatorOrder())
+            if self.thumb is not None:
+                d = t.itemDelegateForColumn(self.NAME)
+                self.thumb.size = getattr(d, "size", self.thumb.size)
+            import theme
+            dark = theme.current() == "dark"
+            line = (f"QTableView {{ background:{T('canvas')}; border:none; border-right: 2px solid {T('border')}; "
+                    f"selection-background-color:{'#101B33' if dark else T('accent_soft')}; }}"
+                    f"QTableView::item {{ border-right:none; border-bottom:1px solid {'#121A2D' if dark else T('line')}; "
+                    f"padding:4px 10px; }}")
+            sline = (f"QTableView {{ background:{T('surface2')}; border:none; border-top:1px solid {T('border')}; "
+                     f"border-right: 2px solid {T('border')}; }}"
+                     f"QTableView::item {{ border:none; color:{T('text')}; padding:0 8px; }}")
+            if v.styleSheet() != line:
+                v.setStyleSheet(line)
+            if sv.styleSheet() != sline:
+                sv.setStyleSheet(sline)
+            w = sum(t.columnWidth(c) for c in cols)
+            x0 = t.frameWidth() + (t.verticalHeader().width() if t.verticalHeader().isVisible() else 0)
+            v.setGeometry(x0, t.frameWidth(), w + 2, hh.height() + t.viewport().height())
+            sx = s.frameWidth()
+            sv.setGeometry(0, 0, sx + w + 2, s.height())
+            sv.setViewportMargins(sx, 0, 0, 0)
+            v.verticalScrollBar().setValue(t.verticalScrollBar().value())
+            v.show()
+            sv.show()
+            v.raise_()
+            sv.raise_()
+        finally:
+            self._busy = False
 
 
 # =====================================================================
@@ -448,6 +724,21 @@ class BucketList(QWidget):
         p.end()
 
 
+class BalanceList(BucketList):
+    """采销平衡：一行一个等级（几家 / 几个 · 库存增减 €），点一行 = 明细只看这一等级"""
+
+    def mouseMoveEvent(self, e):
+        import sellout as SO
+        i = self._row(e.position().y())
+        if i != self.hover:
+            self.hover = i
+            self.update()
+        if i >= 0:
+            k, name, _t, n, chg = self.rows[i]
+            self.setToolTip(tr("{0}：{1} 行 · 库存增减 € {2:,.0f}\n建议：{3}\n点一下：下面表格只看这些",
+                               tr(name), n, chg, tr(SO.BAL_ACTION.get(k, ""))))
+
+
 class TopRemain(QWidget):
     """剩余额最多的几个商品（压货最多）：点一个 = 下面表格搜它"""
     picked = Signal(str)
@@ -510,11 +801,17 @@ class TopRemain(QWidget):
 # 页面
 # =====================================================================
 COLS = ["条码", "编号", "商品", "现有库存", "采购量", "平均进价", "采购额", "销售量", "平均售价", "销售额", "件数", "金额",
-        "差额率", "销售−采购", "毛利率", "毛利额", "剩余量", "剩余额", "供应商", "大类", "中类", "小类", "商品数", "卖得怎样"]
+        "差额率", "销售−采购", "毛利率", "毛利额", "剩余量", "剩余额", "供应商", "大类", "中类", "小类", "商品数", "卖得怎样",
+        "采销平衡", "等级", "库存增减", "各店"]
+C_BAL, C_LV, C_CHG, C_PER = 24, 25, 26, 27
 BANDS = {4: "采购", 5: "采购", 6: "采购", 7: "销售", 8: "销售", 9: "销售", 10: "销售率", 11: "销售率", 12: "销采率",
-         13: "销采率", 14: "毛利", 15: "毛利", 16: "剩余库存", 17: "剩余库存"}
-NUMERIC = tuple(range(3, 18)) + (22,)
-WIDTHS = [124, 70, 300, 76, 70, 74, 90, 70, 74, 90, 76, 76, 70, 92, 66, 90, 70, 90, 180, 150, 150, 170, 64, 80]
+         13: "销采率", 14: "毛利", 15: "毛利", 16: "剩余库存", 17: "剩余库存",
+         24: "采销平衡", 25: "采销平衡", 26: "采销平衡", 27: "采销平衡"}
+NUMERIC = tuple(range(3, 18)) + (22, 24, 26)
+WIDTHS = [124, 70, 300, 76, 70, 74, 90, 70, 74, 90, 76, 76, 70, 92, 66, 90, 70, 90, 180, 150, 150, 170, 64, 80,
+          84, 104, 100, 312]
+STORE_SHORT = {0: "BMS", 1: "FOI", 2: "MAR", 3: "SFI", 4: "SMA", 5: "SCO"}
+ZOOMS = (0.7, 0.8, 0.9, 1.0, 1.1, 1.25, 1.4, 1.5)
 TIPS = {3: "选的门店现在的库存（数据库每天早上同步）", 4: "这段时间的进货件数：CA 供应商进货 + 调入 − 调出（UI-N 不算）",
         5: "采购额 ÷ 采购量", 6: "CA 按进价；调货没有进价，按这个商品 CA 的平均进价算",
         7: "这段时间卖出的件数", 8: "销售额 ÷ 销售量（不含税）", 9: "不含税（TotRighe − TotCodIva）",
@@ -522,7 +819,15 @@ TIPS = {3: "选的门店现在的库存（数据库每天早上同步）", 4: "�
         12: "差额率 =（销售额 − 采购额）÷ 销售额", 13: "销售额 − 采购额", 14: "毛利率 = 毛利额 ÷ 销售额",
         15: "毛利额 = 销售额 − 卖出商品的进价", 16: "剩余量 = 采购量 − 销售量（这批货还剩多少，负数 = 卖的比这段时间进的多）",
         17: "剩余额 = 剩余量 × 平均进价", 20: "小类名称「-」前面那段", 21: "小类名称「-」后面那段",
-        23: "卖完 ≥ 100% · 卖得好 70–100% · 一般 30–70% · 滞销 < 30%（销售率件数）"}
+        23: "卖完 ≥ 100% · 卖得好 70–100% · 一般 30–70% · 滞销 < 30%（销售率件数）",
+        24: "采销平衡 = 差额率 − 毛利率 =（卖出商品的进价 − 采购额）÷ 销售额\n"
+            "= 这段时间库存（按进价）减少了多少，占销售额百分之几。正 = 在消化库存，负 = 在压货\n"
+            "±3 个点以内平衡；−3 到 −8 在压货；低于 −8 压货严重；+3 到 +8 库存在减少；高于 +8 库存减少快\n"
+            "（意大利文原标准：Criteri di equilibrio L−N）",
+        25: "按采销平衡分的等级和建议动作（鼠标停在格子上看建议）。季节货、开业不到 90 天的店、销售额不到 € 500 不评判",
+        26: "库存增减 = 卖出商品的进价 − 采购额（€）：负数 = 买的比卖掉的多，钱压在库存里",
+        27: "几家店一起看时，每家店自己的采销平衡（红 = 压货，绿 = 平衡，蓝 = 库存在减少）。"
+            "一家压货、一家库存减少快 → 先调货，不要再买"}
 VIEWS = (("item", "商品"), ("sup", "供应商"), ("cat", "大类"), ("mid", "中类"), ("small", "小类"), ("store", "门店"))
 
 
@@ -544,6 +849,10 @@ class SelloutPage:
         self._lists_loading = False
         self.rows = []
         self.page = None
+        self.bal_pick = None            # 采销平衡：只看这一等级（按组看时）
+        self.side = self.cfg.get("side") or "bk"      # 右上那块：bk 卖得怎么样 / bal 采销平衡
+        self.zoom = float(self.cfg.get("zoom") or 1.0)
+        self.full_screen = False
 
     # ---------- 界面 ----------
     def build(self):
@@ -552,7 +861,9 @@ class SelloutPage:
         lay = QVBoxLayout(w)
         lay.setContentsMargins(28, 22, 28, 24)
         lay.setSpacing(14)
-        head = QHBoxLayout()
+        self.head_w = QWidget()
+        head = QHBoxLayout(self.head_w)
+        head.setContentsMargins(0, 0, 0, 0)
         tv = QVBoxLayout()
         tv.setSpacing(6)
         t = QLabel(tr("SELL OUT 分析") + "  ⓘ")
@@ -585,8 +896,9 @@ class SelloutPage:
         more.setMenu(mm)
         more.setStyleSheet("QPushButton::menu-indicator { image: none; width: 0; }")
         head.addWidget(more, 0, Qt.AlignBottom)
-        lay.addLayout(head)
-        lay.addWidget(self._build_filters())
+        lay.addWidget(self.head_w)
+        self.filters_w = self._build_filters()
+        lay.addWidget(self.filters_w)
 
         self.stack = QStackedWidget()
         from erp_widgets import EmptyState
@@ -616,6 +928,14 @@ class SelloutPage:
         self.stack.addWidget(self.busy)
         lay.addWidget(self.stack, 1)
         w.showEvent = lambda e: (QWidget.showEvent(w, e), self._first_show())
+        from PySide6.QtGui import QShortcut, QKeySequence
+        for keys, fn in (("Esc", lambda: self.set_full(False) if self.full_screen else None),
+                         ("Ctrl++", lambda: self.zoom_step(1)), ("Ctrl+=", lambda: self.zoom_step(1)),
+                         ("Ctrl+-", lambda: self.zoom_step(-1)), ("Ctrl+0", lambda: self.set_zoom(1.0))):
+            sc = QShortcut(QKeySequence(keys), w)
+            sc.setContext(Qt.WidgetWithChildrenShortcut)
+            sc.activated.connect(fn)
+        self.scroll.viewport().installEventFilter(self._vp_filter())
         self.page = w
         self.restyle()
         return w
@@ -704,7 +1024,7 @@ class SelloutPage:
         v.addLayout(r2)
         # 上次的筛选
         c = self.cfg
-        self.preset.setCurrentIndex(max(0, self.preset.findData(c.get("preset") or "month")))
+        self.preset.setCurrentIndex(max(0, self.preset.findData(c.get("preset") or "d90")))
         rng = SO.preset_range(self.preset.currentData())
         d1 = c.get("start") if self.preset.currentData() == "custom" else None
         d2 = c.get("end") if self.preset.currentData() == "custom" else None
@@ -729,7 +1049,8 @@ class SelloutPage:
         self.k_rate = Kpi(tr("销售率"), tr("销售额 ÷ 采购额；标签里是件数的销售率"))
         self.k_pro = Kpi(tr("毛利额"), tr("销售额 − 卖出商品的进价"))
         self.k_rem = Kpi(tr("剩余库存"), tr("剩余额 =（采购量 − 销售量）× 平均进价；这批货还剩多少"))
-        for k in (self.k_buy, self.k_sell, self.k_rate, self.k_pro, self.k_rem):
+        self.kpis = (self.k_buy, self.k_sell, self.k_rate, self.k_pro, self.k_rem)
+        for k in self.kpis:
             kr.addWidget(k)
         bv.addLayout(kr)
         r2 = QHBoxLayout()
@@ -742,22 +1063,62 @@ class SelloutPage:
         self.flow = FlowChart()
         self.c_flow.v.addWidget(self.flow, 1)
         r2.addWidget(self.c_flow, 2)
-        self.c_bk = Card(tr("卖得怎么样"), tr("按销售率（件数）分；右边：商品数 · 剩余额。点一行 = 下面表格只看这些"))
+        self.c_bk = Card(tr("卖得怎么样"), "")
+        sseg = QFrame()
+        sseg.setObjectName("Seg")
+        sseg.setFixedHeight(32)
+        ssh = QHBoxLayout(sseg)
+        ssh.setContentsMargins(3, 3, 3, 3)
+        ssh.setSpacing(2)
+        self.side_btns = {}
+        for k, n in (("bk", "销售率"), ("bal", "采销平衡")):
+            b = QPushButton(tr(n))
+            b.setObjectName("SegBtn")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, k=k: self.set_side(k))
+            self.side_btns[k] = b
+            ssh.addWidget(b)
+        self.c_bk.head.addWidget(sseg)
+        self.side_stack = QStackedWidget()
+        pg = QWidget()
+        pv = QVBoxLayout(pg)
+        pv.setContentsMargins(0, 0, 0, 0)
+        pv.setSpacing(14)
         self.bk = BucketList()
         self.bk.picked.connect(self.set_bucket)
-        self.c_bk.v.addWidget(self.bk)
-        self.c_bk.v.addStretch()
+        pv.addWidget(self.bk)
+        pv.addStretch()
         self.rem_cap = QLabel(tr("压货最多") + "  ⓘ")
         self.rem_cap.setObjectName("RpMuted")
         self.rem_cap.setToolTip(tr("剩余额最多的商品：进了货还没卖掉的金额"))
-        self.c_bk.v.addWidget(self.rem_cap)
+        pv.addWidget(self.rem_cap)
         self.top_rem = TopRemain()
         self.top_rem.picked.connect(self._search_for)
-        self.c_bk.v.addWidget(self.top_rem)
+        pv.addWidget(self.top_rem)
+        self.side_stack.addWidget(pg)
+        pg2 = QWidget()
+        pv2 = QVBoxLayout(pg2)
+        pv2.setContentsMargins(0, 0, 0, 0)
+        pv2.setSpacing(10)
+        self.bal_cap = QLabel("")
+        self.bal_cap.setObjectName("RpMuted")
+        pv2.addWidget(self.bal_cap)
+        self.bal_list = BalanceList()
+        self.bal_list.picked.connect(self.set_bal_pick)
+        pv2.addWidget(self.bal_list)
+        pv2.addStretch()
+        self.bal_note = QLabel("")
+        self.bal_note.setObjectName("RpMuted")
+        self.bal_note.setWordWrap(True)
+        pv2.addWidget(self.bal_note)
+        self.side_stack.addWidget(pg2)
+        self.c_bk.v.addWidget(self.side_stack, 1)
         r2.addWidget(self.c_bk, 1)
         for c in (self.c_flow, self.c_bk):
             c.setFixedHeight(380)
         bv.addLayout(r2)
+        self._apply_side()
         # 明细
         card = QFrame()
         card.setObjectName("RpCard")
@@ -799,7 +1160,20 @@ class SelloutPage:
         self.bk_chip.clicked.connect(lambda: self.set_bucket(None))
         self.bk_chip.hide()
         bar.addWidget(self.bk_chip)
+        self.bal_chip = QPushButton("")
+        self.bal_chip.setObjectName("ShopChip")
+        self.bal_chip.setCheckable(True)
+        self.bal_chip.setChecked(True)
+        self.bal_chip.setMinimumHeight(30)
+        self.bal_chip.setToolTip(tr("点一下：看全部"))
+        self.bal_chip.clicked.connect(lambda: self.set_bal_pick(None))
+        self.bal_chip.hide()
+        bar.addWidget(self.bal_chip)
         bar.addStretch()
+        self.fs_info = QLabel("")
+        self.fs_info.setObjectName("Faint")
+        self.fs_info.hide()
+        bar.addWidget(self.fs_info)
         self.search = QLineEdit()
         self.search.setPlaceholderText(tr("条码 / 名称 / 供应商"))
         self.search.setFixedWidth(230)
@@ -808,9 +1182,36 @@ class SelloutPage:
         self.count = QLabel("")
         self.count.setObjectName("Faint")
         bar.addWidget(self.count)
+        bar.addSpacing(6)
+        zb = QFrame()
+        zb.setObjectName("Seg")
+        zb.setFixedHeight(32)
+        zh = QHBoxLayout(zb)
+        zh.setContentsMargins(3, 3, 3, 3)
+        zh.setSpacing(0)
+        self.b_zout, self.b_zin = QPushButton("−"), QPushButton("+")
+        self.z_lab = QPushButton("100%")
+        for b in (self.b_zout, self.z_lab, self.b_zin):
+            b.setObjectName("SegBtn")
+            b.setCursor(Qt.PointingHandCursor)
+            zh.addWidget(b)
+        self.b_zout.setFixedWidth(30)
+        self.b_zin.setFixedWidth(30)
+        self.z_lab.setFixedWidth(52)
+        self.b_zout.clicked.connect(lambda: self.zoom_step(-1))
+        self.b_zin.clicked.connect(lambda: self.zoom_step(1))
+        self.z_lab.clicked.connect(lambda: self.set_zoom(1.0))
+        zb.setToolTip(tr("表格放大 / 缩小（70%–150%）：也可以按住 Ctrl 滚鼠标滚轮，或 Ctrl + / Ctrl − ；点中间的百分比回到 100%"))
+        bar.addWidget(zb)
+        self.b_full = QPushButton(tr("全屏"))
+        self.b_full.setMinimumHeight(32)
+        self.b_full.setToolTip(tr("明细铺满整个页面（上面的指标和图先收起来）；Esc 退出"))
+        self.b_full.clicked.connect(lambda: self.set_full(not self.full_screen))
+        bar.addWidget(self.b_full)
         cv.addLayout(bar)
         cv.addWidget(self._build_table(), 1)
         card.setMinimumHeight(560)
+        self.det_card = card
         bv.addWidget(card)
 
     def _build_table(self):
@@ -834,9 +1235,13 @@ class SelloutPage:
         self.thumb = PI.thumb_size(self.settings) if self.settings.get("show_images", True) else 0
         for c, wd in enumerate(WIDTHS):
             t.setColumnWidth(c, wd + (self.thumb + 10 if c == 2 and self.thumb else 0))
+        t.setItemDelegate(_zoom_delegate(type(t.itemDelegate()), self)(t))
         if self.thumb:
-            t.setItemDelegateForColumn(2, PI.ThumbDelegate(t, 0, None, self.settings))
+            t.setItemDelegateForColumn(2, _zoom_delegate(PI.ThumbDelegate, self)(t, 0, None, self.settings))
+        self.per_dlg = PerStoreDelegate(t)
+        t.setItemDelegateForColumn(C_PER, self.per_dlg)
         self.t = t
+        t.viewport().installEventFilter(self._wheel_filter())
         self._row_h()
         for c, tp in TIPS.items():
             t.horizontalHeaderItem(c).setToolTip(tr(tp))
@@ -872,13 +1277,24 @@ class SelloutPage:
         self.ctl = TableSortFilter(t, lambda: len(self.rows), lambda i, c: self.rows[i][1][c], self._fill,
                                    key=lambda i, c: self.rows[i][2][c], hide=self._hidden, numeric=NUMERIC, lazy=True)
         self.ctl.remember(self.cfg, "cols", lambda: ST.save_settings(self.settings), default_hidden=[0, 22])
+        # 2026-12-04 新加的「采销平衡」一组：第一次放到「剩余库存」后面（以后照用户拖的位置）
+        if str(C_BAL) not in [str(x) for x in (self.cfg.get("cols_columns") or [])]:
+            hh2 = t.horizontalHeader()
+            at = hh2.visualIndex(17) + 1
+            for i, c in enumerate((C_BAL, C_LV, C_CHG, C_PER)):
+                hh2.moveSection(hh2.visualIndex(c), at + i)
         self.ctl.rendered.connect(self._rendered)
         self.search.textChanged.connect(lambda _: self.ctl.render())
+        self.set_zoom(self.zoom, first=True)
+        self.frozen = FrozenName(self)
         return box
 
     def _row_h(self):
         import product_images as PI
-        h = PI.row_height(self.settings) if (self.thumb and self.view == "item") else 40
+        z = self.zoom
+        h = int(round(40 * z))
+        if self.thumb and self.view == "item":
+            h = max(h, PI.row_height(self.settings))
         self.t.verticalHeader().setDefaultSectionSize(h)
 
     # ---------- 筛选 ----------
@@ -1187,8 +1603,11 @@ class SelloutPage:
         rq = t["rate_q"]
         tone = "muted" if t["rate_v"] is None else "ok" if t["rate_v"] >= 1 else "warn" if t["rate_v"] < 0.5 else "accent"
         self.k_rate.set(pct(t["rate_v"]), tr("件数 {0}", pct(rq)) if rq is not None else "", tone)
-        self.k_pro.set(eur0(t["profit"]), tr("毛利率 {0}", pct(t["margin"])) if t["margin"] is not None else "",
-                       "err" if (t["margin"] or 0) < 0 else "ok", spark=[], spark_tone="cyan")
+        bal, _chg = SO.bal_value(t["pv"], t["cost"], t["sv"])
+        tag = tr("毛利率 {0}", pct(t["margin"])) if t["margin"] is not None else ""
+        if bal is not None:
+            tag += ("  ·  " if tag else "") + tr("采销平衡 {0:+.1f}", bal * 100)
+        self.k_pro.set(eur0(t["profit"]), tag, "err" if (t["margin"] or 0) < 0 else "ok", spark=[], spark_tone="cyan")
         self.k_rem.set(eur0(t["rem_v"]), tr("{0:,.0f} 件", t["rem_q"]), "err" if t["rem_q"] < 0 else "muted")
         self.flow.set(res["days"])
         self.bk.set(SO.bucket_counts(rows), self.bucket)
@@ -1201,7 +1620,7 @@ class SelloutPage:
         import sellout as SO
         res = self.res
         bk = dict((k, (n, tone)) for k, n, tone in SO.BUCKETS)
-        data = SO.group(res["rows"], self.view)
+        data = self._groups(self.view)
         rows = []
         item = self.view == "item"
         for r in data:
@@ -1220,8 +1639,27 @@ class SelloutPage:
                 keys = ["", 0, str(r["name"]).lower()]
             keys += [(-1e18 if v is None else v) for v in m] + [x.lower() for x in disp[18:22]] + \
                     [r.get("n", 1), _BK_ORDER.get(r.get("bucket"), 9)]
+            lv = r.get("bal_lv")
+            pb = r.get("per_bal") or {}
+            disp += ["" if r.get("bal") is None or item else f"{r['bal'] * 100:+.1f}",
+                     tr(SO.BAL_NAME[lv]) if lv else "", _eur(r.get("bal_chg"), 0), ""]
+            worst = min((x[0] for x in pb.values() if x[0] is not None), default=None)
+            keys += [-1e18 if r.get("bal") is None or item else r["bal"], SO.BAL_ORDER.get(lv, 99),
+                     r.get("bal_chg") or 0.0, 1e18 if worst is None else worst]
             rows.append((r, disp, keys))
         self.rows = rows
+        self._longest = {}                       # 每个数字列最长的字（等宽字体：最长的就是最宽的），缩放后列宽至少放得下它
+        for c in NUMERIC:
+            best = ""
+            for _r, d, _k in rows:
+                if len(d[c]) > len(best):
+                    best = d[c]
+            self._longest[c] = best
+        if self.bal_pick and (item or not any(r.get("bal_lv") == self.bal_pick or
+                                              any(x[1] == self.bal_pick for x in (r.get("per_bal") or {}).values())
+                                              for r, _d, _k in rows)):
+            self.bal_pick = None
+            self.bal_chip.hide()
         t = self.t
         self.ctl.set_title(2, tr(SO.GROUP_LABEL.get(self.view, "商品")))
         ch = self.ctl._chooser
@@ -1237,14 +1675,215 @@ class SelloutPage:
                 else:
                     hide |= {21}
             else:
-                hide |= {22}
+                hide |= {22, C_BAL, C_LV}
+            if v in ("item", "store") or not any(r.get("per_bal") for r, _d, _k in rows):
+                hide |= {C_PER}
             ch.forced = lambda h=hide: h
             ch.apply()
+        pr = next((r.get("per_bal") for r, _d, _k in rows if r.get("per_bal")), None)
+        t.horizontalHeader().per = (C_PER, sorted(pr)) if pr else None
         if self.ctl.sort_col is None:
             self.ctl.sort_col, self.ctl.sort_desc = 9, True             # 默认按销售额从高到低
         self.ctl.render()
         self._update_sum()
+        self._fit_numbers()
         QTimer.singleShot(0, self._sync_sum)
+        self._update_bal_list(None if item else data)
+
+    # ---------- 采销平衡 ----------
+    def _groups(self, by):
+        """SO.group_bal 的结果按（这次的数据, 看法）存起来：切看法、点等级、切右上不再重算 3 万个商品"""
+        import sellout as SO
+        if getattr(self, "_gc_res", None) is not self.res:
+            self._gc_res, self._gc = self.res, {}
+        if by not in self._gc:
+            self._gc[by] = SO.group_bal(self.res, by)
+        return self._gc[by]
+
+    def set_side(self, k):
+        self.side = k
+        self.cfg["side"] = k
+        self._apply_side()
+
+    def _apply_side(self):
+        for kk, b in self.side_btns.items():
+            b.setChecked(kk == self.side)
+        bal = self.side == "bal"
+        self.side_stack.setCurrentIndex(1 if bal else 0)
+        if bal and self.res is not None:
+            self._update_bal_list(None if self.view == "item" else self._groups(self.view))
+        if bal:
+            self.c_bk.set_title(tr("采销平衡"), tr(
+                "采销平衡 = 差额率 − 毛利率 = 这段时间库存（按进价）减少了多少，占销售额百分之几。\n"
+                "±3 个点以内平衡；−3 到 −8 在压货（只补紧急商品）；低于 −8 压货严重（暂停进货一个月，缺货先调货）；\n"
+                "+3 到 +8 库存在减少（留意断货）；高于 +8 库存减少快（加订）。\n"
+                "按一家门店、最近 90 天看最准；点一行 = 下面表格只看这一等级"))
+        else:
+            self.c_bk.set_title(tr("卖得怎么样"), tr("按销售率（件数）分；右边：商品数 · 剩余额。点一行 = 下面表格只看这些"))
+
+    def _update_bal_list(self, data):
+        """右上「采销平衡」：按现在明细的看法分组（按商品看时按供应商）"""
+        import sellout as SO
+        if self.res is None or self.side != "bal":           # 右上没在看采销平衡：不算
+            return
+        by = self.view if data is not None else "sup"
+        if data is None:
+            data = self._groups(by)
+        self._bal_by = by
+        self.bal_list.set(SO.bal_counts(data), self.bal_pick)
+        multi = any(r.get("bal_lv") == "multi" for r in data)
+        self.bal_cap.setText(tr("按{0} × 门店分 · 右边：几个 · 库存增减（€）", tr(SO.GROUP_LABEL.get(by, ""))) if multi
+                             else tr("按{0}分 · 右边：几行 · 库存增减（€）", tr(SO.GROUP_LABEL.get(by, ""))))
+        res = self.res
+        nd = (res["end"] - res["start"]).days + 1
+        notes = []
+        if len(res["scope"]) > 1:
+            notes.append(tr("几家店合在一起：店之间的调货抵掉了，评判请点一家门店，或看明细「各店」一列"))
+        if not 80 <= nd <= 100:
+            notes.append(tr("现在看的是 {0} 天；评判建议用最近 90 天", nd))
+        self.bal_note.setText("\n".join(notes))
+        self.bal_note.setVisible(bool(notes))
+
+    def set_bal_pick(self, k):
+        import sellout as SO
+        if k is not None and self.view == "item":
+            self.set_bucket(None)
+            self.bal_pick = k
+            self.set_view(getattr(self, "_bal_by", "sup") if getattr(self, "_bal_by", "sup") != "item" else "sup")
+        self.bal_pick = k
+        self.bal_chip.setText(tr(SO.BAL_NAME.get(k, "")) + "  ✕" if k else "")
+        self.bal_chip.setVisible(bool(k))
+        if self.res is not None:
+            if k:
+                self.ctl.sort_col, self.ctl.sort_desc = C_CHG, False      # 压得最多的在最上面
+            self.ctl.render()
+            self._update_sum()
+            self._update_bal_list(None if self.view == "item" else self._groups(self.view))
+
+    # ---------- 全屏 / 缩放 ----------
+    def set_full(self, on):
+        self.full_screen = bool(on)
+        for w in (self.head_w, self.filters_w, self.c_flow, self.c_bk) + tuple(self.kpis):
+            w.setVisible(not on)
+        self.b_full.setText(tr("退出全屏") if on else tr("全屏"))
+        info = self.h1.text().replace("SELL OUT · ", "") + "  ·  " + self.status.text().split(" · ")[0]
+        self.fs_info.setText(info if on else "")
+        self.fs_info.setToolTip(self.status.text() if on else "")
+        self.fs_info.setVisible(on)
+        if on:
+            self._fit_full()
+            self.scroll.verticalScrollBar().setValue(0)
+        else:
+            self.det_card.setMaximumHeight(16777215)
+            self.det_card.setMinimumHeight(560)
+
+    def _fit_full(self):
+        if self.full_screen:
+            h = max(300, self.scroll.viewport().height() - 12)
+            self.det_card.setMinimumHeight(h)
+            self.det_card.setMaximumHeight(h)
+
+    def _vp_filter(self):
+        from PySide6.QtCore import QEvent
+        page = self
+
+        class F(QObject):
+            def eventFilter(self, _o, e):
+                if e.type() == QEvent.Resize:
+                    page._fit_full()
+                return False
+        self._vpf = F(self.scroll)
+        return self._vpf
+
+    def _wheel_filter(self):
+        from PySide6.QtCore import QEvent
+        page = self
+
+        class F(QObject):
+            def eventFilter(self, _o, e):
+                if e.type() == QEvent.Wheel and e.modifiers() & Qt.ControlModifier:
+                    page.zoom_step(1 if e.angleDelta().y() > 0 else -1)
+                    return True
+                return False
+        self._whf = F(self.t)
+        return self._whf
+
+    def zoom_step(self, d):
+        zs = list(ZOOMS)
+        i = min(range(len(zs)), key=lambda j: abs(zs[j] - self.zoom))
+        self.set_zoom(zs[max(0, min(len(zs) - 1, i + d))])
+
+    def set_zoom(self, z, first=False):
+        """表格（字、行高、列宽、表头、合计行）一起放大缩小；记在自己电脑上。
+        列宽从「100% 时的宽度」算（_wbase），来回缩放不会越变越宽；最小列宽也跟着缩。只重画，不重填表格"""
+        z = max(ZOOMS[0], min(ZOOMS[-1], float(z)))
+        old = self.zoom
+        if not first and abs(z - old) < 1e-6:
+            return
+        t, s = self.t, self.t_sum
+        hh = t.horizontalHeader()
+        if not hasattr(self, "_wbase"):
+            self._wbase = {}
+            self._zooming = False
+            hh.sectionResized.connect(self._user_resized)
+        for c in range(t.columnCount()):                 # 还没记的：按现在的宽度折回 100%
+            if c not in self._wbase and not t.isColumnHidden(c):
+                self._wbase[c] = t.columnWidth(c) / old
+        self.zoom = z
+        self.cfg["zoom"] = z
+        self.z_lab.setText(f"{z * 100:.0f}%")
+        hh.zoom = z
+        self.per_dlg.zoom = z
+        self._zooming = True
+        try:
+            hh.setMinimumSectionSize(max(20, int(round(36 * z))))
+            hh.setMinimumHeight(int(58 * z))
+            hh.setMaximumHeight(int(58 * z))
+            if not first:
+                for c, w in self._wbase.items():
+                    if not t.isColumnHidden(c):
+                        t.setColumnWidth(c, max(20, int(round(w * z))))
+        finally:
+            self._zooming = False
+        h = int(round(38 * z))
+        s.setFixedHeight(h)
+        s.verticalHeader().setDefaultSectionSize(h)
+        self._row_h()
+        hh.viewport().update()
+        t.viewport().update()
+        if self.res is not None and not first:
+            self._update_sum()
+            self._fit_numbers()
+        QTimer.singleShot(0, self._sync_sum)
+
+    def _fit_numbers(self):
+        """数字列至少放得下最长的数（以前 100% 时也会显示成「27,692.…」；缩小后字体变窄的比例和列宽不一样）"""
+        import theme
+        if not getattr(self, "_longest", None):
+            return
+        z = self.zoom
+        f = theme.num_font(10)
+        f.setPointSizeF(max(6.0, 10 * z))
+        fb = _num_font(int(round(13 * z)), True)
+        fm, fmb = QFontMetrics(f), QFontMetrics(fb)
+        pad = 32                                  # 格子左右留白是样式表里固定的 10 像素，不跟着缩放
+        sums = getattr(self, "_sum_txt", {}) or {}
+        t = self.t
+        self._zooming = True
+        try:
+            for c, txt in self._longest.items():
+                if t.isColumnHidden(c):
+                    continue
+                need = max(fm.horizontalAdvance(txt), fmb.horizontalAdvance(sums.get(c, ""))) + pad
+                if t.columnWidth(c) < need:
+                    t.setColumnWidth(c, need)
+        finally:
+            self._zooming = False
+
+    def _user_resized(self, c, _old, new):
+        """用户自己拖了列宽：记成 100% 时的宽度（缩放时程序改的不算）"""
+        if not getattr(self, "_zooming", False) and new > 0:
+            self._wbase[c] = new / self.zoom
 
     def _search_for(self, text):
         self.set_bucket(None)
@@ -1258,6 +1897,9 @@ class SelloutPage:
         r, disp, _ = self.rows[i]
         if self.bucket and self.view == "item" and r.get("bucket") != self.bucket:
             return True
+        if self.bal_pick and self.view != "item" and r.get("bal_lv") != self.bal_pick and \
+                not any(x[1] == self.bal_pick for x in (r.get("per_bal") or {}).values()):
+            return True
         q = self.search.text().strip().lower()
         if q:
             hay = f"{disp[0]} {disp[1]} {disp[2]} {disp[18]} {disp[19]} {disp[20]} {disp[21]}".lower()
@@ -1265,8 +1907,36 @@ class SelloutPage:
         return False
 
     def _fill(self, i, k):
+        import sellout as SO
         r, disp, keys = self.rows[i]
         self.ui.table_set_row(self.t, k, disp)
+        lv = r.get("bal_lv")
+        tone = SO.BAL_TONE.get(lv, "muted")
+        tc = QColor(T(tone)) if tone != "muted" else QColor(T("faint"))
+        for c in (C_BAL, C_LV):
+            x = self.t.item(k, c)
+            if x is not None and lv:
+                x.setForeground(tc)
+                tip = tr("建议：{0}", tr(SO.BAL_ACTION.get(lv, "")))
+                if r.get("bal") is not None:
+                    tip = tr("采销平衡 {0:+.1f} = 差额率 {1} − 毛利率 {2}", r["bal"] * 100, _pct(r.get("diff_rate")),
+                             _pct(r.get("margin"))) + "\n" + tip
+                if r.get("bal_hint"):
+                    tip += "\n" + tr(r["bal_hint"])
+                x.setToolTip(tip)
+        x = self.t.item(k, C_CHG)
+        if x is not None and (r.get("bal_chg") or 0) < 0:
+            x.setForeground(QColor(T("err")))
+        pb = r.get("per_bal")
+        x = self.t.item(k, C_PER)
+        if x is not None:
+            if pb:
+                its = sorted(pb.items())
+                x.setData(Qt.UserRole, [(sid, v[0], v[1]) for sid, v in its])
+                x.setToolTip("\n".join(f"{SO.NAMES.get(sid, sid)}：" + ("–" if v[0] is None else f"{v[0] * 100:+.1f}") +
+                                       f" · {tr(SO.BAL_NAME.get(v[1], ''))} · € {v[2]:,.0f}" for sid, v in its))
+            else:
+                x.setData(Qt.UserRole, None)
         err, faint = QColor(T("err")), QColor(T("faint"))
         for c in range(3, 18):
             v = keys[c]
@@ -1315,13 +1985,21 @@ class SelloutPage:
                 _qty(t["sq"]), _eur(t["s_avg"]), _eur(t["sv"]), _pct(t["rate_q"]), _pct(t["rate_v"]), _pct(t["diff_rate"]),
                 _eur(t["diff"]), _pct(t["margin"]), _eur(t["profit"]), _qty(t["rem_q"]), _eur(t["rem_v"]),
                 "", "", "", "", f"{sum(r.get('n', 1) for r in vis):,}", ""]
+        import sellout as SO
+        bal, chg = SO.bal_value(t["pv"], t["cost"], t["sv"])
+        vals += ["" if bal is None else f"{bal * 100:+.1f}", "", _eur(chg, 0), ""]
+        self._sum_txt = {c: v for c, v in enumerate(vals) if c in NUMERIC}
         nums = [None, None, None, t["stock"], t["pq"], t["p_avg"], t["pv"], t["sq"], t["s_avg"], t["sv"], t["rate_q"],
-                t["rate_v"], t["diff_rate"], t["diff"], t["margin"], t["profit"], t["rem_q"], t["rem_v"]]
-        f = _num_font(13, True)
+                t["rate_v"], t["diff_rate"], t["diff"], t["margin"], t["profit"], t["rem_q"], t["rem_v"]] + \
+            [None] * 6 + [bal, None, chg, None]
+        f = _num_font(int(round(13 * self.zoom)), True)
         for c, v in enumerate(vals):
             it = QTableWidgetItem(v)
             if c in NUMERIC or c == 2:
-                it.setFont(f if c != 2 else QFont())
+                if c == 2:
+                    f2 = QFont()
+                    f2.setPixelSize(int(round(13 * self.zoom)))
+                it.setFont(f if c != 2 else f2)
             if c in NUMERIC:
                 it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             if c < len(nums) and nums[c] is not None and nums[c] < 0:
@@ -1347,6 +2025,8 @@ class SelloutPage:
         self.sum_pad.setFixedWidth(vb.width() if vb.isVisible() else 0)
         s.horizontalScrollBar().setRange(t.horizontalScrollBar().minimum(), t.horizontalScrollBar().maximum())
         s.horizontalScrollBar().setValue(t.horizontalScrollBar().value())
+        if getattr(self, "frozen", None) is not None:
+            self.frozen.later()
 
     def _double(self, k, _c):
         if self.view != "item":
@@ -1420,6 +2100,8 @@ class SelloutPage:
     def restyle(self):
         if self.page is None:
             return
+        if getattr(self, "frozen", None) is not None:
+            self.frozen.later()
         from theme import NUM_FONT
         self.h1.setStyleSheet(f"font-size:26px; font-weight:700; color:{T('text')};")
         self.status.setStyleSheet(f"color:{T('head')};")

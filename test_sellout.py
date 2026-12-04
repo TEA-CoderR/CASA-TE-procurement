@@ -250,3 +250,77 @@ def test_transfer_rows_use_their_own_price(monkeypatch):
                      ("2026-10-02", 9, 1, "CI", 2.0, 0.0, 0.0)]}            # 没有进价 → CA 平均 7
     r = S.build(raw)["rows"][0]
     assert r["pq"] == 6 and abs(r["pv"] - (34.0 + 2 * 7.0)) < 1e-9
+
+
+def test_balance_is_diff_rate_minus_margin_and_levels():
+    """采销平衡 = 差额率 − 毛利率 = (成本 − 采购额) ÷ 销售额（2026-12-04 用户 L−N 标准；
+    真实数据：SAIS · S.FILIPPO · 01/01–30/11 采购 51,189.64 · 销售 80,876.04 · 成本（退货抵掉）52,743.93 → +1.92 平衡；
+    ERP 的成本 54,433.25 会算成 +4.01 = 用户 Excel 里的数）"""
+    r = S.metrics(dict(stock=0, pq=13984, pv=51189.64, sq=16083, sv=80876.04, cost=52743.93), agg=True)
+    S.balance(r, "sup")
+    assert abs(r["bal"] - (r["diff_rate"] - r["margin"])) < 1e-12
+    assert abs(r["bal"] * 100 - 1.92) < 0.01 and r["bal_lv"] == "ok"
+    assert abs(r["bal_chg"] - (52743.93 - 51189.64)) < 1e-6
+    erp = S.bal_value(51189.64, 54433.25, 80876.04)[0]
+    assert abs(erp * 100 - 4.01) < 0.01 and S.bal_level(erp, 80876.04) == "under1"
+    lv = lambda v: S.bal_level(v, 10000)                     # noqa: E731
+    assert [lv(x) for x in (-0.2, -0.081, -0.08, -0.031, -0.03, 0, 0.03, 0.031, 0.08, 0.081)] == \
+        ["over2", "over2", "over1", "over1", "ok", "ok", "ok", "under1", "under1", "under2"]
+    assert S.bal_level(-0.5, 499) == "few" and S.bal_level(None, 0) == "few"
+    assert S.bal_level(0.6, 8000, pv=-395.4, pq=211) == "few"            # 平均进价是负的（IDRO-BRIC）
+    assert S.bal_level(-0.5, 8000, season=True) == "season" and S.bal_level(-0.5, 8000, opening=True) == "opening"
+    assert S.l_hint(0.30).startswith("差额率低于") and S.l_hint(0.37) == "" and S.l_hint(0.45).startswith("差额率高于")
+
+
+def test_group_balance_per_store_season_and_opening(monkeypatch):
+    res = _run(monkeypatch)
+    sup = {x["name"]: x for x in S.group_bal(res, "sup")}
+    d = sup["DUE ESSE CHRISTMAS S.R.L."]
+    assert d["bal_lv"] in ("season", "few")                         # 名字里有 CHRISTMAS
+    assert d["per_bal"] is not None and set(d["per_bal"]) >= {1, 2}
+    pv1 = sum((r["per"].get(1) or {}).get("pv", 0) for r in res["rows"] if r["sup"] == 1003)
+    c1 = sum((r["per"].get(1) or {}).get("cost", 0) for r in res["rows"] if r["sup"] == 1003)
+    s1 = sum((r["per"].get(1) or {}).get("sv", 0) for r in res["rows"] if r["sup"] == 1003)
+    assert abs(d["per_bal"][1][0] - (c1 - pv1) / s1) < 1e-9
+    one = S.group_bal(S.view(res, [1]), "sup")
+    assert all(x["per_bal"] is None for x in one)                   # 只看一家店：没有「各店」
+    st = {x["key"]: x for x in S.group_bal(dict(res, start=date(2026, 11, 1)), "store")}
+    assert 5 not in st or st[5]["bal_lv"] == "opening"
+    assert S.is_opening((5,), date(2026, 11, 1)) and not S.is_opening((5,), date(2027, 2, 1))
+    assert not S.is_opening((1,), date(2026, 11, 1))
+    items = S.group_bal(res, "item")
+    assert all(x["bal_lv"] is None and x["bal_chg"] is not None for x in items)
+    cnt = {k: n for k, _nm, _t, n, _v in S.bal_counts(S.group_bal(res, "sup"))}
+    assert sum(cnt.values()) == len(sup)
+
+
+def test_export_group_sheet_has_balance_columns(monkeypatch):
+    res = _run(monkeypatch)
+    rows = S.group_bal(res, "sup")
+    path = os.path.join(tempfile.mkdtemp(), "x.xlsx")
+    S.export(res, rows, path, by="sup", items=res["rows"])
+    wb = load_workbook(path)
+    ws = wb["TUTTI PDV"]
+    assert [ws.cell(S.TOP, c).value for c in (25, 26, 27)] == list(S.BAL_HEAD)
+    y = S.FIRST
+    r = next(x for x in rows if x["name"] == ws.cell(y, 5).value)
+    assert abs(ws.cell(y, 25).value - round(r["bal"], 4)) < 1e-9 and ws.cell(y, 27).value == S.BAL_IT[r["bal_lv"]]
+    last = S.FIRST + len(rows)
+    assert ws.cell(last, 26).value == f"=L{last}-R{last}-I{last}"
+    st = wb["FOIANO"]                                 # 各店那页也算了采销平衡
+    assert st.cell(S.TOP, 27).value == "Analisi acquisti" and st.cell(S.FIRST, 27).value
+
+
+def test_several_stores_are_summary_only_and_counted_per_store():
+    """用户 12-04 定：几家店合在一起只当汇总看（不给红绿等级），统计按「供应商 × 门店」"""
+    r = S.metrics(dict(stock=0, pq=0, pv=10000.0, sq=0, sv=10000.0, cost=8000.0, name="SAIS", key=418,
+                       per_st={1: [6000.0, 4000.0, 5000.0], 2: [4000.0, 4000.0, 5000.0]}), agg=True)
+    S.balance(r, "sup", (1, 2), date(2026, 9, 1))
+    assert r["bal_lv"] == "multi"
+    assert r["per_bal"][1][1] == "over2" and r["per_bal"][2][1] == "ok" and r["per_bal"][1][2] == -2000.0
+    cnt = {k: (n, v) for k, _nm, _t, n, v in S.bal_counts([r])}
+    assert cnt["over2"] == (1, -2000.0) and cnt["ok"] == (1, 0.0) and cnt["multi"][0] == 0
+    one = S.metrics(dict(stock=0, pq=0, pv=6000.0, sq=0, sv=5000.0, cost=4000.0, name="SAIS"), agg=True)
+    assert S.balance(one, "sup", (1,), date(2026, 9, 1))["bal_lv"] == "over2"
+    both = S.metrics(dict(stock=0, pq=0, pv=6000.0, sq=0, sv=5000.0, cost=4000.0, name="SAIS"), agg=True)
+    assert S.balance(both, "sup", (0, 1), date(2026, 9, 1))["bal_lv"] == "over2"     # 一家店 + 仓库还是评判
