@@ -220,7 +220,10 @@ class PerStoreDelegate(QStyledItemDelegate):
         h = max(16.0, r.height() - 8.0)
         y = r.center().y() - h / 2
         px = max(9, int(round(10 * getattr(self, "zoom", 1.0))))
-        two = h >= 2.6 * px                     # 放得下两行：上店名、下数字；放不下只写数字（店名看鼠标提示 / 列名）
+        two = False                             # 店名写在列名上（GroupHeader.per），方块里只写数字
+        fl = QFont(opt.font)
+        fl.setPixelSize(px)
+        one_lab = False
         for i, (sid, v, lv) in enumerate(data):
             x = r.left() + i * (w + gap)
             tone = SO.BAL_TONE.get(lv, "muted")
@@ -237,10 +240,20 @@ class PerStoreDelegate(QStyledItemDelegate):
             if two:
                 p.drawText(QRectF(x, y + 1, w, h * 0.45), Qt.AlignHCenter | Qt.AlignBottom,
                            STORE_SHORT.get(sid, str(sid)))
-            p.setFont(_num_font(px + 2, True))
+            val = "–" if v is None else ("0" if round(v * 100) == 0 else f"{v * 100:+.0f}")
+            nf = _num_font(px + 2, True)
+            if not two:                        # 一行：店名在左、数字在右（每个方块都一样：放得下就都写店名）
+                lab = STORE_SHORT.get(sid, str(sid))
+                if one_lab:
+                    p.drawText(QRectF(x + 4, y, w - 8, h), Qt.AlignLeft | Qt.AlignVCenter, lab)
+                    p.setFont(nf)
+                    p.setPen(col)
+                    p.drawText(QRectF(x + 4, y, w - 8, h), Qt.AlignRight | Qt.AlignVCenter, val)
+                    continue
+            p.setFont(nf)
             p.setPen(col)
             p.drawText(QRectF(x, y + h * 0.45, w, h * 0.55 - 1) if two else QRectF(x, y, w, h),
-                       Qt.AlignHCenter | Qt.AlignVCenter, "–" if v is None else f"{v * 100:+.0f}")
+                       Qt.AlignHCenter | Qt.AlignVCenter, val)
         p.restore()
 
 
@@ -252,6 +265,7 @@ class GroupHeader(QHeaderView):
         self.setSectionsClickable(True)
 
     zoom = 1.0
+    per = None                             # (列, [门店号])：「各店」列名写成每个方块上面的店名缩写
 
     def sizeHint(self):
         s = super().sizeHint()
@@ -279,6 +293,16 @@ class GroupHeader(QHeaderView):
         p.setFont(f)
         p.setPen(QColor(T("muted")))
         pad = max(3, int(round(8 * self.zoom)))
+        if self.per and logical == self.per[0] and self.per[1]:
+            sids = self.per[1]
+            rr = QRectF(r).adjusted(6, 0, -4, 0)
+            n, gap = len(sids), 4
+            w = min(64.0, (rr.width() - gap * (n - 1)) / max(1, n))
+            for i, sid in enumerate(sids):
+                p.drawText(QRectF(rr.left() + i * (w + gap), rr.top(), w, rr.height()), Qt.AlignCenter,
+                           STORE_SHORT.get(sid, str(sid)))
+            p.restore()
+            return
         tr_ = QRectF(r).adjusted(pad, 0, -pad, 0)
         p.drawText(tr_, (al & Qt.AlignHorizontal_Mask) | Qt.AlignVCenter,
                    QFontMetrics(f).elidedText(text, Qt.ElideRight, int(tr_.width())))
@@ -1483,6 +1507,8 @@ class SelloutPage:
                 hide |= {C_PER}
             ch.forced = lambda h=hide: h
             ch.apply()
+        pr = next((r.get("per_bal") for r, _d, _k in rows if r.get("per_bal")), None)
+        t.horizontalHeader().per = (C_PER, sorted(pr)) if pr else None
         if self.ctl.sort_col is None:
             self.ctl.sort_col, self.ctl.sort_desc = 9, True             # 默认按销售额从高到低
         self.ctl.render()
