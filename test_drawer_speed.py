@@ -83,7 +83,7 @@ def test_drawer_bms_row_and_pick_store():
              ("S.FILIPPO", 0.0, "", 0, False, 3, False)]
     d.show_stores(rows2, None, picked.append)
     assert d.viewbar.isVisibleTo(d) and "FOIANO" in d.view_lbl.text()
-    assert "正在看" in pool[0][2].text() and "本店" in pool[1][2].text()
+    assert "正在看" in pool[0][2].text() and "本店" not in pool[1][2].text()     # 2026-12-04 用户：「本店」去掉
     assert not d._bms_row.isVisibleTo(d)              # 没有 BMS 数据：不显示那一行
     d.view_back.click()
     assert back == [1]
@@ -91,7 +91,7 @@ def test_drawer_bms_row_and_pick_store():
     assert picked == [1, 2]
     # 老的五项写法照样能用（检查门店订货清单）
     d.show_stores([("FOIANO", 12.0, "30", 2, True)])
-    assert "本店" in pool[0][2].text()
+    assert pool[0][2].text() == "订 2 箱" and pool[0][3].text() == "12 件"
 
 
 def test_bms_stock_value():
@@ -125,7 +125,7 @@ def test_store_row_click_on_release_and_origin_mark():
     d.show_stores(rows, 0.0, picked.append, origin=2)
     d.resize(350, 900)
     d.show()
-    row, n_, r_ = d._store_pool[1]
+    row, n_, r_, _v = d._store_pool[1]
     assert r_.text().startswith("原来审的") and "MARLIA" in row.toolTip()
     assert "原来审的" not in d._store_pool[0][2].text()
     QTest.mouseClick(n_, Qt.LeftButton, pos=QPoint(5, 5))         # 点在店名文字上也算
@@ -155,7 +155,7 @@ def test_store_row_click_on_text_with_copy_helper():
         app.processEvents()
         d.show_stores([r[:4] + (r[5] == 2, r[5], r[5] == 2) for r in first], 0.0, picked.append)   # 再回 MARLIA
         app.processEvents()
-        row, n_, r_ = d._store_pool[2]                                            # S.FILIPPO 那一行
+        row, n_, r_, _v = d._store_pool[2]                                            # S.FILIPPO 那一行
         assert not (n_.textInteractionFlags() & Qt.TextSelectableByMouse)
         QTest.mouseClick(n_, Qt.LeftButton, pos=QPoint(5, 5))
         QTest.mouseClick(r_, Qt.LeftButton, pos=QPoint(5, 5))

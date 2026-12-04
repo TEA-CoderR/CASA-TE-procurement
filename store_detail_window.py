@@ -2868,7 +2868,7 @@ class DetailWindow(ToolWindow):
             colli += n
             amt += n * it["pack"] * it["price"]
         self.status_l.setText(tr("显示 {0} / {1} 行 · 已改 {2} 处 · 当前筛选合计 {3:g} 箱 · €{4:,.2f}",
-                                 self._shown, len(self.detail), len(self.page.edited), colli, amt))
+                                 self._shown, len(self.detail), len(self.page.edited), round(colli, 2), amt))
 
     def export(self):
         if not self.detail:
