@@ -497,7 +497,7 @@ class TrackingPage:
         self.btn_files.setMinimumHeight(36)
         self.btn_files.setToolTip(tr("总仓采购生成的订单文件有人在 Excel 里改过（箱数，或者汇总文件里把直送改成 BMS / BMS 改成直送）："
                                      "看改了什么、同步进程序，重新生成要发的文件"))
-        self.btn_files.clicked.connect(self.open_file_changes)
+        self.btn_files.clicked.connect(lambda _=False: self.open_file_changes())   # clicked 会传 checked=False，别当成 metas
         self.btn_files.hide()
         head.addWidget(self.btn_files)
         self.btn_mail = QPushButton(tr("邮件核对"))
@@ -1354,7 +1354,7 @@ class TrackingPage:
 
     def open_file_changes(self, metas=None):
         """metas：只看这几家供应商（总仓采购结果页「同步订单文件改动」，2026-12-04）；None = 顶栏按钮，有改动的全部"""
-        if metas is None:
+        if not isinstance(metas, list):           # None（或按钮 clicked 传进来的 False）= 顶栏按钮：有改动的全部
             metas = [x["meta"] for x in getattr(self, "_fc_items", None) or []]
             if not metas:
                 return
