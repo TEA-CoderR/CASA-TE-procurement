@@ -1520,11 +1520,11 @@ class DetailWindow(ToolWindow):
                 tok = "err"
             lines.append(t)
         if not ordered and (vals or here & set(members)):
-            lines.append(tr("BMS 合起来 {0:g} 箱 / €{1:,.0f}，不够起订 {2}，这次不下",
+            lines.append(tr("BMS 合计 {0:g} 箱 / €{1:,.0f}，不够起订 {2}",
                             round(b.get("colli") or 0, 3), b.get("amount") or 0, S.moq_label(S.sc_moq(sc), mark=False)))
         if not lines:
             return "", tok, ""
-        tip = "\n".join([tr("凑 BMS 的门店：{0}", "、".join(S.STORE_SHEETS.get(s_, s_) for s_ in members))] +
+        tip = "\n".join(([tr("BMS 合起来不够起订量，这次不下")] if not ordered else []) + [tr("凑 BMS 的门店：{0}", "、".join(S.STORE_SHEETS.get(s_, s_) for s_ in members))] +
                          [f"{S.STORE_SHEETS.get(s_, s_)}  {round(n, 3):g} " + tr("箱") + f"（{pieces_text(n, pack)} " + tr("件") + "）"
                           for s_, n in vals.items()])
         return "\n".join(lines), tok, tip

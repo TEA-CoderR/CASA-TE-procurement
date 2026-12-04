@@ -164,7 +164,7 @@ def test_bms_note_total_and_short_pieces():
     # BMS 不够起订量：多一行、紫色
     w, sc, it = _note_stub({1: 0.5, 2: 0.5}, {"stores": [1, 2], "status": "short", "colli": 6, "amount": 120})
     text, tok, _ = w._bms_note(sc, it, {1})
-    assert tok == "violet" and text.splitlines()[1].startswith("BMS 合起来 6 箱 / €120，不够起订")
+    assert tok == "violet" and text.splitlines()[1].startswith("BMS 合计 6 箱 / €120，不够起订")
     # 这家供应商没有凑 BMS：不显示
     w, sc, it = _note_stub({1: 1}, None)
     assert w._bms_note(sc, it, {1})[0] == ""
