@@ -5654,6 +5654,9 @@ TRANSLATIONS = {
     '这张订单没有 {0}，只能看这家店的数据': ('{0} is not in this order, view only', '{0} non è in questo ordine, solo visualizzazione'),
     '（这一行原来被「{0}」藏着，已放开）': (' (this row was hidden by "{0}", now shown)', ' (questa riga era nascosta da "{0}", ora è visibile)'),
     '箱数要是整数：小数箱数只能在订货明细里人手填': ('Cases must be a whole number: fractional cases can only be entered by hand in the order detail', 'I colli devono essere un numero intero: i colli frazionati si inseriscono solo a mano nel dettaglio ordine'),
+    # 2026-12-04 A：订货明细「订几件」可以直接填件数
+    '订几件：双击直接填件数，程序换成箱数（例如每箱 60 件填 20 = 1/3 箱）。凑 BMS 拆箱时用：几家店的件数加起来要正好是整箱；直送门店只能整箱': ('Pieces ordered: double-click to type pieces, the program converts them to cases (e.g. 60 per case, type 20 = 1/3 case). Use it to split cases for BMS: the stores together must add up to whole cases; direct-delivery stores can only order whole cases', 'Pezzi ordinati: doppio clic per scrivere i pezzi, il programma li converte in colli (es. 60 per collo, scrivi 20 = 1/3 di collo). Serve per dividere i colli BMS: i negozi insieme devono fare colli interi; i negozi a consegna diretta solo colli interi'),
+    '{0} 件 = {1:g} 箱（每箱 {2:g} 件）': ('{0} pcs = {1:g} cases ({2:g} per case)', '{0} pz = {1:g} colli ({2:g} per collo)'),
     # ==== A 新加的翻译写在这一行上面 ====
     # 2026-11-28 B：DETERSIVO 门店订货明细、修改分配显示供应商名称
     '门店订货明细': ('Store order detail', 'Dettaglio ordine PDV'),

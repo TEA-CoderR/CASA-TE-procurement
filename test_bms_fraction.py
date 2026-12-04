@@ -178,3 +178,40 @@ def test_agent_set_boxes_is_whole():
     C.store_set_boxes(calc, "ACME", 3, 5, 2.0)
     got = calc["_ui"]["colli"]["p"]
     assert 5 not in got.get(2, {}) and got[3][5] == 2 and isinstance(got[3][5], int)
+
+
+# ---- 2026-12-04 用户：凑 BMS 拆箱直接填件数，程序换成箱数 ----
+def test_pieces_to_boxes():
+    from store_detail_window import pieces_to_boxes, pieces_text
+    assert pieces_to_boxes("24", 12) == 2 and isinstance(pieces_to_boxes(24, 12), int)
+    assert pieces_to_boxes("6", 12) == 0.5 and pieces_to_boxes("", 12) == 0
+    for bad in ("2.5", "-3", "abc"):
+        with pytest.raises(ValueError):
+            pieces_to_boxes(bad, 12)
+    third = pieces_to_boxes(20, 60)
+    assert pieces_text(third, 60) == "20"
+    assert S.is_whole(third * 3)                              # 三家各 20 件 = 正好 1 箱（不取整才加得回来）
+    assert S.is_whole(sum(pieces_to_boxes(p, 7) for p in (1, 2, 4)))
+
+
+def test_pieces_split_passes_bms_fraction_check():
+    """三家凑 BMS 的店各填 20 件（每箱 60 件）：小数检查认，合计 1 箱"""
+    sc = {"items": [{"row": 5, "pack": 60}]}
+    from store_detail_window import pieces_to_boxes
+    b = pieces_to_boxes(20, 60)
+    plan = {"stores": {}, "bms": {"status": "direct", "per_store": {1: {5: b}, 2: {5: b}, 3: {5: b}}}}
+    assert S.fraction_problems(sc, plan) == []
+    plan["bms"]["per_store"][3] = {5: pieces_to_boxes(10, 60)}          # 合计 50 件，不是整箱
+    assert [p["kind"] for p in S.fraction_problems(sc, plan)] == ["total"]
+
+
+def test_pieces_boxes_survive_order_file_roundtrip():
+    """件数换成的 1/3 箱写进订单文件再读回来：和程序记的一样，三家合计还是整箱（以前写文件留 4 位 → 0.9999）"""
+    import re
+    from store_detail_window import pieces_to_boxes
+    b = pieces_to_boxes(20, 60)
+    xml = S._cell_xml("F5", b, "")
+    back = S._box_value(re.search(r"<v>(.*)</v>", xml).group(1))
+    assert back == b and S.is_whole(back * 3)
+    assert S._box_value("0.5") == 0.5 and S._box_value(2.0) == 2 and S._cell_xml("A1", 3.0, "") == '<c r="A1"><v>3</v></c>'
+    assert S._cell_xml("A1", 1.7425, "") == '<c r="A1"><v>1.7425</v></c>'

@@ -66,6 +66,11 @@ TRANSFER_COL_K, CHANGE_COL_K, REASON_COL_K = 33, 34, 35
 _DEFAULT_HIDDEN = [0, 34, 14, 21, 23, 20, 19, 35, 24, 25, 26, 27, 28, 29, 30, 31]
 
 
+def _pieces_tip():
+    return tr("订几件：双击直接填件数，程序换成箱数（例如每箱 60 件填 20 = 1/3 箱）。"
+              "凑 BMS 拆箱时用：几家店的件数加起来要正好是整箱；直送门店只能整箱")
+
+
 def _edit_tip():
     return tr("点 − / ＋ 改 1 箱，双击直接输入，0 = 不订。像 Excel：选中一行直接打数字就是改这一行的箱数，回车跳到下一行；"
               "选好几行按 Delete 清零，Ctrl+V 从 Excel 粘贴一列箱数，Ctrl+Z 撤销") + "\n" + \
@@ -105,6 +110,27 @@ def parse_boxes(text):
             raise ValueError(k + 1, cell)
         out.append(box_number(v))
     return out
+
+
+def pieces_to_boxes(pieces, pack):
+    """
+    人手填的件数 → 箱数（2026-12-04 用户：凑 BMS 拆箱时直接填件数，程序换成箱数，省得自己算小数）。
+    件数要是 0 或正整数，不是就 ValueError。整箱 → int；不是整箱 → 不取整的小数（20 件 ÷ 60 = 0.3333…，
+    三家店各 20 件合计正好 1 箱；取整到 0.333 三家加起来就不是整箱了）。留 9 位（S.box_round），和写进订单文件、读回来的一样
+    """
+    p = float(str(pieces).strip().replace(",", ".") or 0) if isinstance(pieces, str) else float(pieces or 0)
+    if p < 0 or not p.is_integer():
+        raise ValueError(pieces)
+    pack = float(pack or 1)
+    if pack <= 0:
+        pack = 1.0
+    return S.box_round(p / pack)
+
+
+def pieces_text(n, pack):
+    """箱数 × 每箱件数 → 显示的件数（0.3333… 箱 × 60 = 19.99998 → 20）"""
+    v = round(float(n) * float(pack or 1), 2)
+    return f"{v:g}"
 
 
 def box_number(v):
@@ -158,7 +184,7 @@ class _ExcelKeys(QObject):
         txt = e.text()
         if txt and txt.isdigit() and not mods:
             r = t.currentRow()
-            if r >= 0 and t.currentColumn() != EDIT_COL:
+            if r >= 0 and t.currentColumn() not in (EDIT_COL, QTA_COL):   # 在「订几件」格子上打数字 = 填件数
                 t.setCurrentCell(r, EDIT_COL)             # 跳到这一行的「Colli」，这个键照常交给表格 → 进编辑、打进这个数字
         return False
 
@@ -175,6 +201,7 @@ def _perm(vals):
 
 
 EDIT_COL = _col(16)
+QTA_COL = _col(QTA_K)              # Qtà Ordine（订几件）：也能填，填件数换成箱数
 TRANSFER_COL = _col(33)
 CHANGE_COL = _col(34)
 REASON_COL = _col(35)
@@ -1728,6 +1755,9 @@ class DetailWindow(ToolWindow):
             if c == EDIT_COL:
                 item.setFlags(ro | Qt.ItemIsEditable)
                 item.setToolTip(_edit_tip())
+            elif c == QTA_COL:                    # 订几件：也能直接填（凑 BMS 拆箱按件数分，2026-12-04）
+                item.setFlags(ro | Qt.ItemIsEditable)
+                item.setToolTip(_pieces_tip())
             else:
                 item.setFlags(ro)
             t.setItem(i, c, item)
@@ -2297,7 +2327,7 @@ class DetailWindow(ToolWindow):
             c.setToolTip(_edit_tip())
         qc = self.table.item(r, _col(QTA_K))
         if qc is not None:
-            qc.setText(f"{n * it['pack']:g}" if n else "")
+            qc.setText(pieces_text(n, it["pack"]) if n else "")
             qc.setData(KEY_ROLE, float(n * it["pack"]))
         amt = self.table.item(r, AMOUNT_COL)
         amt.setText(f"{n * it['pack'] * it['price']:,.2f}" if n else "")
@@ -2357,11 +2387,21 @@ class DetailWindow(ToolWindow):
         self._filling = was
 
     def _cell_edited(self, item):
-        if self._filling or item.column() != EDIT_COL:
+        if self._filling or item.column() not in (EDIT_COL, QTA_COL):
             return
         i = self.table.item(item.row(), 0).data(DI_ROLE)
         sc, it, sid = self.detail[i]
         text = item.text().strip().replace(",", ".")
+        if item.column() == QTA_COL:
+            # 填的是件数：换成箱数（等编辑框关掉再改，编辑中途换格子内容会让程序卡住）
+            try:
+                n = pieces_to_boxes(text, it["pack"])
+            except ValueError:
+                self.flash(tr("件数要填 0 或正整数"))
+                QTimer.singleShot(0, lambda: self._show_qty(i))
+                return
+            QTimer.singleShot(0, lambda: self._apply_box(i, n))
+            return
         try:
             n = float(text or 0)
             if n < 0:
@@ -2371,6 +2411,10 @@ class DetailWindow(ToolWindow):
             self.flash(tr("箱数要填 0 或正数"))
             self._show_qty(i)
             return
+        self._apply_box(i, n)
+
+    def _apply_box(self, i, n):
+        sc, it, sid = self.detail[i]
         old = self._cur(sc, sid, it["row"])
         if n != old and not self._batch:
             self._push_undo([(i, old)])
@@ -2379,6 +2423,8 @@ class DetailWindow(ToolWindow):
         self._update_status()
         if self.cur_di == i:
             self._select_row(self.pos[i])
+        if n and not float(n).is_integer():
+            self.flash(tr("{0} 件 = {1:g} 箱（每箱 {2:g} 件）", pieces_text(n, it["pack"]), round(n, 4), it["pack"]))
 
     def frac_changed(self, keys):
         """小数箱数检查结果变了的格子（page._frac_update）→ 重画列表里这几行（订单表看法改完自己会整页重画）"""
