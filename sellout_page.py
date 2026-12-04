@@ -357,6 +357,178 @@ def _zoom_delegate(base, page):
     return Z
 
 
+class FrozenName(QObject):
+    """明细左边固定住商品名（按组看时是供应商 / 类别名）那一列和它左边显示着的列（像 Excel「冻结窗格」）：
+    表格左边盖一张只显示这几列的小表格，用同一份数据、同一个选中，上下一起滚，左右滚时它不动。
+    合计行也盖一张，「合计 · n 行」一直看得见。太宽（超过表格宽度 45%）就只固定名字那一列，还放不下就不固定"""
+    NAME = 2
+    MAX_SHARE = 0.45
+
+    def __init__(self, page):
+        from PySide6.QtCore import QEvent
+        from PySide6.QtWidgets import QTableView
+        super().__init__(page.t)
+        self._QEvent = QEvent
+        self.page, t, s = page, page.t, page.t_sum
+        self.t, self.s = t, s
+        self.cols = []
+        self._busy = False
+        v = QTableView(t)
+        v.setObjectName(t.objectName())
+        v.setModel(t.model())
+        v.setSelectionModel(t.selectionModel())
+        v.setItemDelegate(t.itemDelegate())
+        vh = GroupHeader(BANDS, v)
+        v.setHorizontalHeader(vh)
+        vh.setSectionsMovable(False)
+        vh.setHighlightSections(False)
+        vh.setSectionResizeMode(QHeaderView.Interactive)
+        v.verticalHeader().hide()
+        for w in (v,):
+            w.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            w.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            w.setFrameShape(QFrame.NoFrame)
+        v.setShowGrid(t.showGrid())
+        v.setWordWrap(t.wordWrap())
+        v.setVerticalScrollMode(t.verticalScrollMode())
+        v.setSelectionBehavior(t.selectionBehavior())
+        v.setSelectionMode(t.selectionMode())
+        v.setEditTriggers(t.editTriggers())
+        v.setFocusPolicy(Qt.NoFocus)
+        v._copy_target = t
+        self.v = v
+        self.thumb = None
+        # 合计行
+        sv = QTableView(s)
+        sv.setObjectName(s.objectName())
+        sv.setModel(s.model())
+        sv.horizontalHeader().hide()
+        sv.verticalHeader().hide()
+        sv.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sv.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sv.setFrameShape(QFrame.NoFrame)
+        sv.setShowGrid(False)
+        sv.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        sv.setSelectionMode(QAbstractItemView.NoSelection)
+        sv.setFocusPolicy(Qt.NoFocus)
+        sv.setItemDelegate(s.itemDelegate())
+        self.sv = sv
+        t.verticalScrollBar().valueChanged.connect(v.verticalScrollBar().setValue)
+        v.verticalScrollBar().valueChanged.connect(t.verticalScrollBar().setValue)
+        hh = t.horizontalHeader()
+        for sgn in (hh.sectionResized, hh.sectionMoved, hh.geometriesChanged, hh.sortIndicatorChanged):
+            sgn.connect(self.later)
+        t.verticalHeader().sectionResized.connect(self.later)
+        vh.sectionResized.connect(self._resized_here)
+        vh.sectionClicked.connect(lambda c: hh.sectionClicked.emit(c))
+        vh.setContextMenuPolicy(Qt.CustomContextMenu)
+        vh.customContextMenuRequested.connect(
+            lambda pos: page.ctl.filter_menu(vh.logicalIndexAt(pos), vh.mapToGlobal(pos)))
+        v.doubleClicked.connect(lambda ix: page._double(ix.row(), ix.column()))
+        v.viewport().installEventFilter(page._whf)
+        t.installEventFilter(self)
+        s.installEventFilter(self)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(0)
+        self._timer.timeout.connect(self.sync)
+        self.set_thumbs()
+
+    def eventFilter(self, obj, e):
+        if e.type() in (self._QEvent.Resize, self._QEvent.Show):
+            self.later()
+        return False
+
+    def later(self, *_a):
+        if not self._busy:
+            self._timer.start()
+
+    def _resized_here(self, c, _old, new):
+        if not self._busy and new > 0:                  # 在固定住的表头上拖列宽 → 大表格跟着变
+            self.t.setColumnWidth(c, new)
+
+    def set_thumbs(self):
+        """小图要另外一份（图下载好了重画自己这张表）"""
+        import product_images as PI
+        d = self.t.itemDelegateForColumn(self.NAME)
+        if isinstance(d, PI.ThumbDelegate):
+            self.thumb = _zoom_delegate(PI.ThumbDelegate, self.page)(self.v, d.ean_col, d.size, self.page.settings)
+            self.v.setItemDelegateForColumn(self.NAME, self.thumb)
+
+    def pick(self):
+        """要固定的列：名字那一列，和排在它左边、显示着的列"""
+        t = self.t
+        hh = t.horizontalHeader()
+        if t.isColumnHidden(self.NAME):
+            return []
+        cols = [hh.logicalIndex(i) for i in range(hh.visualIndex(self.NAME) + 1)]
+        cols = [c for c in cols if not t.isColumnHidden(c)]
+        avail = t.viewport().width() * self.MAX_SHARE
+        if sum(t.columnWidth(c) for c in cols) > avail:
+            cols = [self.NAME] if t.columnWidth(self.NAME) <= avail else []
+        return cols
+
+    def sync(self):
+        t, v, s, sv = self.t, self.v, self.s, self.sv
+        hh, vh = t.horizontalHeader(), v.horizontalHeader()
+        cols = self.pick() if t.isVisible() else []
+        self.cols = cols
+        if not cols:
+            v.hide()
+            sv.hide()
+            return
+        self._busy = True
+        try:
+            keep = set(cols)
+            svh = sv.horizontalHeader()
+            for c in range(t.columnCount()):
+                v.setColumnHidden(c, c not in keep)
+                sv.setColumnHidden(c, c not in keep)
+            for pos, c in enumerate(cols):
+                for h in (vh, svh):
+                    cur = h.visualIndex(c)
+                    if cur != pos:
+                        h.moveSection(cur, pos)
+                v.setColumnWidth(c, t.columnWidth(c))
+                sv.setColumnWidth(c, t.columnWidth(c))
+            v.verticalHeader().setDefaultSectionSize(t.verticalHeader().defaultSectionSize())
+            sv.verticalHeader().setDefaultSectionSize(s.verticalHeader().defaultSectionSize())
+            vh.zoom = getattr(hh, "zoom", 1.0)
+            vh.setFixedHeight(hh.height())
+            vh.setDefaultAlignment(hh.defaultAlignment())
+            vh.setSortIndicatorShown(hh.isSortIndicatorShown())
+            vh.setSortIndicator(hh.sortIndicatorSection(), hh.sortIndicatorOrder())
+            if self.thumb is not None:
+                d = t.itemDelegateForColumn(self.NAME)
+                self.thumb.size = getattr(d, "size", self.thumb.size)
+            import theme
+            dark = theme.current() == "dark"
+            line = (f"QTableView {{ background:{T('canvas')}; border:none; border-right: 2px solid {T('border')}; "
+                    f"selection-background-color:{'#101B33' if dark else T('accent_soft')}; }}"
+                    f"QTableView::item {{ border-right:none; border-bottom:1px solid {'#121A2D' if dark else T('line')}; "
+                    f"padding:4px 10px; }}")
+            sline = (f"QTableView {{ background:{T('surface2')}; border:none; border-top:1px solid {T('border')}; "
+                     f"border-right: 2px solid {T('border')}; }}"
+                     f"QTableView::item {{ border:none; color:{T('text')}; padding:0 8px; }}")
+            if v.styleSheet() != line:
+                v.setStyleSheet(line)
+            if sv.styleSheet() != sline:
+                sv.setStyleSheet(sline)
+            w = sum(t.columnWidth(c) for c in cols)
+            x0 = t.frameWidth() + (t.verticalHeader().width() if t.verticalHeader().isVisible() else 0)
+            v.setGeometry(x0, t.frameWidth(), w + 2, hh.height() + t.viewport().height())
+            sx = s.frameWidth()
+            sv.setGeometry(0, 0, sx + w + 2, s.height())
+            sv.setViewportMargins(sx, 0, 0, 0)
+            v.verticalScrollBar().setValue(t.verticalScrollBar().value())
+            v.show()
+            sv.show()
+            v.raise_()
+            sv.raise_()
+        finally:
+            self._busy = False
+
+
 # =====================================================================
 # 进货和销售走势：累计进货额（紫线）· 累计销售额（蓝线）· 每天销售额（浅柱）
 # =====================================================================
@@ -1114,6 +1286,7 @@ class SelloutPage:
         self.ctl.rendered.connect(self._rendered)
         self.search.textChanged.connect(lambda _: self.ctl.render())
         self.set_zoom(self.zoom, first=True)
+        self.frozen = FrozenName(self)
         return box
 
     def _row_h(self):
@@ -1852,6 +2025,8 @@ class SelloutPage:
         self.sum_pad.setFixedWidth(vb.width() if vb.isVisible() else 0)
         s.horizontalScrollBar().setRange(t.horizontalScrollBar().minimum(), t.horizontalScrollBar().maximum())
         s.horizontalScrollBar().setValue(t.horizontalScrollBar().value())
+        if getattr(self, "frozen", None) is not None:
+            self.frozen.later()
 
     def _double(self, k, _c):
         if self.view != "item":
@@ -1925,6 +2100,8 @@ class SelloutPage:
     def restyle(self):
         if self.page is None:
             return
+        if getattr(self, "frozen", None) is not None:
+            self.frozen.later()
         from theme import NUM_FONT
         self.h1.setStyleSheet(f"font-size:26px; font-weight:700; color:{T('text')};")
         self.status.setStyleSheet(f"color:{T('head')};")
