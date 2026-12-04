@@ -1871,9 +1871,9 @@ def review_verdict(before, after, moved=False, in_db=True, pack=None, same_text=
         return "same", same_text or tr("照建议订")
     n = abs(d)
     if pack and pack > 0:
-        q = tr("{0:g} 箱", n / pack) if abs(n / pack - round(n / pack)) < 1e-9 else tr("{0:g} 件", n)
+        q = tr("{0:g} 箱", n / pack) if abs(n / pack - round(n / pack)) < 1e-9 else tr("{0:g} 件", round(n, 2))
     else:
-        q = tr("{0:g} 箱", n)
+        q = tr("{0:g} 箱", round(n, 2))          # 小数箱数（凑 BMS 拼箱）只显示两位：多订 0.33 箱
     return ("more", tr("多订 {0}", q)) if d > 0 else ("less", tr("少订 {0}", q))
 
 

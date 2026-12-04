@@ -13,7 +13,7 @@
 颜色都在 show_* 里按主题现取，换深浅色后下次选中一行就对了。
 """
 from PySide6.QtCore import Qt, QRectF
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (QScrollArea, QWidget, QFrame, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
                                QPushButton, QToolTip, QSizePolicy)
 
@@ -355,8 +355,10 @@ class ItemDrawer(QScrollArea):
         big = f"font-family:'{NUM_FONT}'; font-size:26px; font-weight:600; color:{T('text')};"
         dim = f"font-size:14px; color:{T('muted')};"
 
-        def n(v):
-            return f"{v:,.0f}" if isinstance(v, (int, float)) else str(v)
+        def n(v):          # 小数箱数（凑 BMS 拼箱）留两位：0.333333 → 0.33（以前整数格式显示成 0）
+            if isinstance(v, (int, float)):
+                return f"{v:,.0f}" if float(v).is_integer() else f"{round(v, 2):g}"
+            return str(v)
         rc = T(right_tok) if right_tok else T("text")
         html = (f"<span style='{dim}'>{left[0]}</span> <span style='{big}'>{n(left[1])}</span>"
                 f"<span style='font-size:22px; color:{T('accent')};'>&nbsp;→&nbsp;</span>"
@@ -454,6 +456,13 @@ class ItemDrawer(QScrollArea):
         self.viewbar.show()
 
     # ---------- 各店库存 ----------
+    def _inv_w(self):
+        """库存那一格的宽度：放得下「数据库没有」和「-1,234 件」，几行右边对齐"""
+        f = self.font()
+        f.setPointSizeF(max(f.pointSizeF(), 9.5))
+        fm = QFontMetrics(f)
+        return max(fm.horizontalAdvance(tr("数据库没有")), fm.horizontalAdvance("-12345 " + tr("件"))) + 6
+
     def show_bms_note(self, text="", tok="warn", tip=""):
         """各店库存下面一行：凑 BMS 的几家店这个商品合计几箱、差几件凑满整箱；text 空 = 不显示"""
         n = self.bms_note
@@ -485,6 +494,8 @@ class ItemDrawer(QScrollArea):
             h.setContentsMargins(10, 7, 10, 7)
             h.setSpacing(8)
             self._bms_n, self._bms_v = QLabel("BMS"), QLabel("")
+            self._bms_v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            self._bms_v.setMinimumWidth(self._inv_w())
             h.addWidget(self._bms_n, 1)
             h.addWidget(self._bms_v)
             self._bms_row.setToolTip(tr("BMS 仓库的库存（数据库里的 BMS 库存，和订单文件里 GIA.0 是同一个数）"))
@@ -495,11 +506,19 @@ class ItemDrawer(QScrollArea):
             h = QHBoxLayout(row)
             h.setContentsMargins(10, 7, 10, 7)
             h.setSpacing(8)
-            n_, r_ = QLabel(""), QLabel("")
+            # 店名 | 原来审的 · 订几箱 | 库存（最右边、右对齐，几家店上下对齐，2026-12-04 用户：库存放最后对齐，不然看着乱）
+            n_, r_, v_ = QLabel(""), QLabel(""), QLabel("")
+            r_.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            v_.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            v_.setMinimumWidth(self._inv_w())
+            # 放不下时店名、中间那格先让（截掉），库存那格不被挤出右边（2026-12-04 真实屏幕 310 宽刚好塞满，没有余量）
+            for lb in (n_, r_):
+                lb.setMinimumWidth(24)            # 盖掉 QLabel 默认的「最小 = 整段字宽」，放不下时可以缩
             h.addWidget(n_, 1)
             h.addWidget(r_)
+            h.addWidget(v_)
             self.stores.insertWidget(len(pool) + 1, row)
-            pool.append((row, n_, r_))
+            pool.append((row, n_, r_, v_))
         dark = T('bg') == '#070B14'
         if bms is None:
             self._bms_row.hide()
@@ -510,7 +529,7 @@ class ItemDrawer(QScrollArea):
             _css(self._bms_n, f"background:transparent; border:none; font-size:12px; font-weight:600; color:{T('text')};")
             _css(self._bms_v, f"background:transparent; border:none; font-family:'{NUM_FONT}'; font-size:12px; color:{col};")
             self._bms_row.show()
-        for k, (row, n_, r_) in enumerate(pool):
+        for k, (row, n_, r_, v_) in enumerate(pool):
             if k >= len(rows):
                 row.hide()
                 row.pick = None
@@ -529,20 +548,22 @@ class ItemDrawer(QScrollArea):
             rfg = {"ok": "ok", "fill": "ok", "bms_ok": "warn", "bms_fail": "violet", "short": "muted"}.get(route)
             ncol = T(rfg) if rfg else col            # 店名：按这次怎么订上色；正在看的那家照样有底色、加粗
             nwt = "font-weight:600;" if me or route in ("ok", "fill", "bms_ok", "bms_fail") else ""
-            parts = [tr("数据库没有") if inv is None else f"{inv:g} " + tr("件")]
-            if home:
-                parts.append(tr("本店"))
-            elif me:
-                parts.append(tr("正在看"))
+            # 2026-12-04 用户：「本店」两个字去掉（没用）；订几箱小数只留两位（0.333333 → 0.33）
+            parts = []
             if was:
-                parts.insert(0, tr("原来审的"))
+                parts.append(tr("原来审的"))
+            elif me and not home:
+                parts.append(tr("正在看"))
             if on:
-                parts.append(tr("订 {0:g} 箱", on))
+                parts.append(tr("订 {0:g} 箱", round(on, 2)))
             n_.setText(name)
             _css(n_, f"background:transparent; font-size:12px; color:{ncol}; {nwt}")
+            num = f"color:{col if me else (T('faint') if empty else T('head'))}; {wt}"
             r_.setText(" · ".join(parts))
-            _css(r_, f"background:transparent; font-family:'{NUM_FONT}'; font-size:12px; "
-                     f"color:{col if me else (T('faint') if empty else T('head'))}; {wt}")
+            r_.setVisible(bool(parts))
+            _css(r_, f"background:transparent; font-family:'{NUM_FONT}'; font-size:12px; {num}")
+            v_.setText(tr("数据库没有") if inv is None else f"{inv:g} " + tr("件"))
+            _css(v_, f"background:transparent; font-family:'{NUM_FONT}'; font-size:12px; {num}")
             tip = tr("够卖 {0} 天", days) if inv and inv > 0 and days else ""
             rt = route_tip(route) if route_tip and rfg else ""
             if rt:

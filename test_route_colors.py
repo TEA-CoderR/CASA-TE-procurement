@@ -179,3 +179,45 @@ def test_drawer_bms_note_and_violet_name():
     assert not d.bms_note.isHidden() and T("err") in d.bms_note.styleSheet() and d.bms_note.toolTip() == "tip"
     d.show_bms_note("")
     assert d.bms_note.isHidden()
+
+
+def test_store_rows_inventory_last_aligned_two_decimals():
+    """2026-12-04 用户：库存放最后面、几家店对齐；「本店」去掉；订几箱小数只留两位"""
+    from item_drawer import ItemDrawer
+    d = ItemDrawer(350)
+    d.resize(350, 900)
+    d.show()
+    rows = [("FOIANO", 6.0, "", 0, False, 1, False, "bms_ok"), ("MARLIA", 2.0, "", 1 / 3, False, 2, False, "bms_ok"),
+            ("S.MARCO", 1.0, "", 1 / 3, True, 4, True, "bms_ok"), ("S.CONCORDIO", None, "", 0, False, 5, False, None)]
+    d.show_stores(rows, 0.0, lambda k: None, origin=2)
+    app.processEvents()
+    pool = d._store_pool
+    assert [p[3].text() for p in pool[:4]] == ["6 件", "2 件", "1 件", "数据库没有"]
+    assert pool[1][2].text() == "原来审的 · 订 0.33 箱" and pool[2][2].text() == "订 0.33 箱"
+    assert all("本店" not in p[2].text() for p in pool[:4])
+    rights = {p[3].mapTo(d, p[3].rect().topRight()).x() for p in pool[:4]} | \
+             {d._bms_v.mapTo(d, d._bms_v.rect().topRight()).x()}
+    assert len(rights) == 1                               # 库存那一格右边对齐（BMS 那行也一样）
+    d.show_decision("多订 0.33 箱", "accent", 6.1, ("建议", 0), ("订货", 1 / 3))
+    assert d.boxes.text().count(">0.33</span>") == 1 and d.boxes.text().count(">0</span>") == 1
+
+
+def test_verdict_two_decimals():
+    import reorder_service as R
+    assert R.review_verdict(0, 1 / 3, False)[1] == "多订 0.33 箱"
+
+
+def test_inventory_not_pushed_out_when_row_too_narrow():
+    """一行字太长（长店名 + 原来审的 · 订 12.33 箱）放不下时，库存那格不被挤出右边，还是对齐"""
+    from item_drawer import ItemDrawer
+    d = ItemDrawer(260)
+    d.resize(260, 900)
+    d.show()
+    rows = [("S.CONCORDIO LUNGO NOME", 1234.0, "", 12.333, False, 1, False, "bms_ok"),
+            ("MARLIA", 2.0, "", 0, True, 2, True, "bms_ok")]
+    d.show_stores(rows, 0.0, lambda k: None, origin=1)
+    app.processEvents()
+    pool = d._store_pool
+    rights = {p[3].mapTo(d, p[3].rect().topRight()).x() for p in pool[:2]}
+    assert len(rights) == 1
+    assert pool[0][3].width() >= pool[0][3].sizeHint().width()          # 库存的字完整
