@@ -511,6 +511,9 @@ class ItemDrawer(QScrollArea):
             r_.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             v_.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             v_.setMinimumWidth(self._inv_w())
+            # 放不下时店名、中间那格先让（截掉），库存那格不被挤出右边（2026-12-04 真实屏幕 310 宽刚好塞满，没有余量）
+            for lb in (n_, r_):
+                lb.setMinimumWidth(24)            # 盖掉 QLabel 默认的「最小 = 整段字宽」，放不下时可以缩
             h.addWidget(n_, 1)
             h.addWidget(r_)
             h.addWidget(v_)

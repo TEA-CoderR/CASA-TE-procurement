@@ -205,3 +205,19 @@ def test_store_rows_inventory_last_aligned_two_decimals():
 def test_verdict_two_decimals():
     import reorder_service as R
     assert R.review_verdict(0, 1 / 3, False)[1] == "多订 0.33 箱"
+
+
+def test_inventory_not_pushed_out_when_row_too_narrow():
+    """一行字太长（长店名 + 原来审的 · 订 12.33 箱）放不下时，库存那格不被挤出右边，还是对齐"""
+    from item_drawer import ItemDrawer
+    d = ItemDrawer(260)
+    d.resize(260, 900)
+    d.show()
+    rows = [("S.CONCORDIO LUNGO NOME", 1234.0, "", 12.333, False, 1, False, "bms_ok"),
+            ("MARLIA", 2.0, "", 0, True, 2, True, "bms_ok")]
+    d.show_stores(rows, 0.0, lambda k: None, origin=1)
+    app.processEvents()
+    pool = d._store_pool
+    rights = {p[3].mapTo(d, p[3].rect().topRight()).x() for p in pool[:2]}
+    assert len(rights) == 1
+    assert pool[0][3].width() >= pool[0][3].sizeHint().width()          # 库存的字完整
