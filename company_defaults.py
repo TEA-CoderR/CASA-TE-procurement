@@ -4,7 +4,7 @@
 """
 import json
 
-COMPANY_DEFAULTS_VER = 42          # v3.3.48 发布时同步
+COMPANY_DEFAULTS_VER = 43          # v3.3.49 发布时同步
 
 COMPANY_DEFAULTS = json.loads(r'''
 {
@@ -1174,7 +1174,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "list_columns_ver": 1,
   "list_widths": {
    "0": 120,
-   "1": 3062,
+   "1": 3136,
    "2": 134,
    "3": 130,
    "4": 56,
@@ -1427,7 +1427,7 @@ COMPANY_DEFAULTS = json.loads(r'''
    "30": 0,
    "31": 0,
    "32": 56,
-   "33": 63,
+   "33": 185,
    "34": 0,
    "35": 0,
    "36": 91,
@@ -1467,7 +1467,7 @@ COMPANY_DEFAULTS = json.loads(r'''
    "merge_direct": true
   },
   "transfer": {
-   "enabled": false,
+   "enabled": true,
    "exclude_stores": [
     1
    ],
@@ -1755,7 +1755,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "DetailWindow|门店|NO.|Immagine|Cod.Art.|Codice Fornitore|Codice EAN|Descrizione Prodotto|PZ*COLLI|Colli ✎|Qtà Ordine|PREZZO NETTO|IMPORTO|GIA|ULT. ARRIVO|QTA ULT. ARR.|ULT. VENDITA|MEDIA MENS.|ROT.30d|ROT.60d|ROT.90d|ROT.180d|Livello|建议（箱）|判断|调货 ✎|在途箱数|到货后够卖（天）|库存够卖（天）|日均|周期|原因|供应商|变化（箱）|建议件数|目标库存|需求（件）|GIA.0|GIA.1|GIA.2|GIA.3|GIA.4|GIA.5|GIA-period|period_sales": {
    "1": 39,
    "2": 45,
-   "24": 63,
+   "24": 185,
    "26": 56,
    "6": 313,
    "7": 39,
