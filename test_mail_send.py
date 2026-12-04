@@ -243,7 +243,7 @@ def test_draft_body_is_fixed_template_never_last_mail(tmp_path, monkeypatch):
     (tmp_path / "cache" / "mail" / "lucca.json").write_text(json.dumps({"Sent": {"validity": 1, "rows": rows}}),
                                                              encoding="utf-8")
     st = _st(tmp_path / "tr")
-    st.set("L2", {"date": "2026-11-07", "store": "2", "supplier": "LAMPA", "draft": True, "colli": 6})
+    st.set("L2", {"date": "2026-11-07", "store": "2", "supplier": "LAMPA", "draft": True, "colli": 6, "amount": 751.28})
     calls = []
     monkeypatch.setattr(CMD, "mail_view_body", lambda *a, **k: calls.append(1) or "vecchio testo")
     cfg = {"mail": {"accounts": ACCS}, "order_mail": {"booking_url": "https://prenota.casaete.top"}}
@@ -251,8 +251,64 @@ def test_draft_body_is_fixed_template_never_last_mail(tmp_path, monkeypatch):
     no = d["nos"]["L2"]
     assert not d["need_last"] and d["body_src"] == "template"     # 上一封只读来取称呼的名字，正文不照搬
     assert f"ordine n. {no} di LAMPA" in d["body"] and "CASA & TE GROUP SRL" in d["body"]
-    assert "Viale Europa 434" in d["body"] and "Colli ordinati: 6" in d["body"] and "prenota.casaete.top" in d["body"]
+    assert "Viale Europa 434" in d["body"] and "Colli ordinati: 6" in d["body"]
+    assert "Totale imponibile: € 751,28" in d["body"]                 # 2026-12-04：加总金额
+    assert "prenota" not in d["body"]                                 # 2026-12-04：暂时不写预约卸货那段
     assert "vecchio" not in d["body"]
+    cfg["order_mail"]["booking_in_mail"] = True                      # 设置里打开还能写回来
+    d = CMD.order_mail_draft(cfg, st, "L2", fetch_body=False, today=date(2026, 11, 7))
+    assert "prenota.casaete.top" in d["body"]
+
+
+def test_cc_remembered_per_supplier_then_last_used(tmp_path):
+    """2026-12-04：发信时填的抄送记下来：这家上次的 > 最近一次发任何一家的 > 「已发送」里学到的"""
+    import mail_send as MS
+    st = _st(tmp_path / "tr")
+    assert MS.saved_cc(st, "SAIS") is None
+    MS.save_contact(st, "SAIS", ["ordini@sais.it"])                  # 以前存的没有抄送：还是 None
+    assert MS.saved_cc(st, "SAIS") is None
+    MS.save_contact(st, "SAIS", ["ordini@sais.it"], cc=["anna@casa-te.com"])
+    assert MS.saved_cc(st, "SAIS") == ["anna@casa-te.com"]
+    assert MS.saved_cc(st, "LAMPA") == ["anna@casa-te.com"]           # 别家没存过：用最近一次的
+    MS.save_contact(st, "LAMPA", ["o@lampa.it"], cc=[])               # 特意清空也记住
+    assert MS.saved_cc(st, "LAMPA") == [] and MS.saved_cc(st, "SAIS") == ["anna@casa-te.com"]
+
+
+def test_big_attachment_images_shrunk_copy_original_untouched(tmp_path):
+    """2026-12-04 S.CONCORDIO 75 MB：WPS 把原图存进订单文件 → 发出去的那份图片缩小，表格内容不变、原文件不动"""
+    import io
+    import os
+    import zipfile
+    import random
+    from PIL import Image
+    import mail_send as MS
+    from openpyxl import Workbook, load_workbook
+    p = tmp_path / "Ordine.xlsx"
+    wb = Workbook()
+    wb.active["A1"] = "Colli"
+    wb.active["A2"] = 20
+    wb.save(p)
+    rnd = random.Random(1)
+    with zipfile.ZipFile(p, "a") as z:
+        for k in range(3):
+            im = Image.new("RGB", (900, 900))
+            im.putdata([(rnd.randrange(256), rnd.randrange(256), rnd.randrange(256)) for _ in range(900 * 900)])
+            o = io.BytesIO()
+            im.save(o, "PNG")
+            z.writestr(f"xl/media/image{k}.png", o.getvalue())
+    size0 = os.path.getsize(p)
+    assert MS.mb(size0) > 3
+    files, note = MS.fit_attachments([(str(p), "Ordine X.xlsx")], tmp_dir=str(tmp_path / "t"), limit_mb=1)
+    q = files[0][0]
+    assert q != str(p) and os.path.getsize(p) == size0 and os.path.getsize(q) < size0 / 5 and "缩小" in note
+    assert load_workbook(q).active["A2"].value == 20
+    with zipfile.ZipFile(q) as z:
+        assert max(Image.open(io.BytesIO(z.read(f"xl/media/image{k}.png"))).size[0] for k in range(3)) <= MS.SHRINK_BOX
+    small, note = MS.fit_attachments([(q, "x.xlsx")])                 # 不大：原样
+    assert small == [(q, "x.xlsx")] and note == ""
+    import pytest
+    with pytest.raises(RuntimeError, match="附件太大"):
+        MS.fit_attachments([(str(p), "x.xlsx")], tmp_dir=str(tmp_path / "t2"), limit_mb=0.1, max_mb=0.1)
 
 
 def test_fixed_sender_per_store_and_bms_for_multi_store_file(tmp_path):
@@ -422,7 +478,7 @@ def test_fixed_template_greets_only_same_recipient_and_default_senders(tmp_path,
     assert d["from"] == "info.s.filippo@casa-te.com" and b.startswith("Ciao Marco,")
     assert "per il punto vendita di S.Filippo (CASA & TE S.FILIPPO SRL)" in b
     assert "Contatto scarico: 0583-570716" in b and "Colli ordinati: 12" in b
-    assert "formato XLSX" in b and "senza prenotazione verranno respinte" in b and "prodotti fuori produzione" in b
+    assert "formato XLSX" in b and "prenotazione" not in b and "prodotti fuori produzione" in b
     # 收件人换了人（通讯录里存的是别的地址）→ 不写名字
     MS.save_contact(st, "SAIS", ["anna@sais.it"])
     d = CMD.order_mail_draft(cfg, st, "S3", fetch_body=False, today=date(2026, 11, 26))
