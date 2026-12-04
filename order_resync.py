@@ -377,7 +377,25 @@ def sent_changed(res, st):
         return []
     orders = _orders(st, res["meta"])
     keys = {S.BMS if res["dest"].get(c["sid"]) == DEST_BMS else c["sid"] for c in res["cells"]}
-    return [k for k in keys if _sent(orders.get(k, (None, None))[1])]
+    groups = _groups(res["dest"], res["lines"])
+    out = []
+    for k in keys:
+        o = orders.get(k, (None, None))[1]
+        if not _sent(o):
+            continue
+        # 2026-12-04 用户：「这是错误的提醒」——同事就是在要发的文件里改的、改完才发出去：供应商收到的已经是改好的，不用重发
+        p = os.path.join(res["meta"]["_folder"], _file_name(res["meta"], k))
+        if k in groups and _file_matches(res["sc"], p, groups[k], res["lines"]):
+            at = str((o.get("sent") or {}).get("at") or "")
+            mt = _mtime(p)
+            try:
+                before = bool(at) and mt is not None and datetime.fromisoformat(at).timestamp() < mt - 1
+            except ValueError:
+                before = False
+            if not before:
+                continue
+        out.append(k)
+    return out
 
 
 # ===================================================================== 同步

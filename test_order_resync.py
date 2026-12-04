@@ -247,3 +247,19 @@ def test_order_merged_with_excel_row_found_by_file_no_duplicate(tmp_path):
     st.reload()
     assert old not in st.orders and st.orders[new]["colli"] == 30
     assert len([k for k, x in st.orders.items() if x.get("store") == "1"]) == 1
+
+
+def test_no_resend_warning_when_edited_file_was_the_one_sent(tmp_path):
+    """2026-12-04 用户「这是错误的提醒」：在要发的文件里改完才发出去 → 不提示「同步后要重新发」；发出去以后才改的 → 照样提示"""
+    from datetime import datetime, timedelta
+    sc, rows, folder, st, mp, written = _setup(tmp_path, {1: {0: 30}}, {})
+    f1 = os.path.join(folder, "Ordine_PROVA_FOIANO_0112.xlsx")
+    _set(f1, "FOIANO", f"H{rows[0]}", 20)
+    oid = OT.draft_id("store_orders", RS.load_meta(mp)["day"], "1", "PROVA")
+    mt = datetime.fromtimestamp(os.path.getmtime(f1))
+    st.set(oid, {"draft": None, "sent": {"at": (mt + timedelta(minutes=5)).isoformat(timespec="seconds")}})
+    res = RS.scan(mp)
+    assert [(c["old"], c["new"]) for c in res["cells"]] == [(30, 20)]
+    assert RS.sent_changed(res, st) == []
+    st.set(oid, {"sent": {"at": (mt - timedelta(minutes=5)).isoformat(timespec="seconds")}})
+    assert RS.sent_changed(res, st) == [1]
