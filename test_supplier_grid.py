@@ -133,3 +133,9 @@ def test_no_folders_no_store(tmp_path):
     assert SG.roots({"store_orders": {"folder": str(tmp_path / "nope")}, "store_pdv": {"folder": str(tmp_path / "x")}}) == []
     assert SG.store_dir({"store_orders": {"folder": ""}, "store_pdv": {"folder": str(tmp_path / "x")}}) == ""
     assert SG.load(store=str(tmp_path)) is None
+
+
+def test_desc_cell_line_breaks_cleaned():
+    # COSWELL 的品名里有 Excel 格子换行，openpyxl 读出来是 _x000b_（12-04 用户电脑真实数据）
+    assert SG._clean_desc("MNP DERM SCUDO_x000b_SPRAY + LOZIONI 120pz_x000b_") == "MNP DERM SCUDO SPRAY + LOZIONI 120pz"
+    assert SG._clean_desc(12.0) == "12"

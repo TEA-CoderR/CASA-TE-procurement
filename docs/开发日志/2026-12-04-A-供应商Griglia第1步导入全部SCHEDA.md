@@ -12,7 +12,7 @@
   - 新 `supplier_grid_page.py`：Griglia 入口新标签「供应商 Griglia」（`grid_sup`）。页头 导入检查（n）· ⋯（打开数据文件夹）· 从 SCHEDA 导入（TaskDialog 一个文件一个文件走进度，可后台）；导入后 SCHEDA 改过的一行提示 +「重新导入」；左边供应商树（总仓 / 门店 → 星期 → 供应商，商品数、⚠ 要核对数，能搜）；右边供应商名 · 公司 · 起订 · 邮箱，「供应商资料」（ANAGRAFICA）、「打开 SCHEDA」；全部商品 / 要核对的；商品表带图片（TableSortFilter lazy + remember + FillColumn）。导入检查窗口一种问题一个分段，双击跳到那家供应商那一行，能导出 Excel。
   - main.py 加页面，spec 加两个模块，translations 加 A 的翻译。
   - **只读 SCHEDA，不改任何 Excel**；只在 Griglia programma 里新建文件。
-- 用真实数据核对：用户电脑上拷了 19 个文件（04 / 03 各几家 + 档案 HENKEL）在云端跑：总仓抽查的 13 个文件五家门店页商品、件价、箱规完全一样；PTS SRL 14 个商品没写件价 / 箱规（原表就是空的）；HENKEL 174 行里 83 行是同一条码不同包装。**全部 96 个文件的导入还没在真实数据上跑过**（等在用户电脑上跑）。
+- 用真实数据核对：用户电脑上拷了 19 个文件（04 / 03 各几家 + 档案 HENKEL）在云端跑：总仓抽查的 13 个文件五家门店页商品、件价、箱规完全一样；PTS SRL 14 个商品没写件价 / 箱规（原表就是空的）；HENKEL 174 行里 83 行是同一条码不同包装。在用户电脑上只读跑了全部 96 个（没存）：9.3 秒，95 家供应商、14,087 个商品，没有读不了的文件（PTS 备份跳过）；要核对 63 个：VISCIO 汇总页比门店页多 37 个商品（门店页没有 → 总仓采购订不到这 37 个）、PTS 14 个 + COSWELL 6 个 + Clementoni 1 个没写件价、TENDANCE 5 个件价 €0.01；COSWELL 品名里有 Excel 换行 `_x000b_` → `_clean_desc` 清掉。测试版程序从 worktree `D:\CasaTe\CASATE-griglia-test` 打开过，没报错。
 - 测试：test_supplier_grid.py（4 个）。全部测试：云端 652 过，4 个失败（test_min_order、test_product_requests::big_query、test_speed 两个，main 上一样失败，云端缺包）、5 个文件云端缺 win32com 收不进来，跟这次无关。界面 offscreen 跑过（1366 宽截图看了）。
 - **还没做 / 要别人做的**：
   - 第 2 步：程序里改（格子 / 批量 / 导入供应商价目表 / 价格历史 / 改动记录 + 撤销 / 合理性检查）。

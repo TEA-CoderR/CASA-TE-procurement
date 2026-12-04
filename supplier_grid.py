@@ -144,6 +144,12 @@ def _txt(v):
     return str(v if v is not None else "").strip()
 
 
+def _clean_desc(v):
+    """品名：Excel 格子里的换行 / 制表符（openpyxl 读出来是 _x000B_ 这种，COSWELL 的品名里有）换成空格，多个空格并成一个"""
+    s = re.sub(r"_x[0-9A-Fa-f]{4}_", " ", _txt(v))
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def _err(v):
     return isinstance(v, str) and v.strip().upper().startswith(("#REF", "#VALUE", "#N/A", "#DIV", "#NAME", "#NUM"))
 
@@ -246,7 +252,7 @@ def read_scheda(path, kind="central", day=""):
             for r, v in _rows(wb[t], cols, hdr):
                 code, ean, sc = _txt(v["code"]), _txt(v["ean"]), _txt(v["sup_code"])
                 code, ean = ("" if _err(code) else code), ("" if _err(ean) else ean)
-                desc = re.sub(r"\s+", " ", _txt(v["desc"]))
+                desc = _clean_desc(v["desc"])
                 k = item_key(ean, code, sc, desc)
                 seen[k] += 1
                 if seen[k] > 1:
@@ -269,7 +275,7 @@ def read_scheda(path, kind="central", day=""):
             got, cnt = set(), Counter()
             for r, v in _rows(wb[t], cols, hdr):
                 code, ean, sc = _txt(v["code"]), _txt(v["ean"]), _txt(v["sup_code"])
-                desc = re.sub(r"\s+", " ", _txt(v["desc"]))
+                desc = _clean_desc(v["desc"])
                 k = item_key("" if _err(ean) else ean, "" if _err(code) else code, sc, desc)
                 cnt[k] += 1
                 if cnt[k] > 1:
