@@ -436,7 +436,9 @@ class OrderSheet(QWidget):
             self.sup_box.addItem(it.data(Qt.UserRole + 2) or "", it.data(Qt.UserRole))
         self.sup_box.blockSignals(False)
         rows = [i for i in range(self.sups.count()) if self.sups.item(i).data(Qt.UserRole) == keep]
+        self.sups.blockSignals(True)              # 换行不触发 _pick_sup：下面自己调一次（以前画两遍，第一次切到订单表 0.45 秒）
         self.sups.setCurrentRow(rows[0] if rows else (0 if self.sups.count() else -1))
+        self.sups.blockSignals(False)
         if self.sups.currentRow() >= 0:
             self._pick_sup(self.sups.currentRow())
         self._filter_sups()
