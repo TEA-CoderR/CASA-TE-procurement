@@ -449,10 +449,12 @@ class ItemDrawer(QScrollArea):
         self.viewbar.show()
 
     # ---------- 各店库存 ----------
-    def show_stores(self, rows, bms=None, on_pick=None, origin=None):
-        """rows = [(店名, 库存件数 或 None（数据库没有）, 够卖天数文字, 这次订几箱, 是不是正在看的店[, 门店键[, 是不是本店]])]。
+    def show_stores(self, rows, bms=None, on_pick=None, origin=None, route_tip=None, legend=""):
+        """rows = [(店名, 库存件数 或 None（数据库没有）, 够卖天数文字, 这次订几箱, 是不是正在看的店[, 门店键[, 是不是本店[, 怎么订]]])]。
         bms = BMS 仓库库存件数（None = 没数据，不显示那一行）；on_pick(门店键) = 点了一家店（行里有门店键才能点）。
-        第 7 项不给 = 正在看的就是本店。origin = 原来在审的门店键：那一行（不是正在看的时候）店名橙色、写「原来审的」。
+        第 7 项不给 = 正在看的就是本店。origin = 原来在审的门店键：那一行（不是正在看的时候）写「原来审的」（不加颜色）。
+        第 8 项 = 这家店这次怎么订（ok / fill 直送 绿、bms_ok 凑 BMS 橙、short 这次不订 灰，和起订量检查表一样）：店名用这个颜色；
+        route_tip(状态) → 鼠标提示里的一句；legend = 颜色说明（放在「各店库存」标题的鼠标提示）。
         每一行的控件重复用：只改文字，样式变了才重套（以前每选一行删掉重建五行、套十几次样式，上下翻很卡）"""
         pool = self.__dict__.setdefault("_store_pool", [])
         if not pool:
@@ -499,13 +501,17 @@ class ItemDrawer(QScrollArea):
             name, inv, days, on, me = rows[k][:5]
             key = rows[k][5] if len(rows[k]) > 5 else None
             home = rows[k][6] if len(rows[k]) > 6 else me
+            route = rows[k][7] if len(rows[k]) > 7 else None
             was = origin is not None and key == origin and not me
             empty = (inv is None or inv <= 0) and not on
             _css(row, f"QFrame {{ background:{T('accent_soft')}; border-radius:8px; }}" if me else
                  "QFrame { background:transparent; }")
             # 只有正在看的那家蓝字加粗有底色；本店没在看时只写「本店」两个字，颜色照普通行（第一眼分得清，2026-12-03 真实数据试过）
-            col = ("#CFE0FF" if dark else T("accent")) if me else T("warn") if was else (T("faint") if empty else T("text"))
-            wt = "font-weight:600;" if me or was else ""
+            col = ("#CFE0FF" if dark else T("accent")) if me else (T("faint") if empty else T("text"))
+            wt = "font-weight:600;" if me else ""
+            rfg = {"ok": "ok", "fill": "ok", "bms_ok": "warn", "short": "muted"}.get(route)
+            ncol = T(rfg) if rfg else col            # 店名：按这次怎么订上色；正在看的那家照样有底色、加粗
+            nwt = "font-weight:600;" if me or route in ("ok", "fill", "bms_ok") else ""
             parts = [tr("数据库没有") if inv is None else f"{inv:g} " + tr("件")]
             if home:
                 parts.append(tr("本店"))
@@ -516,11 +522,14 @@ class ItemDrawer(QScrollArea):
             if on:
                 parts.append(tr("订 {0:g} 箱", on))
             n_.setText(name)
-            _css(n_, f"background:transparent; font-size:12px; color:{col}; {wt}")
+            _css(n_, f"background:transparent; font-size:12px; color:{ncol}; {nwt}")
             r_.setText(" · ".join(parts))
             _css(r_, f"background:transparent; font-family:'{NUM_FONT}'; font-size:12px; "
-                     f"color:{col if me or was else (T('faint') if empty else T('head'))}; {wt}")
+                     f"color:{col if me else (T('faint') if empty else T('head'))}; {wt}")
             tip = tr("够卖 {0} 天", days) if inv and inv > 0 and days else ""
+            rt = route_tip(route) if route_tip and rfg else ""
+            if rt:
+                tip = rt + ("\n" + tip if tip else "")
             can = bool(on_pick) and key is not None and not me
             row.pick = (lambda k_=key: on_pick(k_)) if can else None
             row.setCursor(Qt.PointingHandCursor if can else Qt.ArrowCursor)
@@ -532,4 +541,4 @@ class ItemDrawer(QScrollArea):
             row.show()
         self._no_store.setVisible(not rows and bms is None)
         self.stores_title.setToolTip(self._stores_tip + ("\n" + tr("点别的门店：左边列表切到那家店的这个商品，可以直接改箱数")
-                                                         if on_pick else ""))
+                                                         if on_pick else "") + ("\n" + legend if legend else ""))

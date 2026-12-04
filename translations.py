@@ -5660,6 +5660,11 @@ TRANSLATIONS = {
     '凑 BMS 的几家店合计 {0:g} 件（{1:g} 箱），差 {2:g} 件凑满整箱': ('Stores pooling into BMS total {0:g} pcs ({1:g} cases), {2:g} pcs short of a full case', 'I negozi uniti in BMS fanno {0:g} pz ({1:g} colli), mancano {2:g} pz per un collo intero'),
     '原来审的': ('was reviewing', 'in revisione prima'),
     '你原来在审 {0} 的单，点这里回去': ('You were reviewing the {0} order, click to go back', 'Stavi rivedendo l\'ordine di {0}, clicca per tornare'),
+    '店名颜色 = 这个供应商这次怎么订：绿色 直送，橙色 凑 BMS，灰色 这次不订（和起订量检查表一样）': ('Store name colour = how this supplier is ordered this time: green direct, orange pooled into BMS, grey not ordered (same as the minimum-order check)', 'Colore del negozio = come si ordina questo fornitore stavolta: verde diretto, arancione in BMS, grigio non si ordina (come nel controllo minimo d\'ordine)'),
+    '直送（单独够起订量）': ('Direct (meets minimum on its own)', 'Diretto (raggiunge il minimo da solo)'),
+    '凑单后直送': ('Direct after topping up', 'Diretto dopo l\'integrazione'),
+    '凑 BMS（BMS 订货后分货）': ('Pooled into BMS (BMS orders, then splits)', 'In BMS (ordina BMS, poi smista)'),
+    '这次不订（不够起订量）': ('Not ordered this time (below minimum)', 'Non si ordina stavolta (sotto il minimo)'),
     # ==== A 新加的翻译写在这一行上面 ====
     # 2026-11-28 B：DETERSIVO 门店订货明细、修改分配显示供应商名称
     '门店订货明细': ('Store order detail', 'Dettaglio ordine PDV'),

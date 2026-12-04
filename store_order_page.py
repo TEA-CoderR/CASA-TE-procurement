@@ -1640,6 +1640,21 @@ class StoreOrderPage:
             except RuntimeError:                      # 窗口已经关了
                 pass
 
+    def _route_update(self):
+        """
+        每家店这次怎么订（和起订量检查表的颜色同一套：ok / fill 直送，bms_ok 凑 BMS，short 这次不订）→ self.route_states
+        {路径: {门店: 状态}}。2026-12-04 用户：在订货明细里用小数凑整箱时看不出哪几家是凑 BMS 的 → 变了的供应商通知订货明细窗口重画店名颜色
+        """
+        old = self.__dict__.get("route_states") or {}
+        new = {p: {sid: self._plan_state(plan, sid) for sid in plan["stores"]} for p, plan in self._plans.items()}
+        self.route_states = new
+        changed = {p for p in set(old) | set(new) if old.get(p) != new.get(p)}
+        if changed and self.detail_win is not None:
+            try:
+                self.detail_win.routes_changed(changed)
+            except RuntimeError:                      # 窗口已经关了
+                pass
+
     def frac_problems(self, paths):
         """这几家供应商的小数箱数问题 → [(scheda, 问题)]（点配货前挡住用）"""
         out = []
@@ -1717,6 +1732,7 @@ class StoreOrderPage:
         for sc in schede:                             # 先算好小数箱数检查（下面 BMS 格要用）
             self._plans[sc["path"]] = self._preview(sc)
         self._frac_update()
+        self._route_update()
         # 只改了一家供应商（订货明细里改一格箱数）：只重画那一行 + 合计行，别的行照旧（以前每改一格 17 家整张表重写，
         # 一格要 0.44 秒，2026-12-04 真实数据实测）；合计、指标还是按全部供应商算
         row_of = {}
