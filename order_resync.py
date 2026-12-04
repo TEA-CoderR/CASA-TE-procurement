@@ -329,13 +329,27 @@ def _groups(dest, lines):
 
 # ===================================================================== 订单跟踪
 def _orders(st, m):
-    """这次生成的单（待登记 id 按 来源 | 生成那天 | 门店 | 供应商 算）→ {去向键: (单号, 单 或 None)}"""
+    """
+    这次生成的单 → {去向键: (单号, 单 或 None, 门店代码)}。先按待登记 id（来源 | 生成那天 | 门店 | 供应商）找；
+    找不到再按订单文件名 + 门店 + 供应商找（2026-12-04 ZAMBETTI S.CONCORDIO：待登记和 PIANO 里手填的那行合并了，
+    单号换成了 Excel 那张 → 以前找不到，同步会多建一张重复的待登记）
+    """
     import order_tracking as OT
+    names = {os.path.basename(n).lower() for n in (m.get("files") or {}).values()}
+    sk = st.canon(OT.sup_key(m["supplier"]))
     out = {}
     for key in list(S.STORE_SHEETS) + [S.BMS]:
         store = OT.store_code(S.STORE_SHEETS[key]) if key in S.STORE_SHEETS else OT.store_code(S.BMS)
         oid = OT.draft_id(m.get("source") or SOURCE, m["day"], store, m["supplier"])
-        out[key] = (oid, st.orders.get(oid), store)
+        o = st.orders.get(oid)
+        if o is None or o.get("state") == "cancel":
+            hit = next(((k, x) for k, x in st.orders.items()
+                        if str(x.get("store") or "") == store and x.get("state") != "cancel"
+                        and os.path.basename(str(x.get("file") or "").replace("\\", "/")).lower() in names
+                        and st.canon(OT.sup_key(x.get("supplier"))) == sk), None)
+            if hit:
+                oid, o = hit
+        out[key] = (oid, o, store)
     return out
 
 

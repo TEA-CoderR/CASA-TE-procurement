@@ -226,3 +226,24 @@ def test_commands_find_changed_files_and_sync(tmp_path):
     CMD.order_file_sync(st, res, actor="t")
     st.reload()
     assert CMD.order_file_changes(st) == []                    # 同步后记录里的修改时间更新了
+
+
+def test_order_merged_with_excel_row_found_by_file_no_duplicate(tmp_path):
+    """2026-12-04 ZAMBETTI S.CONCORDIO：待登记和 PIANO 手填的那行合并了（单号换了）→ 同步按文件名 + 门店 + 供应商找到它，不多建一张"""
+    sc, rows, folder, st, mp, written = _setup(tmp_path, {1: {0: 30}, 2: {1: 5}}, {})
+    day = RS.load_meta(mp)["day"]
+    old = OT.draft_id("store_orders", day, "1", "PROVA")
+    o = dict(st.orders[old])
+    st.delete([old])
+    o.update({"draft": None, "date": day})
+    new = st.add(o)                                            # Excel 那张：单号不一样，已下单
+    st.reload()
+    assert new != old and not OT.is_draft(st.orders[new])
+    f1 = os.path.join(folder, "Ordine_PROVA_MARLIA_0112.xlsx")
+    _set(f1, "MARLIA", f"H{rows[1]}", 6)                       # MARLIA 5 → 6（FOIANO 没改）
+    res = RS.scan(mp)
+    assert RS._orders(st, res["meta"])[1][0] == new
+    RS.apply(res, st, actor="t")
+    st.reload()
+    assert old not in st.orders and st.orders[new]["colli"] == 30
+    assert len([k for k, x in st.orders.items() if x.get("store") == "1"]) == 1
