@@ -114,7 +114,7 @@ def test_store_pick_does_not_touch_sheet_or_list_view():
 
 
 def test_store_row_click_on_release_and_origin_mark():
-    """2026-12-04 用户：有时候点了没反应 → 松开才算、等鼠标事件处理完再切；原来在审的店名字标橙色、写「原来审的」"""
+    """2026-12-04 用户：有时候点了没反应 → 松开才算、等鼠标事件处理完再切；原来在审的店写「原来审的」"""
     from PySide6.QtCore import QPoint
     from PySide6.QtTest import QTest
     from item_drawer import ItemDrawer

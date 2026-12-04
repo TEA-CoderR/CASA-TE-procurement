@@ -190,6 +190,21 @@ class _ExcelKeys(QObject):
 
 
 VERDICT_TOKEN = {"transfer": "ok", "more": "accent", "less": "warn", "none": "faint", "same": "text", "nodb": "err"}
+# 这家店这次怎么订（和起订量检查表同一套颜色，2026-12-04 用户：用小数凑整箱时要在订货明细里就看得出哪几家是凑 BMS 的）
+# 2026-12-04 用户第 2 次：凑 BMS 凑不成时那几家和别的「这次不订」一样灰，认不出来 → 单独用紫色「凑 BMS 没凑成」
+ROUTE_FG = {"ok": "ok", "fill": "ok", "bms_ok": "warn", "bms_fail": "violet", "short": "muted"}
+ROUTE_BG = {"ok": "ok_soft", "fill": "ok_soft", "bms_ok": "warn_soft", "bms_fail": "violet_soft", "short": "track"}
+ROUTE_TEXT = {"ok": "直送（单独够起订量）", "fill": "凑单后直送", "bms_ok": "凑 BMS（BMS 订货后分货）",
+              "bms_fail": "凑 BMS 没凑成（BMS 合起来还不够起订量，这次不下）", "short": "这次不订（不够起订量）"}
+
+
+def route_tip(sup, state):
+    """鼠标提示：供应商 · 这家店这次怎么订"""
+    return f"{sup} · {tr(ROUTE_TEXT[state])}" if state in ROUTE_TEXT else ""
+
+
+def route_legend():
+    return tr("店名颜色 = 这个供应商这次怎么订：绿色 直送，橙色 凑 BMS，紫色 凑 BMS 没凑成，灰色 这次不订")
 
 
 def _col(k):
@@ -787,6 +802,7 @@ class DetailWindow(ToolWindow):
             b.setObjectName("Chip")
             b.setCheckable(True)
             b.setProperty("sid", sid)
+            b.setProperty("name", name)
             self.store_group.addButton(b)
             tb.addWidget(b)
         self._list_tools += list(self.store_group.buttons())
@@ -804,6 +820,7 @@ class DetailWindow(ToolWindow):
         self.f_sup.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.f_sup.setMinimumContentsLength(10)
         self.f_sup.currentIndexChanged.connect(self._filter)
+        self.f_sup.currentIndexChanged.connect(lambda _i: self._paint_chips())
         tb.addWidget(self.f_sup)
         self.f_text = QLineEdit()
         self.f_text.setPlaceholderText(tr("编号、条码或名称"))
@@ -956,6 +973,7 @@ class DetailWindow(ToolWindow):
         self._stepper.closeEditor.connect(self._editor_closed)       # 回车：跳到下一行（像 Excel）
         self._undo = []               # 改箱数的撤销记录：[[(明细下标, 原来的箱数), …], …]
         self._batch = False
+        self._editing = False          # 正在改箱数（改完自己重画详情栏，routes_changed 不用再画一次）
         self._keys = _ExcelKeys(self)
         self.table.installEventFilter(self._keys)
         self.table.viewport().installEventFilter(self)              # Ctrl + 滚轮缩放
@@ -1167,6 +1185,7 @@ class DetailWindow(ToolWindow):
         olds = []
         paths = set()
         self._batch = True
+        self._editing = True
         try:
             for i, n in changes:
                 sc, it, sid = self.detail[i]
@@ -1174,10 +1193,11 @@ class DetailWindow(ToolWindow):
                 self.page.set_qty(sc, sid, it["row"], n, refresh=False)
                 paths.add(sc["path"])
                 self._show_qty(i)
+            for p in paths:
+                self.page.lines_changed(p)
         finally:
             self._batch = False
-        for p in paths:
-            self.page.lines_changed(p)
+            self._editing = False
         if record:
             self._push_undo(olds)
         self._update_status()
@@ -1398,17 +1418,133 @@ class DetailWindow(ToolWindow):
         self.goto_row(i)
 
     def _set_origin(self, sid, render=True):
-        """原来在审的门店：门店按钮加橙色框（没选中时），详情栏各店库存里那家店名字橙色、写「原来审的」"""
+        """原来在审的门店：门店按钮名字前加「↩」，详情栏各店库存里那家店写「原来审的」。
+        2026-12-04 用户：不用颜色（橙色现在是凑 BMS 的意思），有「原来审的」几个字就可以"""
         self._origin_sid = sid
-        for b in self.store_group.buttons():
-            mark = sid is not None and b.property("sid") == sid
-            css = (f"QPushButton#Chip {{ border:2px solid {T('warn')}; color:{T('warn')}; font-weight:600; }} "
-                   f"QPushButton#Chip:checked {{ border:2px solid {T('warn')}; }}") if mark else ""
-            if b.styleSheet() != css:
-                b.setStyleSheet(css)
-            b.setToolTip(tr("你原来在审 {0} 的单，点这里回去", b.text()) if mark else "")
+        self._paint_chips()
         if render and getattr(self, "drawer", None) is not None and self.cur_di is not None and 0 <= self.cur_di < len(self.detail) \
                 and not self._loading:
+            self._render_drawer(self.cur_di, self._drawer_view[1] if self._drawer_view and self._drawer_view[0] == self.cur_di else None)
+
+    def _focus_path(self):
+        """门店按钮按哪家供应商上色：选了具体供应商 = 那家；全部供应商 = 选中那一行的供应商"""
+        p = self.f_sup.currentData()
+        if p not in (None, ALL):
+            return p
+        if self.cur_di is not None and 0 <= self.cur_di < len(self.detail):
+            return self.detail[self.cur_di][0]["path"]
+        return None
+
+    def _route(self, path, sid):
+        st = ((self.page.__dict__.get("route_states") or {}).get(path) or {}).get(sid)
+        return st if st in ROUTE_FG else None
+
+    def _paint_chips(self):
+        """门店按钮：按这家供应商这次怎么订上色（绿 直送 / 橙 凑 BMS / 灰 这次不订）；原来在审的店名字前加「↩」。
+        样式没变就不重套（每选一行都会调）"""
+        path = self._focus_path()
+        sup = ""
+        if path is not None:
+            for sc in (self.page.calc or {}).get("schede") or []:
+                if sc["path"] == path:
+                    sup = sc["name"]
+                    break
+        dark = T('bg') == '#070B14' or QColor(T('bg')).lightness() < 100
+        for b in self.store_group.buttons():
+            sid = b.property("sid")
+            if sid in (None, ALL):
+                continue
+            name = b.property("name") or b.text()
+            was = self._origin_sid is not None and sid == self._origin_sid
+            text = ("↩ " + name) if was else name
+            if b.text() != text:
+                b.setText(text)
+                bf = b.font()
+                bf.setBold(True)
+                b.setMinimumWidth(QFontMetrics(bf).horizontalAdvance(text) + 28)
+            st = self._route(path, sid) if path is not None else None
+            if st:
+                fg, bg = T(ROUTE_FG[st]), T(ROUTE_BG[st])
+                on = T("bg") if dark else "#FFFFFF"
+                css = (f"QPushButton#Chip {{ color:{fg}; background:{bg}; border:1px solid {fg}; font-weight:600; }} "
+                       f"QPushButton#Chip:checked {{ color:{on}; background:{fg}; border:1px solid {fg}; }}")
+            else:
+                css = ""
+            if b.styleSheet() != css:
+                b.setStyleSheet(css)
+            tip = "\n".join(p for p in (tr("你原来在审 {0} 的单，点这里回去", name) if was else "",
+                                         route_tip(sup, st), route_legend() if st else "") if p)
+            if b.toolTip() != tip:
+                b.setToolTip(tip)
+
+    def _style_route(self, i, r):
+        """列表「门店」格：按这家店这次怎么订上色（和起订量检查表一样）"""
+        sc, it, sid = self.detail[i]
+        cell = self.table.item(r, _col(1))
+        if cell is None:
+            return
+        st = self._route(sc["path"], sid)
+        f = cell.font()
+        f.setBold(st in ("ok", "fill", "bms_ok", "bms_fail"))
+        cell.setFont(f)
+        if st:
+            cell.setBackground(QColor(T(ROUTE_BG[st])))
+            cell.setForeground(QColor(T(ROUTE_FG[st])))
+            cell.setToolTip(route_tip(sc["name"], st) + "\n" + route_legend())
+        else:
+            cell.setData(Qt.BackgroundRole, None)
+            cell.setData(Qt.ForegroundRole, None)
+            cell.setToolTip("")
+
+    def _bms_note(self, sc, it, here):
+        """
+        详情栏各店库存下面一行（2026-12-04 用户：用小数凑整箱时一眼看到）：凑 BMS 的几家店这个商品合计几箱、差几件凑满整箱；
+        BMS 合起来不够起订量（这次不下）也写出来。→ (文字, 颜色, 鼠标提示)；不相关返回空文字
+        """
+        plan = (self.page.__dict__.get("_plans") or {}).get(sc["path"])
+        b = (plan or {}).get("bms") or {}
+        members = [s_ for s_ in (b.get("stores") or []) if s_ in sc["sheets"]]
+        if not members:
+            return "", "warn", ""
+        ordered = S.bms_ordered(b)
+        pack = float(it.get("pack") or 1)
+        vals = {s_: self._cur(sc, s_, it["row"]) for s_ in members}
+        vals = {s_: n for s_, n in vals.items() if n}
+        lines, tok = [], ("warn" if ordered else "violet")
+        if vals:
+            total = S.box_round(sum(vals.values()))
+            pcs = round(total * pack, 2)
+            t = tr("凑 BMS 合计 {0:g} 箱（{1:g} 件）", round(total, 3), pcs)
+            if not S.is_whole(total):
+                t += tr("，差 {0:g} 件凑满整箱", round(pack - pcs % pack, 2))
+                tok = "err"
+            lines.append(t)
+        if not ordered and (vals or here & set(members)):
+            lines.append(tr("BMS 合计 {0:g} 箱 / €{1:,.0f}，不够起订 {2}",
+                            round(b.get("colli") or 0, 3), b.get("amount") or 0, S.moq_label(S.sc_moq(sc), mark=False)))
+        if not lines:
+            return "", tok, ""
+        tip = "\n".join(([tr("BMS 合起来不够起订量，这次不下")] if not ordered else []) + [tr("凑 BMS 的门店：{0}", "、".join(S.STORE_SHEETS.get(s_, s_) for s_ in members))] +
+                         [f"{S.STORE_SHEETS.get(s_, s_)}  {round(n, 3):g} " + tr("箱") + f"（{pieces_text(n, pack)} " + tr("件") + "）"
+                          for s_, n in vals.items()])
+        return "\n".join(lines), tok, tip
+
+    def routes_changed(self, paths):
+        """起订量模拟变了（改了箱数、BMS 调整……）：这几家供应商的店名颜色重画；详情栏在改箱数时本来就会重画"""
+        if not self.detail or self._loading:
+            return
+        rows = self.__dict__.get("_path_rows")
+        if rows is None or sum(len(v) for v in rows.values()) != len(self.detail):
+            rows = {}
+            for i, (sc, _it, _s) in enumerate(self.detail):
+                rows.setdefault(sc["path"], []).append(i)
+            self._path_rows = rows
+        for p in paths:
+            for i in rows.get(p, ()):
+                self._style_route(i, self.pos[i])
+        self._paint_chips()
+        if not self._editing and self.cur_di is not None and 0 <= self.cur_di < len(self.detail) \
+                and self.detail[self.cur_di][0]["path"] in paths:
             self._render_drawer(self.cur_di, self._drawer_view[1] if self._drawer_view and self._drawer_view[0] == self.cur_di else None)
 
     def _index_of(self, path, sid, row):
@@ -1558,8 +1694,12 @@ class DetailWindow(ToolWindow):
                 continue
             on = self._cur(sc, osid, it["row"]) if osid in sc["sheets"] else 0
             rows.append((S.STORE_SHEETS[osid], float(ox.get("inv_raw", ox["inv"]) or 0) if ox else None,
-                         S.days_text(S.cover_days(ox)) if ox else "", on, osid == sid, osid, osid == home))
-        dr.show_stores(rows, bms, self._pick_store, origin=self._origin_sid)
+                         S.days_text(S.cover_days(ox)) if ox else "", on, osid == sid, osid, osid == home,
+                         self._route(sc["path"], osid)))
+        dr.show_stores(rows, bms, self._pick_store, origin=self._origin_sid,
+                       route_tip=lambda st: route_tip(sc["name"], st), legend=route_legend())
+        dr.show_bms_note(*self._bms_note(sc, it, {sid, home}))
+        self._paint_chips()
 
     # ---------- 近两年每月销量（后台按门店读，只读数据库）----------
     def _show_months(self, sid, code, in_db=True):
@@ -1664,6 +1804,7 @@ class DetailWindow(ToolWindow):
         self.f_sup.blockSignals(False)
         self.setWindowTitle(tr("订货明细 — {0} 家供应商 · {1} 家门店", len(calc["schede"]), len(stores)))
         self._di_index = None
+        self._path_rows = None
         self._drawer_view = None
         self._set_origin(None, render=False)     # 明细还是旧的：先不画详情栏
 
@@ -1800,6 +1941,7 @@ class DetailWindow(ToolWindow):
         if self._oldrec:
             self._style_oldrec(i, i)
         self._style_transfer(i, i)
+        self._style_route(i, i)
 
     # ---------- 在途（已经订了、还没到货）----------
     def _transit_of(self, it, sid):
@@ -2443,7 +2585,11 @@ class DetailWindow(ToolWindow):
         old = self._cur(sc, sid, it["row"])
         if n != old and not self._batch:
             self._push_undo([(i, old)])
-        self.page.set_qty(sc, sid, it["row"], n)
+        self._editing = True
+        try:
+            self.page.set_qty(sc, sid, it["row"], n)
+        finally:
+            self._editing = False
         self._show_qty(i)
         self._update_status()
         if self.cur_di == i:
