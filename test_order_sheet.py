@@ -149,3 +149,26 @@ def test_page_frac_update_marks_and_notifies():
     P.StoreOrderPage._frac_update(pg)
     assert pg.frac_marks == {}                                 # 没勾选配货的供应商不管
     assert S.fraction_problems(sc, plan)
+
+
+def test_select_and_reload_render_once(monkeypatch):
+    """2026-12-04 实测：选供应商 / 第一次切到订单表，整张表画了两遍（大供应商 1 秒多）→ 只画一遍"""
+    import order_sheet as OS
+    n = {"c": 0}
+    real = OS.OrderSheet.render
+
+    def spy(self, *a, **k):
+        n["c"] += 1
+        return real(self, *a, **k)
+    monkeypatch.setattr(OS.OrderSheet, "render", spy)
+    _app, sheet, page = _sheet()
+    page.calc["schede"] = page.calc["schede"] + [dict(page.calc["schede"][0], path="q.xlsx", name="BETA")]
+    page.colli["q.xlsx"] = {1: {6: 1}, 2: {}}
+    n["c"] = 0
+    sheet.reload()
+    assert n["c"] == 1
+    paths = [sheet.sups.item(i).data(OS.Qt.UserRole) for i in range(sheet.sups.count())]
+    for p in reversed(paths):
+        n["c"] = 0
+        sheet.select(p)
+        assert n["c"] == 1

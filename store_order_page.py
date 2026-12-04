@@ -1717,6 +1717,15 @@ class StoreOrderPage:
         for sc in schede:                             # 先算好小数箱数检查（下面 BMS 格要用）
             self._plans[sc["path"]] = self._preview(sc)
         self._frac_update()
+        # 只改了一家供应商（订货明细里改一格箱数）：只重画那一行 + 合计行，别的行照旧（以前每改一格 17 家整张表重写，
+        # 一格要 0.44 秒，2026-12-04 真实数据实测）；合计、指标还是按全部供应商算
+        row_of = {}
+        if only_path is not None and getattr(self, "_matrix_ready", False) and t.rowCount() == len(schede) + 1:
+            for rr in range(len(schede)):
+                it0 = t.item(rr, 0)
+                if it0 is not None:
+                    row_of[it0.data(Qt.UserRole)] = rr
+        fast = only_path in row_of and len(row_of) == len(schede)
         col_c = {sid: 0.0 for sid in S.STORE_SHEETS}
         col_a = {sid: 0.0 for sid in S.STORE_SHEETS}
         n_ok = n_all = 0
@@ -1754,6 +1763,10 @@ class StoreOrderPage:
                 vals.append("—" + (" ✎" if manual else ""))
             vals.append(tr("{0:g} 箱 · €{1:,.0f}", rc, ra) if rc else "—")
             orderable = any(x in ("ok", "fill", "bms_ok") for x in states)
+            if fast:
+                if sc["path"] != only_path:
+                    continue
+                r = row_of[only_path]
             self.ui.table_set_row(t, r, vals)
             for k, a_ in enumerate(amts + [b["amount"] if b else None, ra if rc else None]):
                 if a_ is not None:
@@ -1829,6 +1842,7 @@ class StoreOrderPage:
         self.k_edit.setText(tr("{0} 处", len(self.edited)))
         self.k_edit.setStyleSheet(f"color:{T('warn')};" if self.edited else "")
         self._update_dots()
+        self._matrix_ready = True
         if only_path is None:
             self._dash_refresh()
 

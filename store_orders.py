@@ -1409,6 +1409,17 @@ def bms_ordered(b):
 FRAC_TOL = 1e-6
 
 
+BOX_DIGITS = 9            # 小数箱数存 / 写文件 / 读回都留 9 位：人手填件数换成的 1/3 箱（0.333333333）三家加起来还是整箱，
+                          # 写进订单文件再读回来和程序记的一样（以前写文件留 4 位：0.3333 × 3 = 0.9999 不是整箱，2026-12-04）
+
+
+def box_round(v):
+    """箱数统一写法：整数 → int；小数留 BOX_DIGITS 位"""
+    f = float(v)
+    r = round(f, BOX_DIGITS)
+    return int(round(r)) if abs(r - round(r)) < 1e-9 else r
+
+
 def is_whole(v):
     """是整数（0.2 + 0.3 + 0.5 = 0.9999999… 也算 1）"""
     try:
@@ -1479,7 +1490,11 @@ def fraction_text(p):
     if p["kind"] == "direct":
         return ("直送门店不能拆箱：{0:g} 箱", p["total"])
     if p["kind"] == "total":
-        return ("凑 BMS 的几家店合计 {0:g} 箱，不是整箱", p["total"])
+        # 2026-12-04 实测：「合计 0.666667 箱」不好懂 → 写件数、差几件凑满一箱
+        pack = float(p.get("pack") or 1)
+        pcs = round(p["total"] * pack, 2)
+        short = round(pack - pcs % pack, 2)
+        return ("凑 BMS 的几家店合计 {0:g} 件（{1:g} 箱），差 {2:g} 件凑满整箱", pcs, round(p["total"], 3), short)
     n = next(iter(p["stores"].values()))
     return ("{0:g} 箱 × 每箱 {1:g} 件 = {2:g} 件，不是整件", n, p["pack"], round(n * p["pack"], 3))
 
@@ -1911,8 +1926,8 @@ def _cell_xml(ref, val, style):
         return f'<c r="{ref}"{style}/>'
     if isinstance(val, str):
         return f'<c r="{ref}"{style} t="inlineStr"><is><t>{html.escape(val)}</t></is></c>'
-    v = float(val)
-    return f'<c r="{ref}"{style}><v>{int(v) if v == int(v) else round(v, 4)}</v></c>'
+    v = box_round(val)
+    return f'<c r="{ref}"{style}><v>{v}</v></c>'
 
 
 _ROW_RE = re.compile(r'<row\b([^>]*?)(/>|>(.*?)</row>)', re.S)
@@ -2456,7 +2471,7 @@ def _box_value(v):
     if f < 0:
         return None
     # 小数照读（凑 BMS 的门店可以填 0.5 这种，2026-12-03）；能不能用由 fraction_problems 判断
-    return int(f) if f == int(f) else round(f, 4)
+    return box_round(f)
 
 
 def _int_keys(d):

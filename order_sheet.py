@@ -436,7 +436,9 @@ class OrderSheet(QWidget):
             self.sup_box.addItem(it.data(Qt.UserRole + 2) or "", it.data(Qt.UserRole))
         self.sup_box.blockSignals(False)
         rows = [i for i in range(self.sups.count()) if self.sups.item(i).data(Qt.UserRole) == keep]
+        self.sups.blockSignals(True)              # 换行不触发 _pick_sup：下面自己调一次（以前画两遍，第一次切到订单表 0.45 秒）
         self.sups.setCurrentRow(rows[0] if rows else (0 if self.sups.count() else -1))
+        self.sups.blockSignals(False)
         if self.sups.currentRow() >= 0:
             self._pick_sup(self.sups.currentRow())
         self._filter_sups()
@@ -535,8 +537,11 @@ class OrderSheet(QWidget):
             self.tab = sid
         for i in range(self.sups.count()):
             if self.sups.item(i).data(Qt.UserRole) == path:
-                self.sups.setCurrentRow(i)
-                self._pick_sup(i)
+                # 换行会经 currentRowChanged 调 _pick_sup 画一遍；以前这里又调一次 → 整张订单表画两遍（大供应商 1 秒多，2026-12-04 实测）
+                if self.sups.currentRow() != i:
+                    self.sups.setCurrentRow(i)
+                else:
+                    self._pick_sup(i)
                 return
 
     def _pick_tab(self, k):
