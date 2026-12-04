@@ -54,7 +54,9 @@ class OrderResyncDialog(QDialog):
         h.setToolTip(tr("同事在 Excel 里改了总仓采购生成的订单文件：\n"
                         "· 箱数：直送文件、BMS 文件、汇总文件（Riepilogo）里哪个改都算；同一格几个文件都改了，用最后存的\n"
                         "· 直送 ↔ BMS：只在汇总文件的汇总页改门店名上面那一格（DIRETTO / BMS；空 = 这次不订）\n"
-                        "同步 = 按改好的内容重新生成要发给供应商的文件，订单跟踪的待登记跟着改；原来的文件先备份，能撤销。\n"
+                        "· 认商品不认行号：要发的文件里没订的商品整行删掉、右边数据列删掉、抬头改成门店的都可以；删掉的商品 = 不订\n"
+                        "同步 = 订单跟踪的待登记跟着改（金额、箱数）；要发的文件里箱数已经对的不重写（同事改的都留着），"
+                        "对不上的才按改好的内容重新生成；原来的文件先备份，能撤销。\n"
                         "已经发给供应商的单不自动改去向；只改了箱数的，同步后要重新发。"))
         lay.addWidget(h)
         from erp_widgets import TableSortFilter, fit_to_screen
@@ -226,7 +228,7 @@ class OrderResyncDialog(QDialog):
         box.setIcon(QMessageBox.Warning if flags else QMessageBox.Question)
         box.setWindowTitle(tr("同步订单文件"))
         box.setText(tr("把 {0} 家供应商订单文件里的改动同步进程序？", len(picked)))
-        txt = tr("· 按改好的内容重新生成要发给供应商的文件和汇总文件（原来的先备份；改成 BMS 的门店原来的直送文件挪到 _Sostituiti，不删）\n"
+        txt = tr("· 要发给供应商的文件：箱数已经对的不动（同事改的抬头、删掉的行都留着），对不上的按改好的内容重新生成；汇总文件跟着改（原来的先备份；改成 BMS 的门店原来的直送文件挪到 _Sostituiti，不删）\n"
                  "· 订单跟踪的待登记跟着改：金额、箱数；改了去向的 {0} 家店：新的去向新建待登记、原来的删掉\n"
                  "· 订单跟踪是共享的，所有同事都会看到；做完状态栏可以「撤销」", moves)
         if flags:
@@ -248,7 +250,7 @@ class OrderResyncDialog(QDialog):
                 except Exception as e:
                     errs.append(f"{r['meta']['supplier']}：{e}")
             return done, errs
-        res, err = BusyDialog.run(self, tr("同步订单文件"), tr("正在重新生成 {0} 家供应商的订单文件…", len(picked)), work)
+        res, err = BusyDialog.run(self, tr("同步订单文件"), tr("正在同步 {0} 家供应商的订单文件…", len(picked)), work)
         if err:
             QMessageBox.warning(self, tr("同步订单文件"), tr("没同步成：{0}", err))
             return

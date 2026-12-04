@@ -1119,9 +1119,20 @@ class StoreOrderPage:
         b2 = QPushButton(tr("打开订单文件夹"))
         b2.setObjectName("Primary")
         b2.clicked.connect(lambda: self._open(self.result and self.result["out_root"]))
+        # 2026-12-04 用户：同事改了要发的订单文件 → 这里就能同步；生成完直接去订单跟踪发送
+        self.b_resync = QPushButton(tr("同步订单文件改动"))
+        self.b_resync.setToolTip(tr("同事在 Excel 里改了这次生成的订单文件（箱数、删掉没订的商品、改抬头）：\n"
+                                    "看改了什么，把箱数、金额同步进采购订单跟踪"))
+        self.b_resync.clicked.connect(self._resync_files)
+        self.b_resync.setVisible(self.TRACK_SOURCE == "store_orders")     # 门店采购的单没有记录程序写的箱数，不能同步
+        self.b_send = QPushButton(tr("前往订单跟踪发送"))
+        self.b_send.setToolTip(tr("到「采购订单跟踪」，选中这次生成的待登记订单，在右边点「发送订单邮件」"))
+        self.b_send.clicked.connect(self._go_send)
         oh.addWidget(self.ok_icon)
         oh.addSpacing(6)
         oh.addLayout(oc, 1)
+        oh.addWidget(self.b_resync)
+        oh.addWidget(self.b_send)
         oh.addWidget(b1)
         oh.addWidget(b2)
         ov.addLayout(oh)
@@ -2305,6 +2316,30 @@ class StoreOrderPage:
     def _open(self, path):
         if path and os.path.exists(path):
             open_path(path, self.win)
+
+    def _result_files(self):
+        return S.written_files((self.result or {}).get("written") or [])
+
+    def _tracking(self):
+        self.win._ensure_all()
+        return getattr(self.win, "tracking", None)
+
+    def _resync_files(self):
+        """这次生成的订单文件里人手改的同步进订单跟踪（和订单跟踪顶栏「订单文件改动」同一个窗口）"""
+        import order_resync as RS
+        tk = self._tracking()
+        if tk is None:
+            return
+        tk.open_file_changes(RS.metas_for(self._result_files()))
+
+    def _go_send(self):
+        tk = self._tracking()
+        if tk is None:
+            return
+        files = self._result_files()
+        self.win.go_page("tracking")
+        if not tk.show_drafts(files):
+            self.win.show_toast(tr("这次生成的订单在订单跟踪里没有待登记的（可能已经发过了，或者订单跟踪文件夹没设置）"))
 
 
 class PdvOrderPage(StoreOrderPage):
