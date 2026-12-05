@@ -59,8 +59,10 @@ class Server:
                        "capabilities": {"tools": {"listChanged": False}},
                        "serverInfo": {"name": SERVER_NAME, "version": _version()},
                        "instructions": "CASA&TE 采购系统（意大利五家门店 + BMS 仓库）的数据：采购订单跟踪、销售数据库（只读）、日志、设置、"
-                                       "同步文件夹里的 Excel。查数据都是只读的。改订单跟踪的操作都是两步：*_prepare 给出要改的内容和确认号，"
-                                       "**一定先给用户看、用户在对话里明确同意后**才 apply_change；能 undo_change 撤销。确认收货 / 发邮件不能做。"}
+                                       "同步文件夹里的 Excel，以及 DETERSIVO 采购全流程（deter_*：检查门店清单 → 改箱数 → 生成主订单 → 比价 → 结果 → 发订单邮件）。"
+                                       "查数据都是只读的。会改共享数据 / 写文件 / 发信的操作都是两步：*_prepare（或正式模式的 deter_confirm / deter_compare）"
+                                       "给出要做的事和确认号，**一定先给用户看、用户在对话里明确同意后**才 apply_change；订单跟踪的修改能 undo_change 撤销。"
+                                       "测试用 deter_test_start 开演练：在副本上跑，绝不发信、不写共享文件。确认收货不能做。"}
             elif method == "ping":
                 res = {}
             elif method == "tools/list":

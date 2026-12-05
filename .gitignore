@@ -60,3 +60,6 @@ history/
 
 # 商品图片缓存（product_images.py）
 cache/
+
+# MCP 演练副本（deter_test_start）
+mcp_sandbox/

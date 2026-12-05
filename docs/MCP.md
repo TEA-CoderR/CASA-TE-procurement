@@ -32,7 +32,22 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
 - `mail_apply_prepare`：按 mail_check 的建议改（先在同一次连接里 mail_check）
 
 改的人记成「本机用户 · Claude」，写在订单跟踪文件夹里单独一个日志文件（log_<电脑>_<用户 · Claude>.jsonl），不和程序抢同一个文件；程序会自动读到，PIANO Excel 程序下次同步时写进去。每次都记审计（via = mcp）。
-**不给**：确认收货 / 部分收货（一定要门店的人点、选卸货人）、发邮件、生成订单、改 Griglia / 门店清单。每次调用写一条审计（logs/audit.jsonl，via = mcp）。
+**不给**：确认收货 / 部分收货（一定要门店的人点、选卸货人）、改 Griglia / 门店清单（发邮件、生成订单第 3 期起两步确认）。每次调用写一条审计（logs/audit.jsonl，via = mcp）。
+
+## 第 3 期：DETERSIVO 采购全流程 + 演练（2026-12-05 用户：「把整个程序可以用的功能都加进 MCP…让 AI 全面接管程序，从明天的 DETERSIVO 订货开始」）
+业务在 `deter_flow.py`（不依赖界面，和界面同一套函数），MCP 工具在 `mcp_deter.py`：
+- `deter_status`：模式（演练 / 正式）、工作文件夹里的门店清单 / 报价 / 扣减文件、谁在做、最近的比价、流程提示
+- `deter_check`（② 检查门店清单，后台做，返回任务号）→ `deter_check_lines`（show = review / order / noquote / big / edited / all）→ `deter_set_boxes`（改确定箱数，内存里）
+- `deter_confirm`（③ 生成各店采购主订单、调货、门店报告）→ `deter_compare`（④ 比价分配，后台做；方案对比按推荐）→ `deter_results` / `deter_result_lines`
+- `deter_send_list`（⑤ 要发的订单邮件 + 发前逐行核对 + PIANO 下单人写法）→ `deter_send_prepare`（buyer = 下单人）
+- `deter_history`（以前每一天每家店的金额）、`deter_job`（看后台任务进度）
+- 正式模式：`deter_confirm` / `deter_compare` / `deter_send_prepare` 只返回要做的事 + 确认号，用户同意后 `apply_change`
+- **演练**：`deter_test_start`（可 `stores`、`lists_from`）把门店清单、扣减文件、订单跟踪（修改记录 + 供应商通讯录）复制到程序文件夹 `mcp_sandbox\DETERSIVO_时间`，
+  之后每一步直接在副本上做；报价 / Griglia / 数据库读真的（只读）；`settings["_dry_run"]`：不写扫码枪平台、不存历史；**所有发信都挡住**
+  （`deter_send_prepare` 只显示会发什么、`order_mail_send_prepare` 报错）。演练期间所有工具看到的订单跟踪都是副本。`deter_test_stop` 换回正式。
+- 采购助手里会改数据的另两个也接进来了（两步）：`store_generate_orders_prepare`（总仓 / 门店采购生成订单）、`order_mail_send_prepare`（发订单邮件）。
+- 还没接的（以后照 CLAUDE.md「每个新功能都要同时接进 MCP」补）：Griglia 编辑 / 替代商品、门店申请、扫码枪、预约平台、SELLOUT、BMS 分货的修改、订单文件改动同步、邮件核对之外的邮箱操作、设置修改。
+- 界面里的 `order_check.confirm` 还是自己那份写法（和 `deter_flow.write_batch` 一样）；以后界面改调 deter_flow。MCP 正式模式不写 settings.json（`wholesale_batch`、审核记录不存），界面「批发商比价」按文件夹认最新结果。
 
 ## 代码
 - `mcp_server.py`：JSON-RPC 2.0 一行一条（MCP stdio），initialize / tools/list / tools/call / ping；stdout 只写协议，别的 print 都改到 stderr。

@@ -6335,5 +6335,12 @@ TRANSLATIONS = {
     '在 Griglia 和这周报价里搜…': ('Search Griglia and this week\'s quotes…', 'Cerca in Griglia e nei listini della settimana…'),
     'Griglia 和这周报价里都没有': ('Not in Griglia or this week\'s quotes', 'Non c\'è né in Griglia né nei listini della settimana'),
     '打开「找替代商品」（Griglia + 这周四家报价），选好回复门店：以后扫这个条码显示该订的那个': ('Opens "Find substitute" (Griglia + this week\'s four quotes); pick one to reply to the store: scanning this barcode will then show the item to order', 'Apre «Trova sostituto» (Griglia + listini dei quattro grossisti); scegline uno per rispondere al negozio: scansionando questo codice si vedrà l\'articolo da ordinare'),
+    '「门店清单」里还没有清单。': ('There are no lists in «Store lists» yet.', 'Non ci sono ancora liste in «Liste negozi».'),
+    '这家店的清单里没有这个商品：{0}': ("This item is not in this store's list: {0}", 'Questo articolo non è nella lista del negozio: {0}'),
+    '箱数不能是负的': ('The number of boxes cannot be negative', 'Il numero di colli non può essere negativo'),
+    '{0} 里没有采购主订单（先确认检查清单）': ('No main purchase order in {0} (confirm the list check first)', "Nessun ordine principale in {0} (prima conferma il controllo delle liste)"),
+    '这家门店还没比价': ('This store has not been compared yet', 'Questo negozio non è ancora stato confrontato'),
+    '{0}：共用报价没同步过来：{1}': ('{0}: shared quotes not synced: {1}', '{0}: listini condivisi non sincronizzati: {1}'),
+    '[演练] 不存历史记录、不写回扫码枪平台': ('[Test run] History not saved, nothing written back to the scanner platform', '[Prova] Storico non salvato, niente scritto sulla piattaforma scanner'),
     # ==== B 新加的翻译写在这一行上面 ====
 }

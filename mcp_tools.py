@@ -275,6 +275,11 @@ def app_info(ctx, args):
             out[k] = (r.stdout or b"").decode("utf-8", "replace").strip()
         except Exception as e:
             out[k] = f"（读不到：{e}）"
+    try:
+        import mcp_deter as MD
+        out["DETERSIVO 模式"] = MD.mode_text(ctx)
+    except Exception:
+        pass
     out["说明"] = "改了程序文件以后要重新启动 Claude 桌面版（或在设置里重连这个 MCP），MCP 才会用新代码"
     return out
 
@@ -443,6 +448,12 @@ def apply_change(ctx, args):
         ctx["tickets"].pop(tk, None)
         raise RuntimeError("确认号过期了，重新 prepare 一次")
     a = t["args"]
+    if t["kind"] in EXTRA_KINDS:                 # DETERSIVO / 采购助手的写操作：各自的模块执行
+        res = EXTRA_KINDS[t["kind"]](ctx, t["kind"], a)
+        ctx["tickets"].pop(tk, None)
+        C.audit((ctx.get("actor") or "Claude"), "mcp", "apply_" + t["kind"], {k: str(v)[:300] for k, v in a.items()},
+                {"result": str(res)[:500]})
+        return res
     st = _store(ctx)
     ids = list(a.get("ids") or [])
     before = {i: copy.deepcopy(st.orders.get(i) or {}) for i in ids}
@@ -523,6 +534,40 @@ def undo_change(ctx, args):
     return {"结果": f"撤销了，{n} 张单改回去了"}
 
 
+# ----------------------------------------------------------------------------- 采购助手里会改数据的工具（两步）
+TEST_BLOCKED = {"order_mail_send": "演练模式不发信", "store_generate_orders": "演练模式不生成总仓 / 门店采购的订单文件"}
+
+
+def _agent_write(t):
+    """采购助手的写工具 → MCP 两步：*_prepare 返回 confirm_text + 确认号，用户同意后 apply_change 才执行"""
+    def prepare(ctx, args):
+        import mcp_deter as MD
+        if MD.is_test(ctx) and t.name in TEST_BLOCKED:
+            raise RuntimeError(TEST_BLOCKED[t.name] + "（先 deter_test_stop 换回正式）")
+        text = t.confirm_text(ctx, args) if t.confirm_text else t.description
+        return _ticket(ctx, "agent", {"name": t.name, "args": args}, {"操作": t.label or t.name, "要做的事": text})
+    return Tool(t.name + "_prepare", t.description + "（MCP：第一步只准备，返回要做什么和确认号；用户同意后 apply_change）",
+                t.schema, prepare)
+
+
+def _apply_agent(ctx, kind, a):
+    import agent_tools as AT
+    import mcp_deter as MD
+    if MD.is_test(ctx) and a["name"] in TEST_BLOCKED:
+        raise RuntimeError(TEST_BLOCKED[a["name"]])
+    t = next(x for x in AT.build_tools() if x.name == a["name"])
+    return t.run(ctx, dict(a["args"]))
+
+
+def _apply_deter(ctx, kind, a):
+    import mcp_deter as MD
+    return MD.apply(ctx, kind, a)
+
+
+EXTRA_KINDS = {"agent": _apply_agent, "deter_confirm": _apply_deter, "deter_compare": _apply_deter, "deter_send": _apply_deter}
+AGENT_WRITE = ("store_generate_orders", "order_mail_send")      # orders_update / mail_apply 已经有 MCP 自己的 *_prepare
+
+
 def write_tools():
     ids = {"type": "array", "items": {"type": "string"}, "description": "单号（orders_list / order_get 里的）"}
     first = "第一步，只是准备，不会改任何东西：返回要改哪几张和一个确认号；给用户看、用户同意后再 apply_change。"
@@ -578,9 +623,12 @@ def build_tools():
         for t in AT.build_tools():
             if not t.write and t.name not in {x.name for x in tools}:
                 tools.append(Tool(t.name, t.description + "（采购助手的同一个工具，只读）", t.schema, t.run))
+            elif t.write and t.name in AGENT_WRITE:
+                tools.append(_agent_write(t))
     except Exception:
         pass
-    return tools + write_tools()
+    import mcp_deter as MD
+    return tools + MD.tools() + write_tools()
 
 
 def call(tools, ctx, name, args):
