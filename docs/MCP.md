@@ -45,6 +45,11 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
 - **演练**：`deter_test_start`（可 `stores`、`lists_from`）把门店清单、扣减文件、订单跟踪（修改记录 + 供应商通讯录）复制到程序文件夹 `mcp_sandbox\DETERSIVO_时间`，
   之后每一步直接在副本上做；报价 / Griglia / 数据库读真的（只读）；`settings["_dry_run"]`：不写扫码枪平台、不存历史；**所有发信都挡住**
   （`deter_send_prepare` 只显示会发什么、`order_mail_send_prepare` 报错）。演练期间所有工具看到的订单跟踪都是副本。`deter_test_stop` 换回正式。
+- `deter_test_ui`：另开一个程序窗口看演练（标题【演练窗口 · 副本数据 · 不会发信】；设置、比价历史、Griglia 都指向副本，见 `deter_flow.ui_prepare`）。
+- **AI 一起审核 + 用户教的规则**（2026-12-05 用户：「前期需要我跟你一起采购，告诉你要注意哪些问题…起订量是每个供应商每家店单独算的」）：
+  `deter_rules`（看规则）→ 检查完 `deter_review`（只挑单行 ≥ €1,000 / 订完够卖一年以上 / 规则管到的行，每行给建议箱数 + 一句理由，先按规则再按程序判断）
+  → 用户只说哪几行不对 → `deter_review_apply`（accept / overrides）。用户纠正时说出的规律 `deter_rule_add`（两步）记进
+  真 DETERSIVO 工作文件夹 `_AI采购规则.json`（同步文件夹，几台电脑共用；演练也写这一份），`deter_rule_remove` 删。规则：`deter_rules.py`。
 - 采购助手里会改数据的另两个也接进来了（两步）：`store_generate_orders_prepare`（总仓 / 门店采购生成订单）、`order_mail_send_prepare`（发订单邮件）。
 - 还没接的（以后照 CLAUDE.md「每个新功能都要同时接进 MCP」补）：Griglia 编辑 / 替代商品、门店申请、扫码枪、预约平台、SELLOUT、BMS 分货的修改、订单文件改动同步、邮件核对之外的邮箱操作、设置修改。
 - 界面里的 `order_check.confirm` 还是自己那份写法（和 `deter_flow.write_batch` 一样）；以后界面改调 deter_flow。MCP 正式模式不写 settings.json（`wholesale_batch`、审核记录不存），界面「批发商比价」按文件夹认最新结果。
