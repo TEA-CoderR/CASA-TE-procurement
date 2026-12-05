@@ -184,6 +184,13 @@ def test_ui_prepare_copy_settings_only_db_password(tmp_path, monkeypatch):
     s = _real(tmp_path)
     sb = DF.sandbox_create(s, s["wholesale_root"], str(tmp_path / "sb"), tag="u")
     os.makedirs(os.path.join(sb["root"], "4 比价结果", "2026-12-05", "MARLIA", "ORDINE"))
+    md = os.path.join(sb["root"], "4 比价结果", "2026-12-05", "MARLIA")
+    os.makedirs(os.path.join(md, "_备份"))
+    open(os.path.join(md, "ORDINE", "o.xlsx"), "wb").write(b"o")
+    json.dump({"ok": True, "suppliers": [], "state": {"ordine_file": os.path.join(md, "ORDINE", "o.xlsx"), "assignment": {},
+               "baseline": {}, "sources": {}, "rows": []}}, open(os.path.join(md, "_备份", "last_allocation.json"), "w"))
+    import history as H
+    real_hist = H.HISTORY_DIR
     cred = tmp_path / "credentials.json"
     cred.write_text(json.dumps({"db.password": "x", "booking.token": "t", "mail.a@b.it": "p"}), encoding="utf-8")
     import datetime as _d
@@ -192,6 +199,10 @@ def test_ui_prepare_copy_settings_only_db_password(tmp_path, monkeypatch):
     assert got["_dry_run"] and got["wholesale_root"] == sb["root"] and got["tracking"]["folder"] == sb["tracking"]
     assert got["wholesale_batch"]["stores"] == {"2": os.path.join(sb["root"], "4 比价结果", "2026-12-05", "MARLIA")}
     assert json.load(open(os.path.join(info["cred"], "credentials.json"))) == {"db.password": "x"}   # 邮箱 / 平台密码不给
+    assert H.HISTORY_DIR == real_hist and info["env"]["CASATE_HISTORY_DIR"] == info["history"]       # 真的历史没动
+    idx = json.load(open(os.path.join(info["history"], "index.json"), encoding="utf-8"))
+    assert len(idx) == 1 and os.path.normpath(idx[0]["folder"]) == os.path.normpath(md)
+    assert os.path.exists(os.path.join(sb["root"], "2 供应商报价", "Listino.xlsx"))                  # 报价复制进副本
 
 
 def test_send_order_refuses_in_dry_run():

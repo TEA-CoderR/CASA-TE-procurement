@@ -31,6 +31,9 @@ def grid_dir(root):
 def find_file(root):
     """「0 Griglia」里修改时间最新的 Excel；没有返回 None"""
     d = grid_dir(root) if root else ""
+    alt = os.environ.get("CASATE_GRIGLIA_ROOT")          # 演练窗口：副本里没有 Griglia（468 MB 不复制），读真的（只读）
+    if alt and (not d or not os.path.isdir(d) or not any(f.lower().endswith(EXCEL) for f in os.listdir(d))):
+        d = grid_dir(alt)
     if not d or not os.path.isdir(d):
         return None
     fs = [os.path.join(d, f) for f in os.listdir(d)

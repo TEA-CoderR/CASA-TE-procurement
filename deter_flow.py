@@ -537,4 +537,37 @@ def ui_prepare(settings, sandbox, real_cred_path=None, day=None):
         keep = {}
     with open(os.path.join(cred, "credentials.json"), "w", encoding="utf-8", newline="") as f:
         json.dump(keep, f, ensure_ascii=False, indent=2)
-    return {"settings": sp, "cred": cred, "env": {"CASATE_SETTINGS": sp, "CASATE_CRED_DIR": cred}}
+    # 报价：复制一份进副本（界面第 ① 步看得到；不大）
+    real = real_root(settings)
+    if real:
+        for f in W._excel(W.price_dir(real)):
+            dst = os.path.join(W.price_dir(root), f)
+            if not os.path.exists(dst):
+                shutil.copy2(os.path.join(W.price_dir(real), f), dst)
+    # 比价历史：演练窗口用副本自己的（不碰程序文件夹的 history），先把副本里今天各店的结果放进去（结果页顶上一排门店靠它）
+    hist = os.path.join(ui, "history")
+    _seed_history(hist, list(stores.values()))
+    env = {"CASATE_SETTINGS": sp, "CASATE_CRED_DIR": cred, "CASATE_HISTORY_DIR": hist}
+    if real:
+        env["CASATE_GRIGLIA_ROOT"] = real
+    return {"settings": sp, "cred": cred, "history": hist, "env": env}
+
+
+def _seed_history(hist_dir, store_roots):
+    """副本的比价结果存进 hist_dir 的历史记录（临时把 history 模块指到这里，做完换回来）"""
+    import history as H
+    import service as SV
+    old = (H.HISTORY_DIR, H.INDEX_PATH)
+    H.HISTORY_DIR, H.INDEX_PATH = hist_dir, os.path.join(hist_dir, "index.json")
+    try:
+        os.makedirs(hist_dir, exist_ok=True)
+        have = {os.path.normcase(os.path.normpath(str(e.get("folder") or ""))) for e in H.list_runs()}
+        for r in store_roots:
+            d = SV.load_state(r)
+            if not d or not d.get("ok") or os.path.normcase(os.path.normpath(r)) in have:
+                continue
+            p = os.path.join(r, "_备份", "last_allocation.json")
+            d["history_id"] = H.save_run(d, when=datetime.fromtimestamp(os.path.getmtime(p)))
+            SV.save_state(d)
+    finally:
+        H.HISTORY_DIR, H.INDEX_PATH = old
