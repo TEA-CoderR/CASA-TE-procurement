@@ -357,6 +357,18 @@ class DashboardPage:
                                 names(lambda r: r["status"] == "stuck"), tr("查看"), "tracking", s["stuck"]))
             except Exception:
                 self._month = None
+        try:                                       # SELL OUT 采销动作到复查日（2026-12-05）
+            import bal_actions as BA
+            due = BA.load(self.settings).due()
+            if due:
+                nm = []
+                for a in due:
+                    if a["sup_name"] not in nm:
+                        nm.append(a["sup_name"])
+                out.append(("warn", tr("{0} 个采销动作到复查日", len(due)),
+                            " · ".join(nm[:3]) + (" …" if len(nm) > 3 else ""), tr("复查"), "sellout", len(due)))
+        except Exception:
+            pass
         ok = getattr(self.win, "_db_ok", None)
         if ok is False:
             out.append(("err", tr("数据库连不上"), tr("销量、库存读不到"), tr("检查"), "settings", 1))

@@ -1110,8 +1110,26 @@ class SelloutPage:
         pv2.addStretch()
         self.bal_note = QLabel("")
         self.bal_note.setObjectName("RpMuted")
-        self.bal_note.setWordWrap(True)
         pv2.addWidget(self.bal_note)
+        # 第 ② ③ 步（2026-12-05）：采销动作、调货建议
+        from erp_widgets import CountButton
+        ab = QHBoxLayout()
+        ab.setSpacing(8)
+        self.b_act_set = QPushButton(tr("设置采销动作"))
+        self.b_act_set.setToolTip(tr("按等级建议给「门店 × 供应商」设动作：压货严重 → 暂停进货，在压货 → 只补紧急，"
+                                     "库存在减少 → 留意断货。订货时这些店 × 供应商只留紧急缺货的商品，别的默认不订、要确认"))
+        self.b_act_set.clicked.connect(self.open_set_actions)
+        self.b_acts = CountButton(tr("采销动作"))
+        self.b_acts.setToolTip(tr("现在生效的采销动作（全部门的）：到复查日的解除或延长"))
+        self.b_acts.clicked.connect(self.open_actions)
+        self.b_moves = QPushButton(tr("调货建议"))
+        self.b_moves.setToolTip(tr("压货的店里够卖很久的商品，调给同一个商品快卖断的店（要看两家以上门店）"))
+        self.b_moves.clicked.connect(self.open_transfer_suggest)
+        for b in (self.b_act_set, self.b_acts, self.b_moves):
+            b.setMinimumHeight(32)
+            ab.addWidget(b)
+        ab.addStretch()
+        pv2.addLayout(ab)
         self.side_stack.addWidget(pg2)
         self.c_bk.v.addWidget(self.side_stack, 1)
         r2.addWidget(self.c_bk, 1)
@@ -1587,6 +1605,7 @@ class SelloutPage:
         from volantino_report import eur0, pct, _delta_tone
         res = self.res
         rows = res["rows"]
+        self._paint_acts()
         t = SO.total(rows)
         stores = SO.scope_label(res["scope"])
         nd = (res["end"] - res["start"]).days + 1
@@ -1736,13 +1755,137 @@ class SelloutPage:
                              else tr("按{0}分 · 右边：几行 · 库存增减（€）", tr(SO.GROUP_LABEL.get(by, ""))))
         res = self.res
         nd = (res["end"] - res["start"]).days + 1
-        notes = []
+        notes, short = [], []                   # 面板里只写一行短的，说明放鼠标提示（界面要简洁）
         if len(res["scope"]) > 1:
+            short.append(tr("几家店合看"))
             notes.append(tr("几家店合在一起：店之间的调货抵掉了，评判请点一家门店，或看明细「各店」一列"))
         if not 80 <= nd <= 100:
+            short.append(tr("{0} 天", nd))
             notes.append(tr("现在看的是 {0} 天；评判建议用最近 90 天", nd))
-        self.bal_note.setText("\n".join(notes))
+        if SO.is_peak(res["end"]):
+            short.append(tr("圣诞旺季已放宽"))
+            notes.append(tr("圣诞旺季：节前备货，压货放宽到 −5 / −12 个点才算"))
+        self.bal_note.setText("⚠ " + " · ".join(short) + "  ⓘ" if short else "")
+        self.bal_note.setToolTip("\n".join(notes))
         self.bal_note.setVisible(bool(notes))
+
+    # ---------- 第 ② ③ 步：采销动作、调货建议（bal_actions.py / bal_actions_dialog.py）----------
+    def _book(self):
+        import bal_actions as BA
+        return BA.load(self.settings)
+
+    def _paint_acts(self, book=None):
+        try:
+            book = book or self._book()
+            act, due = len(book.active()), len(book.due())
+        except Exception:
+            act = due = 0
+        self.b_acts.set_count(act or None)
+        self.b_acts.setToolTip(tr("现在生效的采销动作（全部门的）：到复查日的解除或延长") +
+                               ("\n" + tr("{0} 个到复查日了", due) if due else ""))
+
+    def _now_bal(self):
+        """这次 SELL OUT 的 {(门店, 供应商): (采销平衡, 等级)}"""
+        import sellout as SO
+        if self.res is None:
+            return {}
+        shops = [x for x in self.res["scope"] if x != SO.WAREHOUSE]
+        out = {}
+        for r in self._groups("sup"):
+            k = r.get("key")
+            if not k:
+                continue
+            if len(shops) == 1:
+                out[(shops[0], k)] = (r.get("bal"), r.get("bal_lv"))
+            for st, (v, lv, _c) in (r.get("per_bal") or {}).items():
+                out[(st, k)] = (v, lv)
+        return out
+
+    def _sel_sup(self):
+        """明细按供应商看、选中了一行 → 那家供应商的编号"""
+        if self.view != "sup":
+            return None
+        i = self.ctl.row_at(self.t.currentRow())
+        return self.rows[i][0].get("key") if i is not None else None
+
+    def open_set_actions(self):
+        import bal_actions as BA
+        from bal_actions_dialog import SetActionsDialog
+        if self.res is None:
+            return
+        res = self.res
+        nd = (res["end"] - res["start"]).days + 1
+        if not 80 <= nd <= 100 and QMessageBox.question(
+                self.win, tr("设置采销动作"), tr("现在看的是 {0} 天；评判建议用最近 90 天。还是按现在的时间段设？", nd)) != QMessageBox.Yes:
+            return
+        book = self._book()
+        if not book.folder:
+            QMessageBox.warning(self.win, tr("设置采销动作"), tr("还没设置订单跟踪文件夹（采购订单跟踪 → 设置），采销动作没地方记"))
+            return
+        cands = BA.candidates(self._groups("sup"), res["scope"])
+        if not cands:
+            QMessageBox.information(self.win, tr("设置采销动作"), tr("这次查的门店 × 供应商都在平衡里（或者不评判），没有要设的动作"))
+            return
+        note = tr("{0} · {1:%d/%m/%Y} – {2:%d/%m/%Y}（{3} 天）", self._scope_text(), res["start"], res["end"], nd)
+        dlg = SetActionsDialog(self.win, self.ui, cands, book, note, only_sup=self._sel_sup())
+        if not dlg.exec() or not dlg.saved:
+            return
+        steps = dlg.saved
+
+        def undo():
+            try:
+                book.undo(steps)
+            except Exception as e:
+                QMessageBox.warning(self.win, tr("设置采销动作"), tr("撤销不了：{0}", e))
+                return
+            self._paint_acts(book)
+            self.win.show_toast(tr("已撤销采销动作"))
+        self._paint_acts(book)
+        self.win.show_toast(tr("已保存 {0} 个采销动作，订货时生效", dlg.n_saved), 10000, action=(tr("撤销"), undo))
+
+    def _scope_text(self):
+        import sellout as SO
+        return SO.scope_label(self.res["scope"]) if self.res is not None else ""
+
+    def open_actions(self):
+        from bal_actions_dialog import ActionsListDialog
+        book = self._book()
+        if not book.folder:
+            QMessageBox.warning(self.win, tr("采销动作"), tr("还没设置订单跟踪文件夹（采购订单跟踪 → 设置），采销动作没地方记"))
+            return
+        ActionsListDialog(self.win, self.ui, book, self._now_bal(), on_change=lambda: self._paint_acts(book)).exec()
+        self._paint_acts(book)
+
+    def open_transfer_suggest(self):
+        import bal_actions as BA
+        import sellout as SO
+        from bal_actions_dialog import TransferSuggestDialog
+        from erp_widgets import BusyDialog
+        if self.res is None:
+            return
+        res = self.res
+        shops = [x for x in res["scope"] if x != SO.WAREHOUSE]
+        if len(shops) < 2:
+            QMessageBox.information(self.win, tr("调货建议"), tr("调货要看两家以上门店：上面门店选「全部」或几家店再查"))
+            return
+        nd = (res["end"] - res["start"]).days + 1
+        donors = {k for k, (_v, lv) in self._now_bal().items() if lv in ("over1", "over2")}
+        try:
+            for a in self._book().active():
+                if a["action"] in BA.HOLD:
+                    donors.add((a["store"], a["sup"]))
+        except Exception:
+            pass
+        rows, err = BusyDialog.run(self.win, tr("调货建议"), tr("正在找可以调的商品"),
+                                   lambda: BA.transfer_suggestions(res["rows"], nd, shops, donors))
+        if err:
+            QMessageBox.warning(self.win, tr("调货建议"), tr("算不了：{0}", err))
+            return
+        if not rows:
+            QMessageBox.information(self.win, tr("调货建议"), tr("压货的店里没有能调给别的店的商品（或者货值太小）"))
+            return
+        period = f"{res['start']:%d/%m/%Y} – {res['end']:%d/%m/%Y}"
+        TransferSuggestDialog(self.win, self.ui, rows, self.settings, tr("销量按 {0}（{1} 天）", period, nd), period).exec()
 
     def set_bal_pick(self, k):
         import sellout as SO

@@ -898,6 +898,10 @@ def demand_by_store(db, schede, stores, days_list, reorder_cycle, use_supplier_c
                        "long_daily": R._val(r, "long_daily"),    # 近一年平均日销（没货的慢卖商品补 1 箱用）
                        "db_pack": R._val(r, "qtasmallbox"),          # 数据库箱规（和 SCHEDA 每箱件数对照用）
                        "gia_all": [R._val(r, f"Negozio{i}_Giacenza", 0) or 0 for i in range(6)]}   # GIA.0（BMS）~ GIA.5
+            try:                                  # 数据库登记的供应商：SELL OUT 采销动作按它认（bal_actions.held_rows）
+                d[code]["sup"] = int(R._val(r, "IDFornitore"))
+            except (TypeError, ValueError):
+                pass
         # 订单文件里的「最后到货日期 / 数量、最后销售日期」（2026-11-16 用户）：查不了不影响建议量
         try:
             mv = last_moves(db, sid, [int(c) for c in d])

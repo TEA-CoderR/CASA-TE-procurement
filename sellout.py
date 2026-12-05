@@ -567,7 +567,7 @@ def group_bal(res, by):
     scope, start = tuple(res.get("scope") or ()), res.get("start")
     rows = group(res["rows"], by)
     for r in rows:
-        balance(r, by, scope, start)
+        balance(r, by, scope, start, res.get("end"))
         if r.get("per_bal") is not None and len(r["per_bal"]) < 2:
             r["per_bal"] = None
     return rows
@@ -593,6 +593,11 @@ BAL_STRONG = 0.08         # 超过 ±8 个点 = 严重
 BAL_L_LOW, BAL_L_HIGH = 0.35, 0.40    # 差额率（L）健康区间：辅助提醒
 BAL_MIN_SV = 500.0        # 销售额不到 € 500 不评判
 SEASON_WORDS = ("NATAL", "CHRISTMAS", "XMAS", "HALLOWEEN", "CARNEVAL", "PASQUA", "BEFANA", "PRESEP")
+# 圣诞旺季（2026-12-05 用户：「圣诞旺季你觉得合理就行，毕竟是季节货」）：看的时间段结束在 10/15–12/31 之间，
+# 节前备货本来就会多进，压货那一边放宽：−5 以下才算「在压货」、−12 以下才算「压货严重」（平衡 / 库存减少那边不变）。
+# 名字里就是圣诞的货（SEASON_WORDS）照样是「季节货」，不评判
+PEAK = ((10, 15), (12, 31))
+PEAK_TOL, PEAK_STRONG = 0.05, 0.12
 OPENED = {5: date(2026, 10, 15)}      # 新开的店：开业日（开业不到 90 天的时间段 = 开业铺货，不评判）
 OPEN_DAYS = 90
 BAL_LEVELS = (("over2", "压货严重", "err", "暂停进货一个月，缺货先调货"),
@@ -628,17 +633,25 @@ def bal_value(pv, cost, sv):
     return (chg / sv if sv and sv > 0 else None), chg
 
 
-def bal_level(v, sv, pv=None, pq=None, season=False, opening=False):
-    """采销平衡 → 等级键（见 BAL_LEVELS）"""
+def is_peak(end):
+    """看的时间段结束在圣诞旺季里（PEAK）"""
+    if not end:
+        return False
+    md = (end.month, end.day)
+    return PEAK[0] <= md <= PEAK[1]
+
+
+def bal_level(v, sv, pv=None, pq=None, season=False, opening=False, peak=False):
+    """采销平衡 → 等级键（见 BAL_LEVELS）；peak = 圣诞旺季，压货那边放宽"""
     if opening:
         return "opening"
     if v is None or (sv or 0) < BAL_MIN_SV or (pq and pv is not None and pq > 0 and pv < 0):
         return "few"
     if season:
         return "season"
-    if v < -BAL_STRONG:
+    if v < -(PEAK_STRONG if peak else BAL_STRONG):
         return "over2"
-    if v < -BAL_TOL - 1e-9:
+    if v < -(PEAK_TOL if peak else BAL_TOL) - 1e-9:
         return "over1"
     if v <= BAL_TOL + 1e-9:
         return "ok"
@@ -670,7 +683,7 @@ def l_hint(diff_rate):
     return ""
 
 
-def balance(r, by="item", scope=(), start=None):
+def balance(r, by="item", scope=(), start=None, end=None):
     """一行（商品 / 组）加上 bal（采销平衡）、bal_chg（库存增减 €）、bal_lv（等级）、bal_hint；
        组（不是商品、不是门店）且看几家店时，per_bal = {门店: (采销平衡, 等级)}"""
     v, chg = bal_value(r.get("pv"), r.get("cost"), r.get("sv"))
@@ -687,7 +700,8 @@ def balance(r, by="item", scope=(), start=None):
             is_season(r.get("name")) or bool(r.get("season"))
         opening = is_opening(scope, start) and len(tuple(scope)) == 1
     shops = [s for s in (scope or ()) if s != WAREHOUSE]
-    r["bal_lv"] = bal_level(v, r.get("sv"), r.get("pv"), r.get("pq"), season, opening)
+    peak = is_peak(end)
+    r["bal_lv"] = bal_level(v, r.get("sv"), r.get("pv"), r.get("pq"), season, opening, peak)
     if by != "store" and len(shops) > 1 and r["bal_lv"] not in ("few", "season"):
         r["bal_lv"] = "multi"             # 用户 12-04 定：几家店合在一起只当汇总看，等级按每家店自己的（各店）
     r["bal_hint"] = l_hint(r.get("diff_rate")) if r["bal_lv"] not in ("few", "opening") else ""
@@ -696,7 +710,7 @@ def balance(r, by="item", scope=(), start=None):
         out = {}
         for s, (pv, cost, sv) in ps.items():
             bv, _c = bal_value(pv, cost, sv)
-            out[s] = (bv, bal_level(bv, sv, season=season, opening=is_opening((s,), start)), cost - pv)
+            out[s] = (bv, bal_level(bv, sv, season=season, opening=is_opening((s,), start), peak=peak), cost - pv)
         r["per_bal"] = out
     return r
 
@@ -810,7 +824,7 @@ BAL_HEAD = ("Scostamento L−N", "库存增减", "Analisi acquisti")
 BAL_WIDTHS = (12, 13, 58)
 
 
-def _item_sheet(wb, name, title, sub, rows, by, url, scope=(), start=None):
+def _item_sheet(wb, name, title, sub, rows, by, url, scope=(), start=None, end=None):
     """一张进销存表（照 SELLOUT 模板的列）；按组看时最后多三列 采销平衡（2026-12-04）"""
     from openpyxl.styles import Alignment, Border, PatternFill, Side
     from openpyxl.utils import get_column_letter as L
@@ -821,7 +835,7 @@ def _item_sheet(wb, name, title, sub, rows, by, url, scope=(), start=None):
     if not item:
         for r in rows:
             if "bal_lv" not in r:
-                balance(r, by, scope, start)
+                balance(r, by, scope, start, end)
     thin = Side(style="thin", color=LINE)
     box = Border(left=thin, right=thin, top=thin, bottom=thin)
     center = Alignment(horizontal="center", vertical="center", wrap_text=True)
@@ -1067,7 +1081,7 @@ def export(res, rows, path, title="", url=None, by="item", items=None, filters_t
     multi = len(shops) > 1
     # 汇总
     _item_sheet(wb, "TUTTI PDV" if scope == list(ALL_SCOPE) else lab, title or f"SELL OUT · {lab}",
-                sub + f" · {len(rows):,} righe", rows, by, url, scope, res.get("start"))
+                sub + f" · {len(rows):,} righe", rows, by, url, scope, res.get("start"), res.get("end"))
     # 每家门店
     if multi:
         for s in (shops if by != "store" else []):
@@ -1076,7 +1090,7 @@ def export(res, rows, path, title="", url=None, by="item", items=None, filters_t
                 continue
             data = sr if by == "item" else group(sr, by)
             _item_sheet(wb, NAMES.get(s, str(s)), f"SELL OUT · {NAMES.get(s, str(s))}",
-                        sub + f" · {len(data):,} righe", data, by, url, (s,), res.get("start"))
+                        sub + f" · {len(data):,} righe", data, by, url, (s,), res.get("start"), res.get("end"))
         _store_sheet(wb, f"SELL OUT · {lab} · confronto negozi", sub, items, shops)
         wb.active = 0
     wb.save(path)

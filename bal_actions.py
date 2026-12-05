@@ -1,0 +1,433 @@
+"""
+采销动作（2026-12-05 SELL OUT 第 ② ③ 步，设计：claude.ai「SELL OUT 采销平衡（L−N）设计方案」）
+
+② 采销动作：以「一家门店 × 一家供应商」为单位挂一个动作，到复查日（默认 30 天）要人复查：
+   · 暂停进货（压货严重时建议）、只补紧急（在压货时建议）：总仓采购 / 门店采购算完箱数后，这家店这家供应商的商品
+     只留「紧急缺货」的（store_orders.is_urgent：库存 + 在途够卖不到 7 天、而且卖得动），别的箱数默认改成 0
+     （算「手动修改」，可以在订货明细里改回来、也可以一键恢复）；还在订的，生成订单前要确认。不自动删商品。
+   · 留意断货（库存在减少 / 减少快时建议）：只提醒，不改箱数（加多少还是订货算法定）。
+   用户 2026-12-04 定：「订货时提醒 + 默认不勾 + 要确认」，不自动删商品。
+   记在同步文件夹（订单跟踪文件夹）里「Azioni acquisti (programma)」，和订单跟踪一样每台电脑 / 每个人写自己的文件
+   （act_电脑_人.jsonl，只加不改），读的时候把所有人的合起来；设置、解除、延长、撤销都是加一条记录。
+③ 调货建议：压货的店里够卖很久的商品，调给同一个商品快卖断的店（transfer_suggestions）。只给建议、导出，不下单。
+
+不 import PySide6。
+"""
+import json
+import math
+import os
+import re
+import socket
+import uuid
+from datetime import date, datetime, timedelta
+
+DIR = "Azioni acquisti (programma)"
+DAYS = 30                     # 动作默认多久后复查
+
+# (键, 名字, 颜色)
+ACTIONS = (("stop", "暂停进货", "err"),
+           ("urgent", "只补紧急", "warn"),
+           ("watch", "留意断货", "accent"))
+ACTION_NAME = {k: n for k, n, _t in ACTIONS}
+ACTION_TONE = {k: t for k, _n, t in ACTIONS}
+HOLD = ("stop", "urgent")     # 订货时只留紧急缺货商品的动作
+# 采销平衡等级 → 建议的动作（sellout.BAL_LEVELS 的键）
+SUGGEST = {"over2": "stop", "over1": "urgent", "under1": "watch", "under2": "watch"}
+ACTION_TIP = {
+    "stop": "订货时这家店这家供应商只留紧急缺货的商品（库存 + 在途够卖不到 7 天），别的默认不订；还在订的生成订单前要确认。"
+            "缺货先看别的店能不能调（SELL OUT「调货建议」）",
+    "urgent": "订货时这家店这家供应商只留紧急缺货的商品，别的默认不订（可以在订货明细里改回来）；还在订的生成订单前要确认",
+    "watch": "只提醒：订货时顶上写着这家店这家供应商库存在减少，留意断货；箱数不改",
+}
+
+
+def _safe(s):
+    return re.sub(r"[^A-Za-z0-9_.-]+", "-", str(s or "")).strip("-") or "x"
+
+
+def _iso(d):
+    return d.isoformat() if hasattr(d, "isoformat") else (str(d)[:10] if d else None)
+
+
+def _date(v):
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, date):
+        return v
+    try:
+        return date.fromisoformat(str(v)[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+def folder_of(settings):
+    """动作记录放在哪：订单跟踪文件夹下面的 DIR；订单跟踪文件夹没设置 → None"""
+    cfg = (settings or {}).get("tracking") or {}
+    f = cfg.get("folder") or ""
+    return os.path.join(f, DIR) if f and os.path.isdir(f) else None
+
+
+def me_of(settings):
+    cfg = (settings or {}).get("tracking") or {}
+    me = cfg.get("me") or (settings or {}).get("user_name") or ""
+    if not me:
+        try:
+            import getpass
+            me = getpass.getuser()
+        except Exception:
+            me = "?"
+    return str(me).strip()
+
+
+class Book:
+    """
+    所有人的采销动作。acts {编号: {store, sup, sup_name, action, start, until, bal, chg, lv, note, by, at,
+                                   ended（解除的日期 / None）, ended_by}}
+    事件：set（新设）· end（解除）· extend（改复查日）· del（撤销新设）· reopen（撤销解除）
+    """
+
+    def __init__(self, folder, me="?", host=None):
+        self.folder = folder
+        self.me = me or "?"
+        host = host or os.environ.get("COMPUTERNAME") or socket.gethostname()
+        self.file = os.path.join(folder, f"act_{_safe(host)}_{_safe(self.me)}.jsonl") if folder else None
+        self.acts = {}
+        self._sig = None
+
+    # ---- 读 ----
+    def _files(self):
+        try:
+            return sorted(os.path.join(self.folder, f) for f in os.listdir(self.folder)
+                          if f.startswith("act_") and f.endswith(".jsonl"))
+        except (OSError, TypeError):
+            return []
+
+    def signature(self):
+        out = []
+        for p in self._files():
+            try:
+                st = os.stat(p)
+                out.append((os.path.basename(p), st.st_size, st.st_mtime_ns))
+            except OSError:
+                pass
+        return tuple(out)
+
+    def changed(self):
+        return self.signature() != self._sig
+
+    def reload(self):
+        evs = []
+        sig = self.signature()
+        for p in self._files():
+            try:
+                with open(p, encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            e = json.loads(line)
+                        except ValueError:
+                            continue                     # 同步到一半的最后一行：下次再读
+                        if isinstance(e, dict) and e.get("e") and e.get("id") and e.get("t"):
+                            evs.append(e)
+            except OSError:
+                continue
+        self.acts = {}
+        for e in sorted(evs, key=lambda e: str(e["t"])):
+            self._apply(e)
+        self._sig = sig
+        return self
+
+    def _apply(self, e):
+        k, i = e["e"], e["id"]
+        a = self.acts.get(i)
+        if k == "set":
+            self.acts[i] = {"id": i, "store": int(e["store"]), "sup": int(e["sup"]), "sup_name": e.get("sup_name") or "",
+                            "action": e.get("action"), "start": e.get("start"), "until": e.get("until"),
+                            "bal": e.get("bal"), "chg": e.get("chg"), "lv": e.get("lv"), "note": e.get("note") or "",
+                            "by": e.get("by") or "", "at": e["t"], "ended": None, "ended_by": ""}
+        elif a is None:
+            return
+        elif k == "del":
+            self.acts.pop(i, None)
+        elif k == "end":
+            a["ended"], a["ended_by"] = e.get("day") or str(e["t"])[:10], e.get("by") or ""
+        elif k == "reopen":
+            a["ended"], a["ended_by"] = None, ""
+        elif k == "extend":
+            a["until"] = e.get("until") or a["until"]
+
+    # ---- 写 ----
+    def _write(self, evs):
+        if not self.file:
+            raise RuntimeError("还没设置订单跟踪文件夹（采购订单跟踪 → 设置），采销动作没地方记")
+        os.makedirs(self.folder, exist_ok=True)
+        with open(self.file, "a", encoding="utf-8", newline="") as f:
+            for e in evs:
+                f.write(json.dumps(e, ensure_ascii=False, default=str) + "\n")
+        for e in evs:
+            self._apply(e)
+        self._sig = self.signature()
+
+    def _ev(self, kind, i, **k):
+        return dict(e=kind, id=i, t=datetime.now().isoformat(timespec="microseconds"), by=self.me, **k)
+
+    def set_many(self, items, until, today=None, note=""):
+        """
+        items = [{store, sup, sup_name, action, bal, chg, lv}]；同一家店同一家供应商已经有动作的先解除（换成新的）。
+        返回撤销用的事件列表（undo(返回值)）
+        """
+        today = today or date.today()
+        evs, undo = [], []
+        for x in items:
+            old = self.find(x["store"], x["sup"], today)
+            if old is not None:
+                evs.append(self._ev("end", old["id"], day=_iso(today)))
+                undo.append(("reopen", old["id"]))
+            i = uuid.uuid4().hex[:12]
+            evs.append(self._ev("set", i, store=int(x["store"]), sup=int(x["sup"]), sup_name=x.get("sup_name") or "",
+                                action=x["action"], start=_iso(today), until=_iso(until),
+                                bal=x.get("bal"), chg=x.get("chg"), lv=x.get("lv"), note=note))
+            undo.append(("del", i))
+        self._write(evs)
+        return undo
+
+    def end_many(self, ids, today=None):
+        today = today or date.today()
+        ids = [i for i in ids if i in self.acts and not self.acts[i]["ended"]]
+        self._write([self._ev("end", i, day=_iso(today)) for i in ids])
+        return [("reopen", i) for i in ids]
+
+    def extend_many(self, ids, until):
+        ids = [i for i in ids if i in self.acts]
+        old = [("extend", i, self.acts[i]["until"]) for i in ids]
+        self._write([self._ev("extend", i, until=_iso(until)) for i in ids])
+        return old
+
+    def undo(self, steps):
+        """撤销 set_many / end_many / extend_many 的返回值（倒着来）"""
+        evs = []
+        for s in reversed(steps or []):
+            if s[0] == "extend":
+                evs.append(self._ev("extend", s[1], until=s[2]))
+            else:
+                evs.append(self._ev(s[0], s[1]))
+        if evs:
+            self._write(evs)
+
+    # ---- 查 ----
+    def active(self, today=None):
+        """还在生效的（没解除；到了复查日也算生效，等人复查）"""
+        return [a for a in self.acts.values() if not a["ended"]]
+
+    def find(self, store, sup, today=None):
+        for a in self.active(today):
+            if a["store"] == int(store) and a["sup"] == int(sup):
+                return a
+        return None
+
+    def by_store(self, today=None):
+        """{门店: {供应商编号: 动作}}"""
+        out = {}
+        for a in self.active(today):
+            out.setdefault(a["store"], {})[a["sup"]] = a
+        return out
+
+    def due(self, today=None):
+        """到复查日了的"""
+        today = today or date.today()
+        return [a for a in self.active(today) if (_date(a.get("until")) or today) <= today]
+
+
+def load(settings, me=None):
+    """打开所有人的采销动作；订单跟踪文件夹没设置 → 空的 Book（folder = None，写会报错）"""
+    return Book(folder_of(settings), me=me or me_of(settings)).reload()
+
+
+def default_until(today=None):
+    return (today or date.today()) + timedelta(days=DAYS)
+
+
+# =====================================================================
+# 从 SELL OUT 的结果找「门店 × 供应商」的等级（设置动作的候选）
+# =====================================================================
+def candidates(groups, scope, warehouse=0):
+    """
+    groups = sellout.group_bal(res, "sup") 的行。返回 [{store, sup, sup_name, lv, bal, chg, action}]：
+    一家店看 → 每个供应商那一行的等级；几家店一起看 → 每个供应商的「各店」（per_bal）。仓库不算（不卖东西）。
+    action = 等级建议的动作（没有建议的不列）
+    """
+    shops = [s for s in (scope or ()) if s != warehouse]
+    out = []
+    for r in groups:
+        sup = r.get("key")
+        if sup in (None, "", 0):
+            continue
+        name = r.get("name") or str(sup)
+        if len(shops) == 1:
+            pairs = [(shops[0], r.get("bal"), r.get("bal_lv"), r.get("bal_chg"))]
+        else:
+            pairs = [(s, v, lv, chg) for s, (v, lv, chg) in (r.get("per_bal") or {}).items()]
+        for s, v, lv, chg in pairs:
+            act = SUGGEST.get(lv)
+            if act:
+                out.append({"store": int(s), "sup": int(sup), "sup_name": name, "lv": lv, "bal": v, "chg": chg,
+                            "action": act})
+    out.sort(key=lambda x: (x["chg"] if x["chg"] is not None else 0))
+    return out
+
+
+# =====================================================================
+# 订货时：哪些行默认不订（总仓采购 / 门店采购）
+# =====================================================================
+def held_rows(items, lines, dem, acts, is_urgent):
+    """
+    一家店、一个 SCHEDA：items = SCHEDA 的商品；lines = {行号: 箱数}；dem = {商品编号: 订货算法那一行（要有 sup = 数据库供应商）}；
+    acts = {供应商编号: 动作}（这家店的）；is_urgent(d) = 紧急缺货吗。
+    返回 {行号: 动作}：这家店这家供应商在「暂停进货 / 只补紧急」、而且不是紧急缺货、现在有箱数的行
+    """
+    out = {}
+    if not acts:
+        return out
+    for it in items or []:
+        row = it["row"]
+        if (lines or {}).get(row, 0) <= 0:
+            continue
+        d = (dem or {}).get(it.get("db_code") or it.get("code"))
+        if not d:
+            continue
+        try:
+            a = acts.get(int(d.get("sup")))
+        except (TypeError, ValueError):
+            a = None
+        if a and a["action"] in HOLD and not is_urgent(d):
+            out[row] = a
+    return out
+
+
+def pair_acts(items, dem, acts):
+    """一家店、一个 SCHEDA 里有动作的供应商：{供应商编号: 动作}（顶上提醒 / 生成前确认用）"""
+    out = {}
+    for it in items or []:
+        d = (dem or {}).get(it.get("db_code") or it.get("code"))
+        try:
+            a = acts.get(int((d or {}).get("sup")))
+        except (TypeError, ValueError):
+            a = None
+        if a:
+            out[a["sup"]] = a
+    return out
+
+
+# =====================================================================
+# ③ 门店之间调货建议
+# =====================================================================
+DONOR_DAYS = 90       # 调出的店：这个商品够卖 ≥ 90 天（或这段时间一件没卖、还有库存）
+NEED_DAYS = 14        # 调入的店：够卖不到 14 天、而且 14 天里至少卖得掉 1 件
+KEEP_DAYS = 45        # 调出的店自己留够 45 天的销量
+FILL_DAYS = 30        # 调入的店补到够卖 30 天
+MIN_VALUE = 10.0      # 一行调货的货值（件数 × 进价）不到 € 10 不值得调（和门店配货的调货设置一样）
+
+
+def _cover(stock, daily):
+    if daily <= 0:
+        return math.inf if stock > 0 else 0.0
+    return max(0.0, stock) / daily
+
+
+def transfer_suggestions(rows, days, stores, donors=None, warehouse=0):
+    """
+    rows = SELL OUT 商品行（每行 per[门店] = {stock, sq, pq, pv, cost, sv}，库存是现在的）；days = 这段时间几天；
+    stores = 参与的门店（仓库不算）；donors = {(门店, 供应商)}：只从这些「压货」的店 × 供应商调出（None = 都可以）。
+    返回 [{code, ean, name, sup, sup_name, frm, to, qty, value, price, frm_stock, frm_days, to_stock, to_days, to_daily}]，
+    货值大的在前。一个商品先给最缺的店，从多出来最多的店调；同一家调出店调给几家店时，留够自己的那份不重复算
+    """
+    days = max(1, int(days or 1))
+    shops = [s for s in stores if s != warehouse]
+    out = []
+    for r in rows:
+        per = r.get("per") or {}
+        price = None
+        pq, pv = r.get("pq") or 0.0, r.get("pv") or 0.0
+        sq, cost = r.get("sq") or 0.0, r.get("cost") or 0.0
+        if sq > 0 and cost > 0:
+            price = cost / sq
+        elif pq > 0 and pv > 0:
+            price = pv / pq
+        if not price:
+            continue
+        info = {}
+        for s in shops:
+            x = per.get(s) or {}
+            stock = float(x.get("stock") or 0.0)
+            daily = float(x.get("sq") or 0.0) / days
+            info[s] = (stock, daily)
+        # 多出来的（调出）
+        spare = {}
+        for s, (stock, daily) in info.items():
+            if donors is not None and (s, r.get("sup")) not in donors:
+                continue
+            if stock <= 0 or _cover(stock, daily) < DONOR_DAYS:
+                continue
+            n = math.floor(stock - daily * KEEP_DAYS)
+            if n >= 1:
+                spare[s] = n
+        if not spare:
+            continue
+        # 缺的（调入）：最缺的先
+        needs = []
+        for s, (stock, daily) in info.items():
+            if s in spare or daily * NEED_DAYS < 1 - 1e-9:
+                continue
+            cov = _cover(stock, daily)
+            if cov >= NEED_DAYS:
+                continue
+            want = math.ceil(daily * FILL_DAYS - max(0.0, stock))
+            if want >= 1:
+                needs.append((cov, s, want))
+        needs.sort()
+        for cov, s, want in needs:
+            frm = max(spare, key=lambda k: spare[k]) if spare else None
+            if frm is None or spare[frm] < 1:
+                break
+            q = int(min(want, spare[frm]))
+            if q * price < MIN_VALUE:
+                continue
+            spare[frm] -= q
+            fs, fd = info[frm]
+            ts, td = info[s]
+            out.append({"code": r.get("code"), "ean": r.get("ean"), "name": r.get("name"), "sup": r.get("sup"),
+                        "sup_name": r.get("sup_name"), "frm": frm, "to": s, "qty": q, "price": price,
+                        "value": q * price, "frm_stock": fs, "frm_days": _cover(fs, fd), "to_stock": ts,
+                        "to_days": cov, "to_daily": td})
+    out.sort(key=lambda x: -x["value"])
+    return out
+
+
+def export_transfers(rows, path, names, period=""):
+    """调货建议导出意大利文 Excel（给门店）：总表 + 每家调出店一页（拣货用）"""
+    import xlsx_report as X
+
+    def dd(v):
+        return None if v == math.inf else round(v)
+    cols = [X.Col("Da", 12, bold=True), X.Col("A", 12, bold=True), X.Col("Cod.Art.", 11), X.Col("EAN", 16, "ean"),
+            X.Col("Descrizione", 40, bold=True), X.Col("Fornitore", 22), X.Col("Pezzi", 8, "num"),
+            X.Col("Valore", 11, "price"), X.Col("Giacenza da", 11, "num"), X.Col("Giorni da", 9, "num"),
+            X.Col("Giacenza a", 11, "num"), X.Col("Giorni a", 9, "num")]
+
+    def line(x):
+        return [names.get(x["frm"], x["frm"]), names.get(x["to"], x["to"]), x["code"], x["ean"] or "", x["name"],
+                x["sup_name"] or "", x["qty"], round(x["value"], 2), x["frm_stock"], dd(x["frm_days"]),
+                x["to_stock"], dd(x["to_days"])]
+    sub = "CASA&TE · trasferimenti consigliati tra negozi" + (f" · vendite {period}" if period else "") + \
+        f" · generato il {date.today():%d/%m/%Y}"
+    wb = X.new_book()
+    X.add_sheet(wb, "Trasferimenti", "Trasferimenti consigliati", sub, cols, [line(x) for x in rows],
+                photo_eans=[x["ean"] or "" for x in rows])
+    for s in sorted({x["frm"] for x in rows}):
+        mine = [x for x in rows if x["frm"] == s]
+        X.add_sheet(wb, str(names.get(s, s)), f"Da {names.get(s, s)}", sub, cols, [line(x) for x in mine],
+                    photo_eans=[x["ean"] or "" for x in mine])
+    wb.save(path)
+    return path

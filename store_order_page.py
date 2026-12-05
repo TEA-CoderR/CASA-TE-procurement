@@ -957,6 +957,8 @@ class StoreOrderPage:
         ar.addLayout(algo_row, 1)
         right.addWidget(arow)
 
+        self._build_bal_bar(right)
+
         k = QGridLayout()
         k.setSpacing(12)
         c1, self.k_colli, _ = kpi_card(tr("当前订货合计"), "—")
@@ -1250,6 +1252,7 @@ class StoreOrderPage:
             col = {"ok": T("ok"), "near": T("near"), "far": T("far"), "err": T("err")}[kind]
             dot.setStyleSheet(f"background:{col}; border-radius:3px;")
         self._style_bms_btn()
+        self._paint_bal_bar()
         self.detail_icon.setPixmap(icon("table", T("accent"), 20).pixmap(20, 20))
         self.detail_icon.setStyleSheet(f"background:{T('accent_soft')}; border-radius:10px;")
         self.ok_icon.setPixmap(icon("check", T("ok"), 22).pixmap(22, 22))
@@ -1567,6 +1570,7 @@ class StoreOrderPage:
         self.colli = ui["colli"]
         self._pv_cache = ui["pv"]                    # 起订量检查的模拟配货已经算好了
         self.edited = set()
+        self._bal_hold()
         self._refresh_transfer_panel()
         # 默认只勾选订得起来的供应商：有门店单独够起订量（含凑单），或合起来够 BMS 起订量
         self.alloc_on = {sc["path"] for sc in calc["schede"] if self._orderable(self._preview(sc))}
@@ -1590,6 +1594,161 @@ class StoreOrderPage:
         self._dash_refresh()
         from erp_widgets import ask_return
         ask_return(self.win, getattr(self, "_task", None), msg, self._back_to_page)
+
+    # =================================================================
+    # SELL OUT 采销动作（2026-12-05，bal_actions.py）：暂停进货 / 只补紧急的店 × 供应商，不是紧急缺货的行默认不订
+    # =================================================================
+    def _build_bal_bar(self, lay):
+        bar = QFrame()
+        bar.setObjectName("Panel")
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(16, 8, 12, 8)
+        h.setSpacing(10)
+        self.bal_dot = QLabel()
+        self.bal_dot.setFixedSize(10, 10)
+        h.addWidget(self.bal_dot)
+        self.bal_text = QLabel("")
+        self.bal_text.setWordWrap(True)
+        h.addWidget(self.bal_text, 1)
+        self.bal_view = QPushButton(tr("查看默认不订的行"))
+        self.bal_view.setObjectName("Link")
+        self.bal_view.setCursor(Qt.PointingHandCursor)
+        self.bal_view.clicked.connect(self._bal_open)
+        h.addWidget(self.bal_view)
+        self.bal_restore = QPushButton(tr("恢复这些行"))
+        self.bal_restore.setObjectName("Link")
+        self.bal_restore.setCursor(Qt.PointingHandCursor)
+        self.bal_restore.setToolTip(tr("把采销动作默认不订的行改回订货算法建议的箱数"))
+        self.bal_restore.clicked.connect(self._bal_restore)
+        h.addWidget(self.bal_restore)
+        bar.hide()
+        self.bal_bar = bar
+        self.bal_held, self.bal_pairs = {}, {}
+        lay.addWidget(bar)
+
+    def _bal_hold(self):
+        """采销动作「暂停进货 / 只补紧急」的店 × 供应商：不是紧急缺货的行默认改成 0 箱（算手动修改，可以改回来 / 一键恢复）"""
+        import bal_actions as BA
+        self.bal_held, self.bal_pairs = {}, {}
+        acts = {}
+        try:
+            acts = BA.load(self.settings).by_store()
+        except Exception as e:
+            self.win.log(f"[{tr(self.TITLE)}] " + tr("读不了采销动作：{0}", e))
+        if acts and self.calc:
+            for sc in self.calc["schede"]:
+                for sid, lines in list(self.colli.get(sc["path"], {}).items()):
+                    a = acts.get(sid)
+                    if not a:
+                        continue
+                    dem = self.calc["demand"].get(sid, {})
+                    for sup, rec in BA.pair_acts(sc["items"], dem, a).items():
+                        self.bal_pairs[(sc["path"], sid, sup)] = rec
+                    held = BA.held_rows(sc["items"], lines, dem, a, S.is_urgent)
+                    for row, rec in held.items():
+                        self.bal_held[(sc["path"], sid, row)] = (lines[row], rec)
+                    for row in held:
+                        self.set_qty(sc, sid, row, 0, refresh=False)
+        self._paint_bal_bar()
+
+    def _sc_of(self, path):
+        return next((x for x in (self.calc or {}).get("schede") or [] if x["path"] == path), None)
+
+    def _bal_line(self, rec):
+        import bal_actions as BA
+        until = rec.get("until") or ""
+        return tr("{0} · {1}：{2}（到 {3}）", rec.get("sup_name") or rec["sup"], S.STORE_SHEETS.get(rec["store"], rec["store"]),
+                  tr(BA.ACTION_NAME.get(rec["action"], "")), "/".join(reversed(until.split("-")[1:])) if until else "—")
+
+    def _paint_bal_bar(self):
+        import bal_actions as BA
+        if not hasattr(self, "bal_bar"):
+            return
+        pairs = {}
+        for (_p, sid, sup), rec in self.bal_pairs.items():
+            pairs[(sid, sup)] = rec
+        if not pairs:
+            self.bal_bar.hide()
+            return
+        hold = [r for r in pairs.values() if r["action"] in BA.HOLD]
+        watch = [r for r in pairs.values() if r["action"] not in BA.HOLD]
+        now0 = [(k, v) for k, v in self.bal_held.items() if self._cur_qty(k) <= 0]
+        amt = 0.0
+        for (path, _sid, row), (n, _r) in now0:
+            sc = self._sc_of(path)
+            it = next((x for x in (sc or {}).get("items") or [] if x["row"] == row), None)
+            if it:
+                amt += n * (it.get("pack") or 0) * (it.get("price") or 0)
+        parts = []
+        if hold:
+            parts.append(tr("{0} 个门店 × 供应商在暂停进货 / 只补紧急：{1} 行默认不订（约 €{2:,.0f}），紧急缺货的照常订",
+                            len(hold), len(now0), amt))
+        if watch:
+            parts.append(tr("{0} 个留意断货", len(watch)))
+        self.bal_text.setText(tr("采销动作") + " · " + "；".join(parts) + "  ⓘ")
+        self.bal_text.setToolTip("\n".join(self._bal_line(r) for r in sorted(pairs.values(), key=lambda r: (r["action"], r["sup_name"]))) +
+                                 "\n\n" + tr("在 SELL OUT 分析 → 采销平衡 → 采销动作 里设置 / 解除"))
+        tone = "err" if any(r["action"] == "stop" for r in hold) else "warn" if hold else "accent"
+        self.bal_dot.setStyleSheet(f"background:{T(tone)}; border-radius:5px;")
+        self.bal_view.setVisible(bool(now0))
+        self.bal_restore.setVisible(bool(now0))
+        self.bal_bar.show()
+
+    def _cur_qty(self, key):
+        path, sid, row = key
+        return (self.colli.get(path, {}).get(sid) or {}).get(row, 0)
+
+    def _bal_open(self):
+        self.open_detail()
+        dw = self.detail_win
+        if dw is not None and hasattr(dw, "f_view"):
+            i = dw.f_view.findData("edited")
+            if i >= 0:
+                dw.f_view.setCurrentIndex(i)
+
+    def _bal_restore(self):
+        paths = set()
+        for key, (n, _r) in self.bal_held.items():
+            if self._cur_qty(key) <= 0:
+                sc = self._sc_of(key[0])
+                if sc is not None:
+                    self.set_qty(sc, key[1], key[2], n, refresh=False)
+                    paths.add(key[0])
+        for p in paths:
+            self.lines_changed(p)
+        if self.detail_win is not None:
+            self.detail_win.load()
+        self._paint_bal_bar()
+        self.win.show_toast(tr("已恢复采销动作默认不订的行"))
+
+    def _bal_confirm(self, paths):
+        """生成订单前：在「暂停进货 / 只补紧急」的店 × 供应商还要订的，列出来确认"""
+        import bal_actions as BA
+        lines = []
+        for (path, sid, sup), rec in sorted(self.bal_pairs.items(), key=lambda kv: (kv[0][1], kv[1]["sup_name"])):
+            if path not in paths or rec["action"] not in BA.HOLD:
+                continue
+            sc = self._sc_of(path)
+            if sc is None:
+                continue
+            dem = self.calc["demand"].get(sid, {})
+            cur = self.colli.get(path, {}).get(sid) or {}
+            n = amt = 0
+            for it in sc["items"]:
+                c = cur.get(it["row"], 0)
+                d = dem.get(it.get("db_code") or it["code"]) or {}
+                if c > 0 and d.get("sup") == sup:
+                    n += 1
+                    amt += c * (it.get("pack") or 0) * (it.get("price") or 0)
+            if n:
+                lines.append("· " + self._bal_line(rec) + tr("：还订 {0} 行 €{1:,.0f}", n, amt))
+        if not lines:
+            return True
+        return QMessageBox.question(
+            self.win, tr(self.TITLE),
+            tr("这些门店 × 供应商在采销动作里（暂停进货 / 只补紧急），这次还要订：") + "\n\n" + "\n".join(lines[:20]) +
+            ("\n…" if len(lines) > 20 else "") + "\n\n" +
+            tr("紧急缺货的商品默认留着；别的是你在订货明细里改回来的。确定照这样生成订单？")) == QMessageBox.Yes
 
     # =================================================================
     # ③ 明细（独立窗口）
@@ -1970,6 +2129,8 @@ class StoreOrderPage:
         bad = self.frac_problems({sc["path"] for sc in chosen})
         if bad:
             self._show_frac_block(bad)
+            return
+        if not self._bal_confirm({sc["path"] for sc in chosen}):
             return
         base = self._shared_out_base()
         if base is None:
