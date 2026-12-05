@@ -101,13 +101,41 @@ def test_status_and_import_issues(tmp_path):
     assert by["8410436235549"]["status"] == "active"
     assert by["8001090000017"]["status"] == "new"                   # STATO PRODOTTO = NUOVO
     assert by["8001090000031"]["status"] == "replaced" and by["8001090000031"]["new_ean"] == "8001090000999"
-    assert "cats" in by["8001090000017"]["issues"]
+    assert "cats" not in by["8001090000017"]["issues"]          # 12-05 起分类跟数据库，原表两套对不上不算问题
     assert by["8001090000017"]["cats"] == ["DETERSIVI E CURACASA", "BUCATO", "LIQUIDI"]   # 右边那套
     assert {"nocode", "below_cost"} <= set(by["8001090000024"]["issues"])
     assert cat.counts() == {"active": 2, "new": 1, "paused": 0, "off": 0, "replaced": 1}
     assert D.load(root, replaced={}).by_ean["8001090000031"]["status"] == "off"     # 划了线
-    assert cat.tree()["CURA PERSONE"]["CAPELLI"]["SHAMPOO"] == 1
+    assert cat.tree() == {D.UNCAT: {"": {"": 4}}}                 # 还没从数据库读分类：全部「未分类」
     assert dict(cat.suppliers("direct"))["HENKEL ITALIA SRL"] == 1
+
+
+def test_erp_categories_like_sellout(tmp_path):
+    """分类 = 数据库大类 › 中类 › 小类（和 SELL OUT 一样拆「中类 - 小类」），存在同步文件夹，查不到的 = 未分类"""
+    from datetime import datetime
+    import sellout as SL
+    root, *_ = _import(tmp_path)
+    cat = D.load(root, replaced={})
+    tree = SL.build_tree([(10, None, "CURA PERSONA"), (10, 3, "CAPELLI - SHAMPOO"), (20, None, "DETERGENZA"),
+                          (20, 1, "BUCATO")])
+    code_of = {x["ean"]: x["code"] for x in cat.items if x["code"]}
+    eans = sorted(code_of)
+    rows = [{"CodArticolo": int(code_of[eans[0]]), "Categoria": 10, "Sottocategoria": 3},
+            {"CodArticolo": float(code_of[eans[1]]), "Categoria": 20, "Sottocategoria": 1}]
+    items = D.erp_cats_from_rows(rows, tree, code_of)
+    assert items[eans[0]] == ["CURA PERSONA", "CAPELLI", "SHAMPOO"]
+    assert items[eans[1]] == ["DETERGENZA", "BUCATO", ""]
+    now = datetime(2026, 12, 5, 12, 0, 0)
+    D.save_erp_cats(root, {"at": now.isoformat(), "items": items,
+                           "missing": [x["ean"] for x in cat.items if x["ean"] not in items]})
+    cat = D.load(root, replaced={})
+    assert cat.ecats(cat.by_ean[eans[0]]) == ["CURA PERSONA", "CAPELLI", "SHAMPOO"]
+    others = [x for x in cat.items if x["ean"] not in items]
+    assert others and all(cat.ecats(x) == [D.UNCAT, "", ""] for x in others)
+    t = cat.tree()
+    assert t["CURA PERSONA"]["CAPELLI"]["SHAMPOO"] == 1 and t[D.UNCAT][""][""] == len(others)
+    assert not D.erp_cats_stale(cat, now=now)
+    assert D.erp_cats_stale(cat, now=datetime(2026, 12, 6, 12, 0, 0))      # 超过 12 小时：重读
 
 
 def test_prices_follow_this_weeks_quotes(tmp_path):

@@ -94,7 +94,7 @@ class SupplierGridPage:
         lay = QVBoxLayout(w)
         lay.setContentsMargins(28, 22, 28, 20)
         lay.setSpacing(14)
-        self.hero = Hero(tr("供应商 Griglia"), tr("还没导入"), tip=tr(
+        self.hero = Hero(tr("品牌供应商 Griglia"), tr("还没导入"), tip=tr(
             "全部品牌供应商（总仓采购 + 门店采购）的 SCHEDA 读进程序：一家供应商一份商品资料。"
             "价格、箱规在这里改（双击格子），保存进改动记录；SCHEDA 现在不改，以后点「更新 SCHEDA」再写回"))
         self.b_issues = self.hero.add(CountButton(tr("导入检查"), None, tone="warn"))

@@ -33,7 +33,11 @@ AUTO_HEADS = ("MELONI", "MEGA CASH", "F.LLI PETRILLO", "NEW GRIECO", "PA MIGLIOR
 ORDER_HEADS = ("COLLI",)           # 订单那几列：不搬（导出时空着，和原表一样）
 IMG_HEADS = ("IMMAGINE", "FOTO")
 MARGIN_LOW = 0.15                  # 毛利率低于这个：提醒（导入检查 / 以后保存检查）
-ISSUES = (("cats", "两套分类不一样"), ("shifted", "列错位"), ("nocode", "没有 Cod.Art."),
+# 2026-12-05 用户：分类改用 SELL OUT 那套（ERP 大类 › 中类 › 小类），原表 CAT 两套对不上不再算问题
+UNCAT = "未分类"                   # 数据库里查不到分类的商品（新品、还没在 ERP 建档的）
+ERP_CATS_FILE = "erp_cats.json"
+ERP_CATS_MAX_AGE = 12 * 3600       # 打开商品目录时，数据库分类超过这么久就在后台重读
+ISSUES = (("shifted", "列错位"), ("nocode", "没有 Cod.Art."),
           ("below_cost", "卖价低于最低进价"), ("dup", "条码重复"),
           ("off", "划了删除线 → 停用"), ("replaced", "替换记录里的原商品 → 被替换"))
 
@@ -275,8 +279,9 @@ class Catalog:
     items = [商品]（每个商品一个 dict，界面直接用）；col = 字段 → 列号
     """
 
-    def __init__(self, snap, auto=None, replaced=None, imp=None):
+    def __init__(self, snap, auto=None, replaced=None, imp=None, erp=None):
         self.snap, self.auto, self.imp = snap, auto or {}, imp or {}
+        self.erp = erp or {}                       # 数据库分类 {"at", "items": {条码: [大类, 中类, 小类]}}
         self.events = []
         self.columns = snap["columns"]
         self.heads = [G._norm(c["name"]) for c in self.columns]
@@ -434,8 +439,7 @@ class Catalog:
             x["status"] = "paused"
         # 导入时要人看的
         iss = x["issues"]
-        if cats_differ(x["cats_left"], x["cats_right"]):
-            iss.append("cats")
+        x["ecats"] = list((self.erp.get("items") or {}).get(ean) or []) or None
         if r["n"] in self.bad_rows:
             iss.append("shifted")
         if not x["code"]:
@@ -463,11 +467,16 @@ class Catalog:
         c = Counter(k for x in self.items for k in x["issues"])
         return {k: c.get(k, 0) for k, _t in ISSUES}
 
+    def ecats(self, x):
+        """商品的分类（ERP 大类 › 中类 › 小类，和 SELL OUT 一样）；数据库里查不到 → [未分类, "", ""]"""
+        c = x.get("ecats")
+        return (list(c) + ["", "", ""])[:3] if c and c[0] else [UNCAT, "", ""]
+
     def tree(self, items=None):
-        """{大类: {中类: {小类: 个数}}}（空的写成 ""）"""
+        """{大类: {中类: {小类: 个数}}}（空的写成 ""；ERP 分类）"""
         out = {}
         for x in (self.items if items is None else items):
-            c1, c2, c3 = (x["cats"] + ["", "", ""])[:3]
+            c1, c2, c3 = self.ecats(x)
             out.setdefault(c1, {}).setdefault(c2, Counter())[c3] += 1
         return out
 
@@ -529,7 +538,7 @@ def load(root, replaced=None, source=None):
     snap = apply_events(snap, events, ev)
     if replaced is None:
         replaced = replaced_from_log(root, source)
-    cat = Catalog(snap, load_auto(store), replaced, ev)
+    cat = Catalog(snap, load_auto(store), replaced, ev, load_erp_cats(store))
     cat.events = events
     return cat
 
@@ -668,6 +677,93 @@ def db_prices(db, cat):
                     out[e] = float(v)
     return out
 
+
+
+def load_erp_cats(store):
+    """存着的数据库分类（同步文件夹里，没连数据库的电脑也看得到）；没有 {}"""
+    try:
+        with open(os.path.join(store, ERP_CATS_FILE), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def erp_cats_stale(cat, now=None):
+    """数据库分类要不要重读：没读过、超过 ERP_CATS_MAX_AGE、或者有商品还没查过"""
+    at = (cat.erp or {}).get("at")
+    if not at:
+        return True
+    try:
+        age = ((now or datetime.now()) - datetime.fromisoformat(at)).total_seconds()
+    except ValueError:
+        return True
+    if age > ERP_CATS_MAX_AGE:
+        return True
+    seen = set((cat.erp.get("items") or {})) | set(cat.erp.get("missing") or ())
+    return any(x["ean"] not in seen for x in cat.items)
+
+
+def erp_cats_from_rows(rows, tree, code_of):
+    """
+    数据库商品行 [{CodArticolo, Categoria, Sottocategoria}] + 分类表（sellout.category_tree）+ {条码: 编号}
+    → {条码: [大类, 中类, 小类]}。和 SELL OUT 一样：小类名写成「中类 - 小类」的拆开，没有「 - 」整个当中类
+    """
+    by_code = {}
+    for r in rows:
+        try:
+            code = str(int(r.get("CodArticolo")))
+        except (TypeError, ValueError):
+            continue
+        c = _num_or_none(r.get("Categoria"))
+        if c is None:
+            continue
+        c = int(c)
+        big = (tree.get("cats") or {}).get(c) or ""
+        if not big:
+            continue
+        sub = _num_or_none(r.get("Sottocategoria"))
+        sx = (tree.get("subs") or {}).get((c, int(sub))) if sub is not None else None
+        by_code[code] = [big, (sx or {}).get("mid") or "", (sx or {}).get("small") or ""]
+    out = {}
+    for e, code in code_of.items():
+        k = str(code).strip()
+        if k.isdigit() and str(int(k)) in by_code:
+            out[e] = list(by_code[str(int(k))])
+    return out
+
+
+def db_categories(db, cat, now=None):
+    """数据库分类（只读）→ {"at", "items": {条码: [大类, 中类, 小类]}, "missing": [查不到的条码]}。按 Cod.Art.，没有的按条码查编号"""
+    import pandas as pd
+    import reorder_service as R
+    import sellout as SL
+    tree = SL.category_tree(db)
+    code_of = {x["ean"]: x["code"] for x in cat.items if x["code"]}
+    miss = [x["ean"] for x in cat.items if not x["code"]]
+    if miss:
+        for e, c in R.codes_from_eans(db, miss).items():
+            code_of[e] = c
+    codes = sorted({int(c) for c in code_of.values() if str(c).strip().isdigit()})
+    rows = []
+    for i in range(0, len(codes), 2000):
+        chunk = codes[i:i + 2000]
+        ph = ", ".join(["%s"] * len(chunk))
+        df = pd.read_sql(f"SELECT CodArticolo, Categoria, Sottocategoria FROM prodotti WHERE CodArticolo IN ({ph})",
+                         db.engine, params=tuple(chunk))
+        rows += R.records(df)
+    items = erp_cats_from_rows(rows, tree, code_of)
+    return {"at": (now or datetime.now()).isoformat(timespec="seconds"), "items": items,
+            "missing": sorted(x["ean"] for x in cat.items if x["ean"] not in items)}
+
+
+def save_erp_cats(root, data):
+    store = store_dir(root)
+    os.makedirs(store, exist_ok=True)
+    p = os.path.join(store, ERP_CATS_FILE)
+    with open(p + ".tmp", "w", encoding="utf-8", newline="") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(p + ".tmp", p)
+    return p
 
 
 def db_codes(db, codes):

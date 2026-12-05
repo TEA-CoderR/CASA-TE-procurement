@@ -689,7 +689,7 @@ class RequestPage:
         cp = getattr(self.win, "grid_db", None)
         if cp is None or getattr(cp, "cat", None) is None:
             QMessageBox.information(self.win, tr("加进 Griglia"),
-                                    tr("程序里还没有 Griglia：先在「Griglia 商品目录」导入一次"))
+                                    tr("程序里还没有 Griglia：先在「DETERSIVO 商品目录」导入一次"))
             return False
         if self._in_griglia(ean):
             return True                      # 已经在程序的 Griglia 里了（别的店先问过）：直接回复
@@ -756,7 +756,7 @@ class RequestPage:
         if listed:
             msg += "\n" + tr("放进清单的箱数改回原来的：{0}", "、".join(PR.store_name(r.get("entityCode")) for r in listed))
         if any(r.get("answerKind") == "griglia" for r in rs):
-            msg += "\n" + tr("加进 Griglia 的商品不会删掉（要删在「Griglia 改动记录」里撤销）。")
+            msg += "\n" + tr("加进 Griglia 的商品不会删掉（要删在「DETERSIVO 改动记录」里撤销）。")
         if QMessageBox.question(self.win, tr("撤销回复"), msg) != QMessageBox.Yes:
             return
         _r, err = BusyDialog.run(self.win, tr("撤销回复"), tr("正在撤销"),

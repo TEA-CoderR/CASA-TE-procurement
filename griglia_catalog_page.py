@@ -31,6 +31,7 @@ STATUS_TIP = {"active": "Griglia 里在用的商品",
               "replaced": "找替代商品时被换掉的原商品"}
 STATUS_TOKEN = {"active": None, "new": "accent", "paused": "warn", "off": "faint", "replaced": "violet"}
 NONE = "（没写）"
+UNCAT = "未分类"                  # = griglia_db.UNCAT（数据库里查不到分类的商品）
 # 表格的列：(固定编号, 表头, 类型)；原表的列 = 100 + 原表列号（默认藏着）
 COLS = [(0, "条码", "txt"), (1, "商品", "txt"), (2, "Cod.Art.", "txt"), (3, "品牌", "txt"),
         (4, "大类", "txt"), (5, "中类", "txt"), (6, "小类", "txt"), (7, "直厂", "txt"), (8, "箱规", "num"),
@@ -49,6 +50,7 @@ def _p(v):
 class _Sig(QObject):
     loaded = Signal(object)
     priced = Signal(object)
+    cats = Signal(object)
 
 
 class _WheelZoom(QObject):
@@ -243,6 +245,8 @@ class GrigliaCatalogPage:
         self.sig = _Sig()
         self.sig.loaded.connect(self._loaded)
         self.sig.priced.connect(self._priced)
+        self.sig.cats.connect(self._cats_done)
+        self._cats_tried = self._cats_running = False
         self.f_status, self.f_cat, self.f_sup = None, (), None     # f_sup = (kind, 名称)
         self.sup_kind = "direct"
         self._rows, self._keys, self._hay = [], [], []
@@ -273,7 +277,7 @@ class GrigliaCatalogPage:
         lay.setContentsMargins(28, 22, 28, 20)
         lay.setSpacing(14)
         tip = tr("Griglia 在程序里管：双击一行或「编辑商品」改，几行一起改用「批量修改」，每一次改动都记在改动记录里、能撤销。每家批发商价格、最低进价、Fornitore 按这周报价自动更新，卖价跟数据库；导出 Excel 带上程序里改的")
-        self.hero = Hero(tr("Griglia 商品目录"), "", tip=tip)
+        self.hero = Hero(tr("DETERSIVO 商品目录"), "", tip=tip)
         self.b_price = button(tr("更新价格"), lambda: self.update_prices(manual=True),
                               tip=tr("按「2 供应商报价」里这周的报价重算每家批发商价格、最低进价、Fornitore，卖价从数据库读"))
         self.b_exp = button(tr("导出 Excel"), self.export, primary=True,
@@ -281,14 +285,16 @@ class GrigliaCatalogPage:
         more, _acts = more_menu([
             (tr("从 Excel 导入"), self.do_import, tr("把现在的 SCHEDA DETERSIVI 读进程序（重新导入会换掉上一次导入的）")),
             (tr("和 Excel 对比"), self.compare, tr("程序里的和「0 Griglia」里现在的 Excel 有什么不一样（过渡期有人还在 Excel 里改）")),
-            (tr("导入检查"), self.show_issues, tr("导入时发现要人看的：两套分类不一样、没有 Cod.Art.、卖价低于进价…")),
+            (tr("导入检查"), self.show_issues, tr("导入时发现要人看的：没有 Cod.Art.、卖价低于进价、条码重复…")),
+            (tr("更新分类"), lambda: self.refresh_cats(manual=True),
+             tr("按 Cod.Art. 从数据库重读每个商品的大类 › 中类 › 小类（和 SELL OUT 一样）")),
             None,
             (tr("打开文件夹"), self.open_dir, None),
         ])
         self.b_add = button(tr("新增商品"), self.add_item, tip=tr("加一个 Griglia 里还没有的商品（扫条码，能从数据库预填）"))
         from erp_widgets import CountButton as _CB
         self.b_batch = _CB(tr("批量修改"), 0)
-        self.b_batch.setToolTip(tr("在表格里按住 Ctrl / Shift 选几行，一起改分类、直厂、品牌、状态…"))
+        self.b_batch.setToolTip(tr("在表格里按住 Ctrl / Shift 选几行，一起改直厂、品牌、状态…"))
         self.b_batch.clicked.connect(self.batch_edit)
         self.b_batch.setEnabled(False)
         for b in (self.b_add, self.b_batch, self.b_price, self.b_exp, more):
@@ -312,8 +318,8 @@ class GrigliaCatalogPage:
         left = Card(margins=(12, 12, 12, 12))
         left.setFixedWidth(232)
         self.left_seg = Seg([("cat", tr("分类")), ("sup", tr("供应商"))], "cat",
-                            tip=tr("分类 = 大类 › 中类 › 小类（原表右边那套 CAT.1 / CAT.2 / CAT.3，空着的用左边那套补）；"
-                                   "供应商 = 直厂（FORNITORI DIRETTO）或这周最便宜的批发商。两样可以叠在一起筛"))
+                            tip=tr("分类 = 数据库（ERP）的大类 › 中类 › 小类，和 SELL OUT 一样；要改分类在 ERP 里改。"
+                                   "数据库里查不到的放「未分类」。供应商 = 直厂（FORNITORI DIRETTO）或这周最便宜的批发商。两样可以叠在一起筛"))
         self.left_seg.changed.connect(self._left_page)
         left.v.addWidget(self.left_seg)
         self.left_stack = QStackedWidget()
@@ -710,11 +716,58 @@ class GrigliaCatalogPage:
             self.ctl.ensure(k)
             self.t.selectRow(k)                       # 详情栏一打开就有东西看
         self._check_conflicts()
-        for p in (getattr(self.win, "grid_hist", None), getattr(self.win, "grid_cats", None)):
-            if p is not None and p.page is not None and p.page.isVisible():
-                p.refresh()
+        p = getattr(self.win, "grid_hist", None)
+        if p is not None and p.page is not None and p.page.isVisible():
+            p.refresh()
         if then_price and self._quotes_newer():
             self.update_prices(manual=False)
+        elif not self._cats_tried:
+            import griglia_db as D
+            if D.erp_cats_stale(cat):
+                self.refresh_cats(manual=False)
+
+    def refresh_cats(self, manual=False):
+        """后台按 Cod.Art. 从数据库读分类（只读），存进同步文件夹，读完重画（顶栏小进度，不挡操作）"""
+        if self.cat is None or self._cats_running:
+            return
+        self._cats_tried = True
+        self._cats_running = True
+        r, cat, settings = self._root(), self.cat, self.settings
+        self._pill(tr("正在从数据库读分类"), 40.0)
+
+        def work():
+            import griglia_db as D
+            import reorder_service as R
+            try:
+                db = R.make_db(settings.get("db") or None)
+                try:
+                    data = D.db_categories(db, cat)
+                finally:
+                    try:
+                        db.engine.dispose()
+                    except Exception:
+                        pass
+                D.save_erp_cats(r, data)
+                self.sig.cats.emit((data, None, manual))
+            except Exception as e:
+                self.sig.cats.emit((None, R.db_error_text(e), manual))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _cats_done(self, payload):
+        data, err, manual = payload
+        self._cats_running = False
+        self._pill(None, 0)
+        if err:
+            msg = err
+            self._log(tr("⚠ Griglia 分类没从数据库读到：{0}", msg))
+            if manual:
+                QMessageBox.warning(self.win, tr("更新分类"), tr("分类没读到：{0}", msg))
+            return
+        n = len(data.get("items") or {})
+        self._log(tr("Griglia 分类已从数据库更新：{0:,} 个商品有分类，{1:,} 个没查到", n, len(data.get("missing") or ())))
+        if manual:
+            self.win.show_toast(tr("分类更新好了：{0:,} 个商品有分类，{1:,} 个未分类", n, len(data.get("missing") or ())))
+        self.reload(then_price=False)
 
     def _update_sub(self):
         cat = self.cat
@@ -761,7 +814,8 @@ class GrigliaCatalogPage:
         """一个商品在表格里的一行：显示的文字、排序用的值、搜索用的字"""
         cat = self.cat
         T = dict(STATUS_TEXT)
-        c1, c2, c3 = (x["cats"] + ["", "", ""])[:3]
+        c1, c2, c3 = cat.ecats(x)
+        c1 = tr(c1) if c1 == UNCAT else c1
         iss = "、".join(tr(dict(_issue_names())[k]) for k in x["issues"] if k not in ("off", "replaced"))
         vals = {0: x["ean"], 1: x["name"], 2: x["code"], 3: x["brand"], 4: c1, 5: c2, 6: c3,
                 7: x.get("direct_short") or x["direct"], 8: x["pack"], 9: x.get("best_short") or "",
@@ -1266,7 +1320,7 @@ class GrigliaCatalogPage:
             elif self.f_status and x["status"] != self.f_status:
                 return True
         if self.f_cat:
-            cs = [(c or NONE) for c in (x["cats"] + ["", "", ""])[:3]]
+            cs = [(c or NONE) for c in self.cat.ecats(x)]
             if cs[:len(self.f_cat)] != list(self.f_cat):
                 return True
         if self.f_sup:
@@ -1316,7 +1370,7 @@ class GrigliaCatalogPage:
             top.setSelected(True)
 
         def add(parent, name, n, path):
-            it = _row(self.tree, parent, name or tr(NONE), n, path, self.ui.T)
+            it = _row(self.tree, parent, tr(name) if name == UNCAT else (name or tr(NONE)), n, path, self.ui.T)
             it.setToolTip(0, " › ".join(tr(p) if p == NONE else p for p in path))
             if path == self.f_cat:
                 it.setSelected(True)
@@ -1829,6 +1883,11 @@ class _Drawer(QScrollArea):
         kw = QWidget()
         kw.setLayout(key)
         self.fv.addWidget(kw)
+        cl = QLabel(" › ".join(c for c in cat.ecats(x) if c))
+        cl.setWordWrap(True)
+        cl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        cl.setToolTip(tr("分类（数据库 ERP 的大类 › 中类 › 小类，和 SELL OUT 一样）；要改在 ERP 里改"))
+        self.fv.addWidget(cl)
         if x["prices"]:
             import griglia_db as D
             pr = QLabel("  ·  ".join(f"{D.short_wholesaler(h)} {_p(v)}" for h, v in sorted(x["prices"].items(), key=lambda kv: kv[1])))
