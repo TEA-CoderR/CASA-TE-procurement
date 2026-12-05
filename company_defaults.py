@@ -4,7 +4,7 @@
 """
 import json
 
-COMPANY_DEFAULTS_VER = 48          # v3.3.54 发布时同步
+COMPANY_DEFAULTS_VER = 49          # v3.3.55 发布时同步
 
 COMPANY_DEFAULTS = json.loads(r'''
 {
@@ -1174,7 +1174,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "list_columns_ver": 1,
   "list_widths": {
    "0": 120,
-   "1": 3506,
+   "1": 3876,
    "2": 134,
    "3": 130,
    "4": 56,
@@ -1622,13 +1622,13 @@ COMPANY_DEFAULTS = json.loads(r'''
   "use_supplier_cycles": true
  },
  "supplier_names": {
+  "(Prezzi)FlliPetrillo_Base_05_12.xlsx": "PETRILLO",
   "(Prezzi)FlliPetrillo_Base_07_11.xls": "petrillo",
   "(Prezzi)FlliPetrillo_Base_17_10.xlsx": "PETRILLO",
-  "(Prezzi)FlliPetrillo_Base_28_11.xlsx": "PETRILLO",
   "Canvass 43 New Grieco(1).xlsx": "NEW GRIECO",
   "Canvass 46 New Grieco.xls": "NEW GRIECO",
   "Canvass 48 New Grieco.xlsx": "NEW GRIECO",
-  "Canvass 49 New Grieco.xlsx": "NEW GRIECO",
+  "Canvass 50 New Grieco.xlsx": "NEW GRIECO",
   "Listino_01 - Offerta.xlsx": "MELONI",
   "Listino_01 - Offerte.xlsx": "MELONI",
   "Listino_01 - Offerte(1).xlsx": "MELONI",
@@ -1804,6 +1804,9 @@ COMPANY_DEFAULTS = json.loads(r'''
   "OldOrdersDialog|下单日期|门店|供应商|金额|现在状态|入库日期|入库|数据库供应商": {
    "5": 85,
    "6": 193
+  },
+  "OrderResyncDialog|供应商|生成日期|去向改了|箱数改了|同步后|要审核": {
+   "4": 326
   },
   "QDialog|条码|商品|箱数|类型|原因 / 原商品|扫码枪": {
    "3": 93,
