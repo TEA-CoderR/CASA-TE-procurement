@@ -6328,6 +6328,13 @@ TRANSLATIONS = {
     '  {0}：{1} 个商品报价里是同一商品的另一个条码，按那个条码比价：{2}': ('  {0}: {1} items quoted under another barcode of the same product, compared with that barcode: {2}', '  {0}: {1} articoli nel listino con un altro codice dello stesso prodotto, confrontati con quello: {2}'),
     '⚠ 同一商品的其他条码没查到（数据库），只按主订单的条码找报价：{0}': ('⚠ Could not read the other barcodes of the same products (database); quotes matched on the main order barcode only: {0}', "⚠ Altri codici degli stessi prodotti non letti (database): listini abbinati solo con il codice dell'ordine principale: {0}"),
     '双击放大': ('Double-click to enlarge', 'Doppio clic per ingrandire'),
+    # 门店申请「换成别的商品」→ 和 Griglia 一样的找替代商品窗口（2026-12-05）
+    '在 Griglia 和这周四家批发商的报价里找名字、品牌、规格最相似的商品。下面输入名称里的词或条码可以搜；选好点「换成这个」，下一步写回复门店的话（发之前还会确认）': ('Finds the items in Griglia and this week\'s four wholesaler quotes most similar by name, brand and size. Type words or a barcode below to search; pick one and click "Use this", then write the reply to the store (you confirm before sending)', 'Trova gli articoli più simili per nome, marca e formato nella Griglia e nei listini dei quattro grossisti di questa settimana. Scrivi parole o un codice qui sotto per cercare; scegline uno e clicca «Usa questo», poi scrivi la risposta al negozio (si conferma prima di inviare)'),
+    '下一步写回复门店的话（该订的商品已经填好），发之前还会确认': ('Next: write the reply to the store (item to order already filled in); you confirm before sending', 'Poi scrivi la risposta al negozio (articolo da ordinare già inserito); si conferma prima di inviare'),
+    '选一个替代商品': ('Pick a substitute', 'Scegli un sostituto'),
+    '在 Griglia 和这周报价里搜…': ('Search Griglia and this week\'s quotes…', 'Cerca in Griglia e nei listini della settimana…'),
+    'Griglia 和这周报价里都没有': ('Not in Griglia or this week\'s quotes', 'Non c\'è né in Griglia né nei listini della settimana'),
+    '打开「找替代商品」（Griglia + 这周四家报价），选好回复门店：以后扫这个条码显示该订的那个': ('Opens "Find substitute" (Griglia + this week\'s four quotes); pick one to reply to the store: scanning this barcode will then show the item to order', 'Apre «Trova sostituto» (Griglia + listini dei quattro grossisti); scegline uno per rispondere al negozio: scansionando questo codice si vedrà l\'articolo da ordinare'),
     '「门店清单」里还没有清单。': ('There are no lists in «Store lists» yet.', 'Non ci sono ancora liste in «Liste negozi».'),
     '这家店的清单里没有这个商品：{0}': ("This item is not in this store's list: {0}", 'Questo articolo non è nella lista del negozio: {0}'),
     '箱数不能是负的': ('The number of boxes cannot be negative', 'Il numero di colli non può essere negativo'),
