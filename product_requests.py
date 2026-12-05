@@ -208,8 +208,9 @@ class Finder:
         for e, x in gi.items():
             n = str((x or {}).get("name") or "").strip()
             if e and n and e not in cands:
-                cands[e] = {"ean": e, "name": n, "names": [n], "score": 0.0, "n": 0, "best": None, "best_sup": "",
-                            "pack": (x or {}).get("pack"), "prices": {}, "in_grid": True}
+                cands[e] = {"ean": e, "name": n, "names": [n], "score": 0.0, "size_from": "", "size_to": "", "n": 0,
+                            "best": None, "best_sup": "", "pack": (x or {}).get("pack"), "prices": {}, "fresh": False,
+                            "in_grid": True}
         self.by_ean = cands
         self.cands = list(cands.values())
         self.idf = GR._Idf([n for c in self.cands for n in c["names"]])

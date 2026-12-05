@@ -274,13 +274,16 @@ class _CandDelegate(QStyledItemDelegate):
             parts.append((size, T("accent") if changed else T("muted")))
         if d.get("in_grid"):
             parts.insert(0, (tr("Griglia 里已有"), T("warn")))
-        parts.append((tr("{0} 家", d["n"]), T("muted")))
         vs = idx.data(VSUP)
-        if vs and vs in (d.get("prices") or {}):           # 按批发商看：写这家的价格（最便宜是别家时标出来）
-            pv = d["prices"][vs]
-            parts.append((_money(pv) + " · " + str(vs), T("text") if vs == d.get("best_sup") else T("muted")))
+        if not d.get("n"):                                  # 门店申请里：Griglia 里有、这周批发商都没有的
+            parts.append((tr("这周批发商都没有"), T("muted")))
         else:
-            parts.append((_money(d["best"]) + " · " + str(d["best_sup"]), T("muted")))
+            parts.append((tr("{0} 家", d["n"]), T("muted")))
+            if vs and vs in (d.get("prices") or {}):        # 按批发商看：写这家的价格（最便宜是别家时标出来）
+                pv = d["prices"][vs]
+                parts.append((_money(pv) + " · " + str(vs), T("text") if vs == d.get("best_sup") else T("muted")))
+            else:
+                parts.append((_money(d["best"]) + " · " + str(d["best_sup"]), T("muted")))
         parts.append((d["ean"], T("faint")))
         for k, (t, col) in enumerate(parts):
             if k:
@@ -455,10 +458,17 @@ class _Card(QFrame):
 
 
 class ReplaceDialog(QDialog):
-    def __init__(self, parent, settings, grid, sugg, pool):
+    def __init__(self, parent, settings, grid, sugg, pool, pick=False):
+        """
+        pick=True（2026-12-05 门店申请「换成别的商品」，用户：要和 Griglia 统计里的找替代商品一模一样）：
+        只有一个原商品（门店问的），不显示左边表格；右边原商品 → 替代成两张卡 + 候选（Griglia + 这周报价）照旧，
+        底下「换成这个」= 选好的放进 self.picked 关窗口（回复门店那一步由门店申请页做），不改 Griglia 文件
+        """
         super().__init__(parent)
         import griglia_replace as GR
         self.GR = GR
+        self.pick = pick
+        self.picked = None
         self.settings, self.grid, self.rows, self.pool = settings, grid, sugg, pool
         self.result_info = None
         self.choice = {i: (r["cands"][0] if r["cands"] else None) for i, r in enumerate(sugg)}
@@ -644,12 +654,30 @@ class ReplaceDialog(QDialog):
         foot.addWidget(self.b_add)
         lay.addLayout(foot)
         self.resize(1320, 780)
+        if pick:
+            self._pick_mode(title, sub, foot)
         from erp_widgets import fit_to_screen
         fit_to_screen(self)
         self.ctl.set_sort(F["score"], desc=True)
         self.ctl.render()
         if self.rows:
             self.t.selectRow(0)
+        self._update_foot()
+
+    def _pick_mode(self, title, sub, foot):
+        """门店申请用：藏起左边表格、搜索、勾选按钮；底下只有「关闭」「换成这个」"""
+        title.setToolTip(tr("在 Griglia 和这周四家批发商的报价里找名字、品牌、规格最相似的商品。"
+                            "下面输入名称里的词或条码可以搜；选好点「换成这个」，下一步写回复门店的话（发之前还会确认）"))
+        for w in (sub, self.search, self.show_cb, self.count, self.t):
+            w.hide()
+        for k in range(foot.count()):
+            w = foot.itemAt(k).widget()
+            if isinstance(w, QPushButton) and w is not self.b_add and w.text() != tr("关闭"):
+                w.hide()
+        self.b_add.setToolTip(tr("下一步写回复门店的话（该订的商品已经填好），发之前还会确认"))
+        self.resize(720, 760)
+        from erp_widgets import fit_to_screen
+        fit_to_screen(self)
         self._update_foot()
 
     def eventFilter(self, obj, ev):
@@ -800,6 +828,13 @@ class ReplaceDialog(QDialog):
         self._update_foot()
 
     def _update_foot(self):
+        if self.pick:
+            c = self.choice.get(0)
+            self.b_add.setText(tr("换成这个"))
+            self.b_add.set_count(None)
+            self.b_add.setEnabled(bool(c))
+            self.status.setText(tr("选一个替代商品") if not c else "")
+            return
         n = len(self.checked)
         self.b_add.setText(tr("替换进 Griglia"))
         self.b_add.set_count(n)
@@ -858,7 +893,10 @@ class ReplaceDialog(QDialog):
         parts.append(f"<span style='color:{T(tone(v))}; font-weight:700'>{tr('相似度')} {v}%</span>")
         if ch.get("fresh"):
             parts.append(f"<span style='color:{T('info')}'>{tr('这周新上架的')}</span>")
-        if ch.get("in_grid"):
+        if self.pick:
+            parts.append(f"<span style='color:{T('muted') if ch.get('in_grid') else T('warn')}; font-weight:600'>"
+                         f"{tr('在 Griglia') if ch.get('in_grid') else tr('不在 Griglia')}</span>")
+        elif ch.get("in_grid"):
             parts.append(f"<span style='color:{T('warn')}; font-weight:600'>{tr('Griglia 里已有 · 只把旧行移到最下面')}</span>")
         self.sum.setText(f"&nbsp;&nbsp;<span style='color:{T('faint')}'>·</span>&nbsp;&nbsp;".join(parts))
 
@@ -885,7 +923,8 @@ class ReplaceDialog(QDialog):
                     others = 0                           # 全是别的品牌：不用分组
             self.cap.setText(tr("搜到 {0} 个", len(cands)))
             if not cands:
-                it = QListWidgetItem(tr("这个品牌里没有，点掉品牌再搜") if must else tr("这周报价里没有"))
+                it = QListWidgetItem(tr("这个品牌里没有，点掉品牌再搜") if must else
+                                     tr("Griglia 和这周报价里都没有") if self.pick else tr("这周报价里没有"))
                 it.setFlags(Qt.NoItemFlags)
                 self.cands.addItem(it)
                 return
@@ -914,7 +953,8 @@ class ReplaceDialog(QDialog):
             it.setData(SEGS, self.GR.diff_tokens(c["name"], old.get("name") or ""))
             it.setData(VSUP, self._sup)
             it.setToolTip("\n".join(c.get("names") or [c["name"]])
-                          + ("\n\n" + tr("Griglia 里已经有这个商品：选它 = 旧的那行移到最下面划线，不再加新行") if c.get("in_grid") else ""))
+                          + ("\n\n" + tr("Griglia 里已经有这个商品：选它 = 旧的那行移到最下面划线，不再加新行")
+                             if c.get("in_grid") and not self.pick else ""))
             self.cands.addItem(it)
             if cur and cur["ean"] == c["ean"]:
                 self.cands.setCurrentItem(it)
@@ -926,7 +966,8 @@ class ReplaceDialog(QDialog):
         b = self._brand
         self.brand_btn.setVisible(bool(b))
         on = bool(b) and self.brand_btn.isChecked()
-        self.q.setPlaceholderText(tr("在 {0} 里搜…", b[0]) if on else tr("在这周报价里搜…"))
+        self.q.setPlaceholderText(tr("在 {0} 里搜…", b[0]) if on else
+                                  tr("在 Griglia 和这周报价里搜…") if self.pick else tr("在这周报价里搜…"))
         if b:
             self.brand_btn.setText(tr("只看 {0}", b[0]))
 
@@ -974,6 +1015,11 @@ class ReplaceDialog(QDialog):
 
     # ------------------------------------------------------------ 写进 Griglia
     def _add(self):
+        if self.pick:                            # 门店申请：只把选好的交回去
+            self.picked = self.choice.get(0)
+            if self.picked:
+                self.accept()
+            return
         import os
         import commands as CMD
         from erp_widgets import BusyDialog, excel_call
