@@ -316,7 +316,7 @@ class GrigliaCatalogPage:
         bh.setSpacing(14)
         # 左边：分类 / 供应商（切换，一次一样，整列高度给它）
         left = Card(margins=(12, 12, 12, 12))
-        left.setFixedWidth(232)
+        left.setFixedWidth(260)                     # ERP 大类名长（DETERSIVI E CURACASA）；全名在鼠标提示里
         self.left_seg = Seg([("cat", tr("分类")), ("sup", tr("供应商"))], "cat",
                             tip=tr("分类 = 数据库（ERP）的大类 › 中类 › 小类，和 SELL OUT 一样；要改分类在 ERP 里改。"
                                    "数据库里查不到的放「未分类」。供应商 = 直厂（FORNITORI DIRETTO）或这周最便宜的批发商。两样可以叠在一起筛"))
@@ -1376,7 +1376,8 @@ class GrigliaCatalogPage:
                 it.setSelected(True)
             return it
 
-        order = sorted(tree.items(), key=lambda kv: (kv[0] == "", -sum(sum(c.values()) for c in kv[1].values()), kv[0]))
+        order = sorted(tree.items(), key=lambda kv: (kv[0] in ("", UNCAT), -sum(sum(c.values()) for c in kv[1].values()),
+                                                     kv[0]))                 # 「未分类」放最下面
         for c1, mids in order:
             n1 = sum(sum(c.values()) for c in mids.values())
             p1 = add(None, c1, n1, (c1 or NONE,))
