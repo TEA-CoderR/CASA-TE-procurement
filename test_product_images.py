@@ -233,3 +233,45 @@ def test_excel_image_formula_falls_back_to_backup():
     assert PI.image_formula("8002910029470", None, 40, backup=None) == \
         'IFERROR(_xlfn.IMAGE("https://img.casaete.top/prodotti/8002910029470/01.webp","",3,40,40),"")'
     assert "scheda" in PI.image_formula("8002910029470")             # 默认跟着设置（默认开）
+
+
+def test_server_update_clears_missing(tmp_path):
+    """服务器更新了（版本文件变了）：「没有图」作废、界面收到重画通知；没变化不动；问不到不动"""
+    assert PI.version_url(PI.DEFAULT_URL) == "https://img.casaete.top/prodotti/_version.txt"
+    assert PI.version_url(PI.BACKUP_URL) == "https://img.casaete.top/scheda/_version.txt"
+    assert PI.version_url("") is None
+    st = PI.ImageStore(str(tmp_path), enabled=True, backup_url=PI.BACKUP_URL)
+
+    class R:
+        def __init__(self, code, text=""):
+            self.status_code, self.text = code, text
+    vers = {"prodotti": "1", "scheda": "1"}
+
+    def get(u):
+        return R(200, vers["prodotti" if "/prodotti/" in u else "scheda"])
+    got = []
+    st.ready.connect(got.append)
+    st.check_server(get)                                       # 第一次：记下版本
+    open(st._miss("8006330010155"), "w").close()               # 一天内不再问的「没有图」
+    st._failed.add("8006330010155")
+    assert st.known_missing("8006330010155")
+    assert not st.check_server(get)                            # 没变：不动
+    assert st.known_missing("8006330010155")
+    vers["scheda"] = "2"                                       # 传了一批采购表图片上去
+    assert st.check_server(get)
+    assert not st.known_missing("8006330010155") and "8006330010155" not in st._failed
+    assert "8006330010155" in got                              # 表格那一格重画 → 重新取
+    assert not st.check_server(lambda u: R(403))               # 服务器拒绝：看不出来，不动
+    open(st._miss("8006330010156"), "w").close()
+    assert not st.check_server(lambda u: (_ for _ in ()).throw(OSError("offline")))
+    assert st.known_missing("8006330010156")
+
+
+def test_no_version_files_keeps_old_behaviour(tmp_path):
+    st = PI.ImageStore(str(tmp_path), enabled=True, backup_url=PI.BACKUP_URL)
+
+    class R:
+        status_code, text = 404, ""
+    open(st._miss("8006330010667"), "w").close()
+    assert not st.check_server(lambda u: R())                  # 老服务器还没有版本文件：照旧
+    assert st.known_missing("8006330010667")

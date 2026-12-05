@@ -17,6 +17,13 @@
   · 用着备用图的商品，每天（MISS_DAYS）回主地址再问一次（记在 <条码>.bchk 的修改时间），
     主图传上去以后自动换成主图、删掉备用图，不会让备用图长期占位；
   · 主地址被拒绝 / 限流 / 网络出错（不是 404）时不去取备用图，下次打开再试主图。
+
+服务器更新了马上重新问（2026-12-02 用户「图传上去了，程序里还是没图，彻底解决」）：
+  以前「没有图」记一天（<条码>.none），这一天里图传上服务器了也不会再问，表格里一直空着。
+  现在图片服务器每次更新（CasaTeCopy 的 apply.sh）都会改 prodotti/_version.txt、scheda/_version.txt；
+  程序用到图片时去看一眼（之后每 VERSION_MIN 分钟一次，很小的文件），和上次不一样 = 服务器上有新图：
+  所有「没有图」的记号作废、用着备用图的回主地址再问，表格里空着的格子马上重新取。
+  看不到版本文件（老服务器 / 网络问题）时照旧按一天过期。
 """
 import os
 import time
@@ -32,6 +39,8 @@ BACKUP_URL = "https://img.casaete.top/scheda/{ean}/01.webp"      # 主图取不�
 MEM_MB = 60               # 内存里缓存的小图最多多少 MB
 MISS_DAYS = 1          # 服务器上没有图（404）：一天以后再问一次（图会陆续传上去）
 MISS_VER = 2           # 2026-10-31：以前把 403（服务器拒绝 / 限流）也记成「没有图」7 天，作废一次重新问
+VERSION_FILE = "_version.txt"   # 图片服务器每次更新都会改的小文件（在 prodotti/、scheda/ 下面）
+VERSION_MIN = 10       # 程序开着时多少分钟看一次服务器有没有更新
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/124.0 Safari/537.36 CasaTe-Procurement")
 PREVIEW = 600          # 点详情栏的图放大看：最大多少
@@ -65,6 +74,13 @@ def candidates(ean):
     if len(e) < 13:
         out.append(e.zfill(13))
     return out
+
+
+def version_url(tmpl):
+    """图片地址模板 → 同一个文件夹下的版本文件：…/prodotti/{ean}/01.webp → …/prodotti/_version.txt"""
+    if not tmpl or "{ean}" not in tmpl:
+        return None
+    return tmpl.split("{ean}")[0] + VERSION_FILE
 
 
 def backup_url(settings=None):
@@ -143,6 +159,7 @@ class ImageStore(QObject):
         self._mem = {}             # (条码, 尺寸) → QPixmap
         self._mem_bytes = 0
         self._session = None
+        self._watching = False     # 看服务器版本的后台线程开了没有（第一次要图的时候才开）
 
     def _clear_old_misses(self):
         """旧版本记下的「没有图」作废一次（有的其实是服务器临时拒绝，不是真没有）"""
@@ -302,10 +319,95 @@ class ImageStore(QObject):
         self.request(e)
         return None
 
+    # ---------- 服务器更新了：作废「没有图」的记号 ----------
+    def _ver_file(self):
+        return os.path.join(self.dir, ".server_ver")
+
+    def server_versions(self, get=None):
+        """主图、备用图两个文件夹的版本文件内容（没有这个文件 = ""）；问不到（拒绝 / 网络出错）返回 None"""
+        import requests
+        get = get or (lambda u: requests.get(u, params={"t": int(time.time())}, timeout=6,
+                                             headers={"User-Agent": UA, "Cache-Control": "no-cache"}))
+        out = []
+        for tmpl in (self.url, self.backup_url):
+            u = version_url(tmpl)
+            if not u:
+                out.append("")
+                continue
+            try:
+                r = get(u)
+            except Exception:
+                return None
+            if r.status_code == 200:
+                out.append((r.text or "").strip()[:200])
+            elif r.status_code == 404:
+                out.append("")
+            else:
+                return None
+        return "|".join(out)
+
+    def check_server(self, get=None):
+        """服务器版本和上次记下的不一样 → 作废「没有图」，返回 True"""
+        cur = self.server_versions(get)
+        if cur is None:
+            return False
+        try:
+            with open(self._ver_file(), encoding="utf-8") as f:
+                old = f.read()
+        except OSError:
+            old = None
+        if old == cur:
+            return False
+        try:
+            with open(self._ver_file(), "w", encoding="utf-8") as f:
+                f.write(cur)
+        except OSError:
+            pass
+        if old is None and not cur.strip("|"):
+            return False                   # 服务器还没有版本文件、以前也没记过：没法比，照旧按一天过期
+        self.forget_missing()
+        return True
+
+    def forget_missing(self):
+        """所有「没有图」作废、用备用图的回主地址再问；空着的格子和备用图的格子通知界面重画（重画时会重新取）"""
+        again = set()
+        try:
+            for f in os.listdir(self.dir):
+                if f.endswith(".none") or f.endswith(".bchk"):
+                    _remove(os.path.join(self.dir, f))
+                    again.add(f.rsplit(".", 1)[0])
+                elif ".b." in f:
+                    again.add(f.split(".", 1)[0])
+        except OSError:
+            pass
+        with self._lock:
+            again |= self._failed
+            self._failed.clear()
+            self._rechecked.clear()
+            self._mem.clear()
+            self._mem_bytes = 0
+        for e in again:
+            self.ready.emit(e)
+
+    def _watch_server(self):
+        while True:
+            try:
+                self.check_server()
+            except Exception:
+                pass
+            time.sleep(VERSION_MIN * 60)
+
+    def _start_watch(self):
+        if self._watching:
+            return
+        self._watching = True
+        threading.Thread(target=self._watch_server, name="img-version", daemon=True).start()
+
     def request(self, ean):
         e = norm_ean(ean)
         if not e or not self.enabled or e in self._failed or e in self._pending:
             return
+        self._start_watch()
         if self.has_cached(e):
             return
         if self.known_missing(e):
