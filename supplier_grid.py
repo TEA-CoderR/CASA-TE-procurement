@@ -373,7 +373,14 @@ def read_all(srcs, progress=None, cancel=None):
         sups.append(s)
     if progress:
         progress(n, n, "")
-    # 两家供应商都有的条码
+    _mark_multi(sups)
+    return {"suppliers": sups, "issues": issues, "files": n}
+
+
+def _mark_multi(sups):
+    """两家供应商都有的条码：每一行标「两家供应商都有」（先去掉以前标的）"""
+    for s in sups:
+        s["issues"] = [x for x in s.get("issues") or [] if x.get("kind") != "multi"]
     where = defaultdict(set)
     for s in sups:
         for it in s["items"]:
@@ -386,7 +393,6 @@ def read_all(srcs, progress=None, cancel=None):
             if e and len(where[e]) > 1:
                 s["issues"].append({"kind": "multi", "k": it["k"], "ean": it["ean"], "desc": it["desc"],
                                     "text": "也在 %s" % "、".join(sorted(where[e] - {s["name"]}))})
-    return {"suppliers": sups, "issues": issues, "files": n}
 
 
 def save_import(settings_or_store, snap, pc=None, usr=None, now=None):
@@ -1042,3 +1048,118 @@ def pricelist_changes(book, sid, rows, take_pack=True):
                                "desc": x.get("desc") or "", "pack": x.get("new_pack") or None,
                                "price": x.get("new_price")}))
     return changes, adds
+
+
+# ================================================================== 第 3 步：写回 SCHEDA（2026-12-05）
+# 用户 12-04 定：写回要点「更新 SCHEDA」才写。一次写一家供应商：程序里改过的商品，在它的每一页（门店页 + 汇总页 / GRIGLIA 几页）
+# 把品名 / 条码 / Cod.Art. / 货号 / 箱规 / 件价那一格改成程序里的值。只改值，不改格式；是公式的格子不动（跟着别的格子变，
+# 或者要人手改）；格子现在的值和导入时不一样（导入以后有人在 Excel 里改过）也不动，列出来。新加的商品、供应商资料先不写。
+# 真正写由 commands.scheda_writeback 做（Excel 打开临时副本 → 逐格核对 → 原文件没被动过才放回 + 备份）。
+WRITE_FIELDS = ("desc", "ean", "code", "sup_code", "pack", "price")
+
+
+def _cell_now(v):
+    """Excel 格子里现在的值 → 和程序里的值比的样子（条码 / 编号去掉 .0）"""
+    if isinstance(v, float) and v == int(v):
+        return int(v)
+    return v
+
+
+def _same_cell(f, cell, val):
+    """格子现在的值算不算等于 val（导入时的值）：数字按数字比，文字去空格；条码 / 编号按文字比"""
+    if f in NUM_FIELDS:
+        a = _num(cell)
+        b = val if isinstance(val, (int, float)) else _num(val)
+        if a is None or b is None:
+            return (a is None or a == 0) and (b is None or b == 0)
+        return abs(a - b) < 5e-5
+    if f == "desc":
+        return _clean_desc(cell) == _clean_desc(val)
+    return _txt(_cell_now(cell)) == _txt(val)
+
+
+def _write_value(f, v):
+    """写进 Excel 的值：箱规 / 件价写数字；条码 / 编号是纯数字的写数字（和原表一样，Excel 里常见是数字格），其余写文字"""
+    if f in NUM_FIELDS:
+        return v
+    return v if v is not None else ""
+
+
+def plan_writeback(book, sid, path=None):
+    """
+    这家供应商要写回的格子 → {"file", "writes": [{sheet, row, col, addr, f, head, k, desc, old, new}],
+    "skipped": [{sheet, addr, f, k, desc, why, old, new, now}], "adds": [还没写的新商品], "sup": [供应商资料的改动]}。
+    只读文件（openpyxl，读公式）。path 不给 = SCHEDA 原件（导入时记的路径）
+    """
+    from openpyxl import load_workbook
+    from openpyxl.utils import get_column_letter
+    s = book.by_id[sid]
+    path = path or s["path"]
+    heads = {t: (h, c) for t, (h, c) in (s.get("header") or {}).items()}
+    todo = [it for it in s["items"] if it.get("orig")]
+    out = {"file": path, "writes": [], "skipped": [], "adds": [it for it in s["items"] if it.get("added")],
+           "sup": [[k, o, dict(s.get("anagrafica") or []).get(k)] for k, o in (s.get("ana_orig") or {}).items()]}
+    if not todo:
+        return out
+    wb = load_workbook(path, data_only=False)
+    try:
+        head_txt = {}
+        for t, (h, cols) in heads.items():
+            if t in wb.sheetnames:
+                head_txt[t] = {f: _txt(wb[t].cell(h, c).value) for f, c in cols.items()}
+        for it in todo:
+            for t, r in sorted((it.get("rows") or {}).items()):
+                if t not in heads or t not in wb.sheetnames:
+                    continue
+                ws = wb[t]
+                h, cols = heads[t]
+                # 这一行还是不是这个商品（导入以后有人插 / 删过行）：条码 / 编号 / 货号要和导入时一样
+                ids = [(f, it["orig"].get(f, it.get(f))) for f in ("ean", "code", "sup_code") if cols.get(f)]
+                moved = [f for f, v in ids if v and not _same_cell(f, ws.cell(r, cols[f]).value, v)]
+                for f, old in it["orig"].items():
+                    c = cols.get(f)
+                    base = {"sheet": t, "row": r, "f": f, "k": it["k"], "desc": it.get("desc") or "",
+                            "old": old, "new": it.get(f)}
+                    if not c:
+                        out["skipped"].append(dict(base, addr="", why="这一页没有这一列"))
+                        continue
+                    addr = "%s%d" % (get_column_letter(c), r)
+                    cell = ws.cell(r, c).value
+                    base.update(addr=addr, col=c, now=cell)
+                    if moved:
+                        out["skipped"].append(dict(base, why="第 %d 行已经不是这个商品了（导入以后插过 / 删过行），先重新导入" % r))
+                    elif isinstance(cell, str) and cell.startswith("="):
+                        out["skipped"].append(dict(base, why="这一格是公式（%s），程序不改，请手改或改它引用的格子" % cell[:40]))
+                    elif not _same_cell(f, cell, old):
+                        out["skipped"].append(dict(base, why="这一格现在是 %s，不是导入时的 %s（导入以后在 Excel 里改过，"
+                                                             "或者这一页本来就和别的页不一样），程序不覆盖"
+                                                             % (_txt(_cell_now(cell)) or "空", _txt(old) or "空")))
+                    else:
+                        v = _write_value(f, it.get(f))
+                        if f in ("ean", "code") and isinstance(cell, (int, float)) and str(v).isdigit():
+                            v = int(v)                         # 原来是数字格：还写数字
+                        out["writes"].append(dict(base, head=head_txt.get(t, {}).get(f) or FIELD_TEXT.get(f, f), value=v))
+    finally:
+        wb.close()
+    return out
+
+
+def reimport_one(store, sid, path=None, pc=None, usr=None, now=None):
+    """写回以后：只重读这一家的 SCHEDA，换进最近一次导入、存成新的一份导入（别的供应商照旧）；返回新的 import 记录"""
+    ev = current_import(store)
+    if not ev:
+        raise ValueError("还没导入过")
+    snap = load_base(store, ev)
+    sups = snap.get("suppliers") or []
+    i = next((n for n, x in enumerate(sups) if x["id"] == sid), None)
+    if i is None:
+        raise ValueError("导入的数据里没有这家供应商")
+    old = sups[i]
+    new = read_scheda(path or old["path"], old["kind"], old.get("day") or "")
+    if new["id"] != sid:
+        raise ValueError("重读出来不是同一家供应商（%s）" % new["name"])
+    sups[i] = new
+    _mark_multi(sups)
+    snap.pop("format", None)
+    snap.pop("t", None)
+    return save_import(store, snap, pc=pc, usr=usr, now=now)
