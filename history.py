@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 
 from settings import app_dir
 
-HISTORY_DIR = os.path.join(app_dir(), "history")
+HISTORY_DIR = os.environ.get("CASATE_HISTORY_DIR") or os.path.join(app_dir(), "history")   # 演练窗口用副本里的（2026-12-05）
 INDEX_PATH = os.path.join(HISTORY_DIR, "index.json")
 KEEP_OPTIONS = [(180, "半年"), (365, "一年"), (0, "永久保留")]
 DEFAULT_KEEP_DAYS = 180
