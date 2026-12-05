@@ -5995,6 +5995,9 @@ TRANSLATIONS = {
     '保存后按 Cod.Art. 从数据库读': ('Read from the database by Cod.Art. after saving', 'Letta dal database per Cod.Art. dopo il salvataggio'),
     '程序里还没有 Griglia：先在「DETERSIVO 商品目录」导入一次': ('No Griglia in the program yet: import it once in "DETERSIVO catalogue" first', 'Nessuna Griglia nel programma: importala prima in «Catalogo DETERSIVO»'),
     '加进 Griglia 的商品不会删掉（要删在「DETERSIVO 改动记录」里撤销）。': ('Products added to the Griglia are not removed (undo them in "DETERSIVO change log").', 'I prodotti aggiunti alla Griglia non vengono rimossi (annullali in «Registro modifiche DETERSIVO»).'),
+    '商品目录': ('Catalogue', 'Catalogo'),
+    '统计': ('Statistics', 'Statistiche'),
+    '品牌供应商': ('Brand suppliers', 'Fornitori di marca'),
     # ==== A 新加的翻译写在这一行上面 ====
     # 2026-11-28 B：DETERSIVO 门店订货明细、修改分配显示供应商名称
     '门店订货明细': ('Store order detail', 'Dettaglio ordine PDV'),
