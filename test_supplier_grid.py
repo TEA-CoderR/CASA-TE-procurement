@@ -268,6 +268,7 @@ def test_pricelist_read_and_match(tmp_path):
     ws.append(["A-2", "SAPONE 500ML", "8001234567901", 24, 0.8])          # 降价（同一条码两行：按货号认）
     ws.append(["A-3", "SAPONE X3", "8001234567901", 6, 2.4])              # 箱规变了
     ws.append(["A-9", "NUOVO", "8001234567949", 10, 3.0])                 # 新商品
+    ws.append(["A-5", "SPUGNA", "8001234567918", None, 0.01004])          # 只是小数位数不一样：算一样
     ws.append(["DETERGENZA"])                                             # 分类标题：跳过
     p = str(tmp_path / "listino.xlsx")
     wb.save(p)
@@ -282,7 +283,8 @@ def test_pricelist_read_and_match(tmp_path):
     assert [x["it"]["desc"] for x in kinds["down"]] == ["SAPONE 500ML"]
     assert [x["it"]["desc"] for x in kinds["pack"]] == ["SAPONE 500ML X3"]
     assert [x["desc"] for x in kinds["new"]] == ["NUOVO"]
-    assert sorted(x["desc"] for x in kinds["missing"]) == ["ESPOSITORE DA BANCO", "SPUGNA"]
+    assert [x["desc"] for x in kinds["missing"]] == ["ESPOSITORE DA BANCO"]
+    assert [x["it"]["desc"] for x in kinds["same"]] == ["SPUGNA"]
     changes, adds = SG.pricelist_changes(book, sid, res)
     assert sorted((it["desc"], f, v) for it, f, v in changes) == [
         ("DETERSIVO 1L", "price", 1.6), ("SAPONE 500ML", "price", 0.8), ("SAPONE 500ML X3", "pack", 6)]

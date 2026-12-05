@@ -1010,7 +1010,7 @@ def match_pricelist(book, sid, pl, cols=None, box_price=False, discount=0.0):
         it = cand[0]
         hit.add(id(it))
         op, ok = it.get("price"), it.get("pack")
-        if p and op and not same(p, op):
+        if p and op and abs(p - op) > 1.5e-4:          # 价目表的价格取 4 位小数：1.91835 → 1.9183 不算降价
             kind = "up" if p > op else "down"
         elif pack and ok and not same(pack, ok):
             kind = "pack"
@@ -1033,7 +1033,7 @@ def pricelist_changes(book, sid, rows, take_pack=True):
     for x in rows:
         it = x.get("it")
         if x["kind"] in ("up", "down", "pack", "same") and it is not None:
-            if x.get("new_price") and not same(x["new_price"], it.get("price")):
+            if x.get("new_price") and abs(x["new_price"] - (it.get("price") or 0)) > 1.5e-4:
                 changes.append((it, "price", x["new_price"]))
             if take_pack and x.get("new_pack") and not same(x["new_pack"], it.get("pack")):
                 changes.append((it, "pack", x["new_pack"]))
