@@ -347,8 +347,9 @@ def deter_check_lines(ctx, args):
     moves, _nf = DF.transfer_plan(ctx["settings"], rows, meta)
     mi, _mo = DF.move_maps(moves)
     if show == "review":
-        xs = [x for x in xs if x.get("verdict") not in ("same",) or not x.get("in_quote") or x.get("stock_report")
-              or x.get("protect") or x.get("deter_missing")]
+        xs = [x for x in xs if (x.get("fbox") or 0) != (x.get("lbox") or 0)                 # 程序改了门店清单的箱数
+              or ((x.get("fbox") or 0) > 0 and not x.get("in_quote"))                        # 要订但几家都没报价
+              or x.get("stock_report") or x.get("deter_missing") or x.get("in_db") is False]
     elif show == "order":
         xs = [x for x in xs if (x.get("fbox") or 0) > 0]
     elif show == "noquote":
@@ -573,7 +574,13 @@ def deter_send_prepare(ctx, args):
     st = C.tracking_store(ctx["settings"])
     mails = []
     for oid in ids:
-        d = C.order_mail_draft(ctx["settings"], st, oid, fetch_body=True)
+        try:
+            d = C.order_mail_draft(ctx["settings"], st, oid, fetch_body=True)
+        except Exception as e:                       # 一封准备不了不影响别的（例如这台电脑没设邮箱）
+            mails.append({"ids": [oid], "supplier": (st.orders.get(oid) or {}).get("supplier"), "from": None, "to": [],
+                          "cc": [], "subject": "", "body": "", "files": [], "problem": f"邮件准备不了：{e}",
+                          "stores": None, "amount": (st.orders.get(oid) or {}).get("amount"), "sent_before": None})
+            continue
         to = args.get("to") or d.get("to") or []
         cc = args.get("cc") if args.get("cc") is not None else (d.get("cc") or [])
         to = [to] if isinstance(to, str) else list(to)

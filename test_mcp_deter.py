@@ -166,3 +166,15 @@ def test_job_runs_in_background_and_reports(tmp_path):
     v = MD.start_job(ctx, "y", lambda log: 1 / 0, wait=5)
     assert v["状态"] == "出错" and "ZeroDivisionError" in v["出错"]
     assert MD.deter_job(ctx, {"job": "x-1", "wait": 0})["状态"] == "完成"
+
+
+def test_send_prepare_reports_mail_problem_instead_of_failing(tmp_path, monkeypatch):
+    import commands as C
+    ctx = _ctx(tmp_path, monkeypatch)
+    MD.deter_test_start(ctx, {})
+
+    def boom(*a, **k):
+        raise RuntimeError("还没设置邮箱")
+    monkeypatch.setattr(C, "order_mail_draft", boom)
+    r = MD.deter_send_prepare(ctx, {"order_ids": ["x"], "buyer": "Lucas"})
+    assert "演练：不会发" in r and "还没设置邮箱" in r["邮件"][0]["不能发"]
