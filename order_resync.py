@@ -329,13 +329,27 @@ def _groups(dest, lines):
 
 # ===================================================================== 订单跟踪
 def _orders(st, m):
-    """这次生成的单（待登记 id 按 来源 | 生成那天 | 门店 | 供应商 算）→ {去向键: (单号, 单 或 None)}"""
+    """
+    这次生成的单 → {去向键: (单号, 单 或 None, 门店代码)}。先按待登记 id（来源 | 生成那天 | 门店 | 供应商）找；
+    找不到再按订单文件名 + 门店 + 供应商找（2026-12-04 ZAMBETTI S.CONCORDIO：待登记和 PIANO 里手填的那行合并了，
+    单号换成了 Excel 那张 → 以前找不到，同步会多建一张重复的待登记）
+    """
     import order_tracking as OT
+    names = {os.path.basename(n).lower() for n in (m.get("files") or {}).values() if n != m["files"].get("summary")}
     out = {}
     for key in list(S.STORE_SHEETS) + [S.BMS]:
         store = OT.store_code(S.STORE_SHEETS[key]) if key in S.STORE_SHEETS else OT.store_code(S.BMS)
         oid = OT.draft_id(m.get("source") or SOURCE, m["day"], store, m["supplier"])
-        out[key] = (oid, st.orders.get(oid), store)
+        o = st.orders.get(oid)
+        if o is None or o.get("state") == "cancel":
+            hit = next(((k, x) for k, x in st.orders.items()
+                        if str(x.get("store") or "") == store and x.get("state") != "cancel"
+                        and os.path.basename(str(x.get("file") or "").replace("\\", "/")).lower() in names), None)
+            # 文件名里已经有供应商（Ordine_供应商_门店_日月.xlsx）：文件名 + 门店对上就算；供应商写法可能不一样
+            # （PIANO 里写「ZAMBETTI」，程序里是「F.LLI ZAMBETTI SRL」）
+            if hit:
+                oid, o = hit
+        out[key] = (oid, o, store)
     return out
 
 
@@ -363,7 +377,21 @@ def sent_changed(res, st):
         return []
     orders = _orders(st, res["meta"])
     keys = {S.BMS if res["dest"].get(c["sid"]) == DEST_BMS else c["sid"] for c in res["cells"]}
-    return [k for k in keys if _sent(orders.get(k, (None, None))[1])]
+    out = []
+    for k in keys:
+        o = orders.get(k, (None, None))[1]
+        if not _sent(o):
+            continue
+        # 2026-12-04 用户：「这是错误的提醒」——订单跟踪里这张单的箱数、金额已经就是同步后的（发出去的就是改好的数），不用重发
+        t = res["totals"].get(k) or {}
+        try:
+            same = abs(float(o.get("colli") or 0) - float(t.get("colli") or 0)) < 1e-6 and \
+                abs(float(o.get("amount") or 0) - float(t.get("amount") or 0)) < 0.01
+        except (TypeError, ValueError):
+            same = False
+        if not same:
+            out.append(k)
+    return out
 
 
 # ===================================================================== 同步
