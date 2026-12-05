@@ -3064,7 +3064,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self._boot_times = []                   # 启动用时：每页建了多久（_finish_startup 写进日志）
-        self.setWindowTitle(f"{APP_NAME} {APP_VERSION}")
+        self.setWindowTitle(f"{APP_NAME} {APP_VERSION}" + (tr("　【演练窗口 · 副本数据 · 不会发信】") if settings.get("_dry_run") else ""))
         self.setWindowIcon(app_icon())
         theme.load_fonts()                       # 程序自带的 Inter / JetBrains Mono（设计稿的字体）
         self.resize(1280, 840)

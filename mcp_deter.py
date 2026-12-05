@@ -255,6 +255,31 @@ def deter_test_stop(ctx, args):
     return {"模式": mode_text(ctx), "演练的文件留着": sb["root"]}
 
 
+def deter_test_ui(ctx, args):
+    """另开一个采购程序窗口，界面上看到的都是演练副本（发不了信、写不了扫码枪平台）"""
+    import subprocess
+    import sys
+    import credentials
+    import deter_flow as DF
+    from settings import app_dir
+    sb = _S(ctx).get("sandbox")
+    if not sb:
+        raise RuntimeError("还没开演练（先 deter_test_start）")
+    info = DF.ui_prepare(_real_settings(ctx), sb, credentials.cred_path())
+    env = dict(os.environ, **info["env"])
+    py = sys.executable
+    if py.lower().endswith("python.exe"):
+        w = py[:-len("python.exe")] + "pythonw.exe"
+        py = w if os.path.exists(w) else py
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    subprocess.Popen([py, os.path.join(app_dir(), "main.py")], cwd=app_dir(), env=env, creationflags=flags,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    return {"打开了": "演练窗口（标题写着【演练窗口 · 副本数据 · 不会发信】）",
+            "看到的": f"DETERSIVO 工作文件夹 = {sb['root']}；订单跟踪 = 副本；批发商比价 = 副本里今天的结果",
+            "挡住的": "邮箱、预约平台的密码没给 → 发不了信、写不了扫码枪平台；PIANO 不会写（副本里没有 PIANO）",
+            "说明": "演练窗口里可以照常点「开始」「确认」「比价」看每一步；改设置只改副本的设置。看完关掉这个窗口就行。"}
+
+
 # ============================================================================ ② 检查门店清单
 def deter_check(ctx, args):
     import deter_flow as DF
@@ -659,6 +684,8 @@ def tools():
              "例如 1 门店清单\\_已处理\\日期）、扣减文件、订单跟踪复制一份到程序文件夹 mcp_sandbox，之后整个流程都在副本上跑："
              "不写共享文件、不登记真的订单跟踪、不写扫码枪平台、绝不发信。报价 / Griglia / 数据库读真的（只读）。",
              _obj({"stores": stores, "lists_from": {"type": "string"}}), deter_test_start),
+        Tool("deter_test_ui", "在程序界面上看演练：另开一个采购程序窗口（标题有【演练窗口】），DETERSIVO 工作文件夹、订单跟踪、比价结果都是演练副本；"
+             "邮箱和预约平台密码不给，发不了信、写不了扫码枪平台。用户要在界面上审核每一步时用。", _obj(), deter_test_ui),
         Tool("deter_test_stop", "结束演练，换回正式（演练的文件留在 mcp_sandbox）。", _obj(), deter_test_stop),
         Tool("deter_check", "② 检查门店清单（和程序里「开始」一样：查数据库销量 / 库存 / 在途、读报价、Griglia、按审核规则算建议箱数和确定箱数）。"
              "要一两分钟：没做完返回任务号，用 deter_job 看。只读，不写文件。assign = {清单文件名: 门店} 给认不出门店的清单。",

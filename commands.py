@@ -1050,6 +1050,8 @@ def send_order(settings, st, ids, frm, to, cc, subject, body, files, via="deskto
     """
     import mail_client as MC
     import mail_send as MS
+    if (settings or {}).get("_dry_run"):                # 演练（MCP / 演练窗口）：绝不发信
+        raise RuntimeError(tr("演练模式不发信"))
     ids = [k for k in ids if k in st.orders]
     if not ids:
         raise RuntimeError(tr("找不到要发的单"))
@@ -1145,6 +1147,8 @@ def send_reminder(settings, st, ids, frm, to, cc, subject, body, files, reply_to
     """发催确认邮件 → 每张单记下催过（reminders + 邮件进展），记审计日志。不改订单状态。发信失败抛错，什么都不改"""
     import mail_client as MC
     import mail_send as MS
+    if (settings or {}).get("_dry_run"):                # 演练：绝不发信
+        raise RuntimeError(tr("演练模式不发信"))
     ids = [k for k in ids if k in st.orders]
     if not ids:
         raise RuntimeError(tr("找不到这张单"))

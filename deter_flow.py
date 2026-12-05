@@ -494,3 +494,47 @@ def history(root, days=60):
                            "订单文件": len(r.get("订单文件") or [])})
         out.append({"日期": d, "文件夹": dd, "门店": stores, "合计": round(sum(float(x["合计金额"] or 0) for x in stores), 2)})
     return out
+
+
+# ============================================================================ 演练窗口（在程序界面上看演练）
+def ui_prepare(settings, sandbox, real_cred_path=None, day=None):
+    """
+    演练窗口：另开一个采购程序，用副本的设置（环境变量 CASATE_SETTINGS / CASATE_CRED_DIR），界面上看到的都是演练副本：
+      DETERSIVO 工作文件夹 = 副本、订单跟踪 = 副本、批发商比价这一批 = 副本里今天的门店文件夹；
+      密码保管处只放数据库密码（邮箱、预约平台的密码不给 → 发不了信、写不了扫码枪平台），再加 _dry_run（send_order 也挡）。
+    → {"settings": 设置文件, "cred": 密码文件夹, "env": {...}}
+    """
+    import json
+    root = sandbox["root"]
+    ui = os.path.join(root, "_演练窗口")
+    os.makedirs(ui, exist_ok=True)
+    s = test_settings(settings, sandbox)
+    s["wholesale_root"] = root
+    stores = {}
+    day_dir = R.batch_folder(root, day)
+    for sid, n in W.STORES.items():
+        p = os.path.join(day_dir, n)
+        if os.path.isdir(os.path.join(p, "ORDINE")):
+            stores[str(sid)] = p
+    if stores:
+        s["wholesale_batch"] = {"time": datetime.now().isoformat(timespec="minutes"), "stores": stores}
+        s["last_folder"] = next(iter(stores.values()))
+    else:
+        s.pop("wholesale_batch", None)
+        s["last_folder"] = root
+    sp = os.path.join(ui, "settings.json")
+    with open(sp, "w", encoding="utf-8", newline="") as f:
+        json.dump(s, f, ensure_ascii=False, indent=2, default=str)
+    cred = os.path.join(ui, "cred")
+    os.makedirs(cred, exist_ok=True)
+    keep = {}
+    try:
+        if real_cred_path and os.path.exists(real_cred_path):
+            with open(real_cred_path, encoding="utf-8") as f:
+                d = json.load(f)
+            keep = {k: v for k, v in d.items() if k == "db.password"}       # 只要数据库（只读）
+    except (OSError, ValueError):
+        keep = {}
+    with open(os.path.join(cred, "credentials.json"), "w", encoding="utf-8", newline="") as f:
+        json.dump(keep, f, ensure_ascii=False, indent=2)
+    return {"settings": sp, "cred": cred, "env": {"CASATE_SETTINGS": sp, "CASATE_CRED_DIR": cred}}
