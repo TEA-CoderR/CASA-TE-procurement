@@ -30,12 +30,12 @@ rem Supplier groups for "Order suggestions" (keep the one already next to the ex
 if not exist "%APP%\suppliers_config.json" if exist "suppliers_config.json" copy /y "suppliers_config.json" "%APP%\" >nul
 rem The old single-file exe is no longer used
 if exist "dist\*.exe" del /q "dist\*.exe"
-rem Desktop shortcut to the new exe
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$e = Get-ChildItem '%APP%\*.exe' | Select-Object -First 1; $w = New-Object -ComObject WScript.Shell; $l = $w.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) ($e.BaseName + '.lnk'))); $l.TargetPath = $e.FullName; $l.WorkingDirectory = $e.DirectoryName; $l.IconLocation = $e.FullName; $l.Save()"
+rem Desktop shortcut to the new exe - only if there is none yet (2026-12-04: the publisher's shortcut opens main.py, do not overwrite it)
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$e = Get-ChildItem '%APP%\*.exe' | Select-Object -First 1; $p = Join-Path ([Environment]::GetFolderPath('Desktop')) ($e.BaseName + '.lnk'); if (Test-Path -LiteralPath $p) { exit 0 }; $w = New-Object -ComObject WScript.Shell; $l = $w.CreateShortcut($p); $l.TargetPath = $e.FullName; $l.WorkingDirectory = $e.DirectoryName; $l.IconLocation = $e.FullName; $l.Save()"
 
 echo.
 echo Done. The program is in %APP% (keep the whole folder together).
-echo A shortcut was put on the desktop.
+echo Desktop shortcut: created only if there was none (an existing one is kept).
 rem Update source (written by publish_update.py) goes next to the exe
 if exist "update_config.json" copy /y "update_config.json" "%APP%\" >nul
 if /i not "%~1"=="nopause" pause
