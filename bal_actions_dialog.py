@@ -464,6 +464,7 @@ class TransferSuggestDialog(QDialog):
         bb.addWidget(close)
         lay.addLayout(bb)
         self.ctl.render()
+        self.table.setColumnWidth(2, min(self.table.columnWidth(2), 170))   # 供应商名字很长，别把品名后面的列挤出去
         _fit(self)
 
     @staticmethod

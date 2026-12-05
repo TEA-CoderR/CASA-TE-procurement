@@ -341,6 +341,11 @@ class GroupHeader(QHeaderView):
         p.end()
 
 
+def _bal_match(lv, pick):
+    import sellout as SO
+    return SO.bal_match(lv, pick)
+
+
 def _zoom_delegate(base, page):
     """表格的格子代理：字号按页面的缩放比例放大缩小（缩放时不用重填每一格，只重画）"""
     class Z(base):
@@ -1674,8 +1679,8 @@ class SelloutPage:
                 if len(d[c]) > len(best):
                     best = d[c]
             self._longest[c] = best
-        if self.bal_pick and (item or not any(r.get("bal_lv") == self.bal_pick or
-                                              any(x[1] == self.bal_pick for x in (r.get("per_bal") or {}).values())
+        if self.bal_pick and (item or not any(SO.bal_match(r.get("bal_lv"), self.bal_pick) or
+                                              any(SO.bal_match(x[1], self.bal_pick) for x in (r.get("per_bal") or {}).values())
                                               for r, _d, _k in rows)):
             self.bal_pick = None
             self.bal_chip.hide()
@@ -2040,8 +2045,8 @@ class SelloutPage:
         r, disp, _ = self.rows[i]
         if self.bucket and self.view == "item" and r.get("bucket") != self.bucket:
             return True
-        if self.bal_pick and self.view != "item" and r.get("bal_lv") != self.bal_pick and \
-                not any(x[1] == self.bal_pick for x in (r.get("per_bal") or {}).values()):
+        if self.bal_pick and self.view != "item" and not _bal_match(r.get("bal_lv"), self.bal_pick) and \
+                not any(_bal_match(x[1], self.bal_pick) for x in (r.get("per_bal") or {}).values()):
             return True
         q = self.search.text().strip().lower()
         if q:

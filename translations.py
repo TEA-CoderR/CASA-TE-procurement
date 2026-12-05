@@ -5802,6 +5802,8 @@ TRANSLATIONS = {
     '调出店够卖（天）': ('Sending store cover (days)', 'Copertura chi cede (gg)'),
     '调入店库存': ('Receiving store stock', 'Giacenza chi riceve'),
     '调入店够卖（天）': ('Receiving store cover (days)', 'Copertura chi riceve (gg)'),
+    '不评判': ('Not assessed', 'Non valutato'),
+    '季节货、开业铺货、数据不足、几家店合看：不评判': ('Seasonal goods, new store stocking, too little data, several stores combined: not assessed', 'Merce stagionale, allestimento apertura, dati insufficienti, più negozi insieme: non valutato'),
     # ==== A 新加的翻译写在这一行上面 ====
     # 2026-11-28 B：DETERSIVO 门店订货明细、修改分配显示供应商名称
     '门店订货明细': ('Store order detail', 'Dettaglio ordine PDV'),

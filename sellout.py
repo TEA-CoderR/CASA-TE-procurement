@@ -610,8 +610,10 @@ BAL_LEVELS = (("over2", "压货严重", "err", "暂停进货一个月，缺货�
               ("few", "数据不足", "muted", "销售额太少或进价不对，不评判"),
               ("multi", "几家店合看", "muted", "几家店合在一起不评判：点一家门店，或看「各店」一列"))
 BAL_NAME = {k: n for k, n, _t, _a in BAL_LEVELS}
+BAL_NAME["na"] = "不评判"
 BAL_TONE = {k: t for k, _n, t, _a in BAL_LEVELS}
 BAL_ACTION = {k: a for k, _n, _t, a in BAL_LEVELS}
+BAL_ACTION["na"] = "季节货、开业铺货、数据不足、几家店合看：不评判"
 BAL_ORDER = {k: i for i, (k, *_r) in enumerate(BAL_LEVELS)}
 # 导出给门店 / 老板看的意大利文（照用户 Excel「ANALISI ACQUISTI」的写法）
 BAL_IT = {"over2": "Scarto <−8 p.p. | acquisti eccessivi; scorte elevate: sospendere i riordini per un mese",
@@ -715,8 +717,16 @@ def balance(r, by="item", scope=(), start=None, end=None):
     return r
 
 
+BAL_NA = ("season", "opening", "few", "multi")      # 不评判的几种：右上合成一行「不评判」（2026-12-05：9 行放不下）
+
+
+def bal_match(lv, pick):
+    """等级 lv 算不算选中的 pick（pick = "na" 时不评判的几种都算）"""
+    return lv in BAL_NA if pick == "na" else lv == pick
+
+
 def bal_counts(rows):
-    """[(等级, 名称, 颜色, 几行, 库存增减 €)]（只列有的等级里的前五种 + 不评判的合成一行）"""
+    """[(等级, 名称, 颜色, 几行, 库存增减 €)]：五个等级 + 不评判的合成一行（"na"）"""
     c = {k: [0, 0.0] for k, *_r in BAL_LEVELS}
     for r in rows:
         lv = r.get("bal_lv")
@@ -728,7 +738,9 @@ def bal_counts(rows):
         elif lv in c:
             c[lv][0] += 1
             c[lv][1] += r.get("bal_chg") or 0.0
-    return [(k, n, t, c[k][0], c[k][1]) for k, n, t, _a in BAL_LEVELS]
+    out = [(k, n, t, c[k][0], c[k][1]) for k, n, t, _a in BAL_LEVELS if k not in BAL_NA]
+    out.append(("na", "不评判", "muted", sum(c[k][0] for k in BAL_NA), sum(c[k][1] for k in BAL_NA)))
+    return out
 
 
 def scope_label(scope):

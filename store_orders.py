@@ -913,7 +913,42 @@ def demand_by_store(db, schede, stores, days_list, reorder_cycle, use_supplier_c
                 x["last_in"], x["last_in_qty"], x["last_sale"] = m
         return d
     out.update(R.per_store(stores, one, on_store))      # 几家门店同时查（结果和一家家查一样）
+    fill_suppliers(db, out)
     return out
+
+
+def fill_suppliers(db, demand, chunk=800):
+    """
+    订货算法的结果里没带供应商的商品（2026-12-05 用户电脑上量到 44% 没有），按商品表补上 sup（数据库登记的供应商）：
+    SELL OUT 采销动作按它认。查不了就算了（这些商品不受采销动作影响），不影响订货
+    """
+    miss = sorted({int(c) for sid, d in demand.items() if isinstance(sid, int) and isinstance(d, dict)
+                   for c, x in d.items() if isinstance(x, dict) and "sup" not in x and str(c).isdigit()})
+    if not miss:
+        return 0
+    try:
+        import pandas as pd
+        sup = {}
+        for i in range(0, len(miss), chunk):
+            ch = miss[i:i + chunk]
+            df = pd.read_sql("SELECT CodArticolo, IDFornitore FROM prodotti "
+                             f"WHERE CodArticolo IN ({', '.join(['%s'] * len(ch))})", db.engine, params=tuple(ch))
+            for c, f in zip(df["CodArticolo"], df["IDFornitore"]):
+                try:
+                    sup[str(int(c))] = int(f)
+                except (TypeError, ValueError):
+                    pass
+    except Exception:
+        return 0
+    n = 0
+    for sid, d in demand.items():
+        if not isinstance(sid, int) or not isinstance(d, dict):
+            continue
+        for c, x in d.items():
+            if isinstance(x, dict) and "sup" not in x and c in sup:
+                x["sup"] = sup[c]
+                n += 1
+    return n
 
 
 # =====================================================================

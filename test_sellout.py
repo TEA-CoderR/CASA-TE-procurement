@@ -319,7 +319,7 @@ def test_several_stores_are_summary_only_and_counted_per_store():
     assert r["bal_lv"] == "multi"
     assert r["per_bal"][1][1] == "over2" and r["per_bal"][2][1] == "ok" and r["per_bal"][1][2] == -2000.0
     cnt = {k: (n, v) for k, _nm, _t, n, v in S.bal_counts([r])}
-    assert cnt["over2"] == (1, -2000.0) and cnt["ok"] == (1, 0.0) and cnt["multi"][0] == 0
+    assert cnt["over2"] == (1, -2000.0) and cnt["ok"] == (1, 0.0) and cnt["na"][0] == 0 and "multi" not in cnt
     one = S.metrics(dict(stock=0, pq=0, pv=6000.0, sq=0, sv=5000.0, cost=4000.0, name="SAIS"), agg=True)
     assert S.balance(one, "sup", (1,), date(2026, 9, 1))["bal_lv"] == "over2"
     both = S.metrics(dict(stock=0, pq=0, pv=6000.0, sq=0, sv=5000.0, cost=4000.0, name="SAIS"), agg=True)

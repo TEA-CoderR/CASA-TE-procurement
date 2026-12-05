@@ -136,3 +136,18 @@ def test_peak_season_relaxes_overstock_side_only():
     a = SO.balance(dict(r), "sup", (3,), date(2026, 9, 6), date(2026, 12, 4))
     b = SO.balance(dict(r), "sup", (3,), date(2026, 3, 1), date(2026, 5, 29))
     assert a["bal_lv"] == "ok" and b["bal_lv"] == "over1"
+
+
+def test_fill_suppliers_from_product_table(monkeypatch):
+    import pandas as pd
+    import store_orders as S
+    asked = []
+
+    def fake(sql, eng, params=()):
+        asked.append(params)
+        return pd.DataFrame({"CodArticolo": [100, 101], "IDFornitore": [418, None]})
+    monkeypatch.setattr(pd, "read_sql", fake)
+    dem = {1: {"100": {"daily": 1}, "101": {"daily": 1}, "102": {"daily": 1, "sup": 7}}, "_missing": []}
+    n = S.fill_suppliers(type("DB", (), {"engine": None})(), dem)
+    assert n == 1 and dem[1]["100"]["sup"] == 418 and "sup" not in dem[1]["101"] and dem[1]["102"]["sup"] == 7
+    assert asked == [(100, 101)]
