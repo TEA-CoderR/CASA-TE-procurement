@@ -1,0 +1,541 @@
+"""
+门店调货（第 1 期，2026-12-05；业务逻辑在 transfer_flow.py，动作在 commands.transfers_*）
+
+  StoreTransferDialog   上面：所有调货单（状态、拣货、DDT、收货、要处理的）；下面：选中那张的每一行（四个数对账）
+                        批准 / 取消 / 关单 / 导出 DDT / 和门店同步；草稿可以直接改件数。改完都能撤销
+  TransferSettingsDialog 哪些门店可以调出 / 调入（FOIANO 默认只调入）
+"""
+from datetime import date
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QVBoxLayout, QLabel, QPushButton, QMessageBox, QFileDialog,
+                               QAbstractItemView, QSplitter, QWidget, QCheckBox, QGridLayout, QInputDialog)
+
+from i18n import tr
+import transfer_flow as TF
+import commands as C
+
+
+def T(k):
+    import theme
+    return theme.T(k)
+
+
+def _sn(s):
+    return TF.store_name(s)
+
+
+def _dm(v):
+    d = TF._date(v)
+    return f"{d:%d/%m}" if d else ""
+
+
+def _num(v):
+    return "" if v is None else f"{v:,}"
+
+
+class StoreTransferDialog(QDialog):
+    COLS = ["编号", "调出门店", "调入门店", "状态", "商品数", "件数", "货值 €", "拣货", "DDT", "收货", "要处理", "批准人", "建立"]
+    LCOLS = ["品名", "Cod.Art.", "EAN", "部门", "批准", "拣了", "少拣原因", "DDT", "收到", "坏了", "货值 €"]
+    NUM = (4, 5, 6)
+    LNUM = (4, 5, 7, 8, 9, 10)
+
+    def __init__(self, parent, ui, settings, book=None, focus=None, undo=None):
+        super().__init__(parent)
+        self.ui, self.settings = ui, settings
+        self.book = book or C.transfer_book(settings)
+        self.cfg = TF.cfg(settings)
+        self.today = date.today()
+        self.rows, self.lines, self.cur = [], [], None
+        self._last, self._last_what = None, ""
+        self.setWindowTitle(tr("门店调货"))
+        self.resize(1260, 760)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 18, 22, 16)
+        lay.setSpacing(10)
+        title = QLabel(tr("门店调货") + "  ⓘ")
+        title.setObjectName("PageTitle")
+        title.setStyleSheet("font-size:18px;")
+        title.setToolTip(tr(
+            "SELL OUT「调货建议」生成草稿 → 这里批准 → 调出店扫码枪「Da preparare」拣货、写几箱 → 在 ERP 开调货 DDT\n"
+            "（可以用「导出 DDT」的 Excel 导入）→ 跟 BMS 的车送 → 调入店扫码枪「In arrivo」确认收货。\n"
+            "程序每次同步：取回门店拣货 / 收货，在数据库里认 DDT，批准 / 拣了 / DDT / 收到 四个数对上就自动关单。\n"
+            "批准了还没开 DDT 的，调入店订货时算在途（不再向供应商订）。\n"
+            "收到的和 DDT 不一样：在 ERP 补更正单，或者把 DDT 改成实际收到的数量，再同步一次；也可以「接受差异关单」。"))
+        lay.addWidget(title)
+
+        # ---- 工具条 ----
+        from erp_widgets import CountButton
+        bar = QHBoxLayout()
+        self.b_approve = CountButton(tr("批准"), 0)
+        self.b_approve.setObjectName("Primary")
+        self.b_approve.setToolTip(tr("选中的草稿批准，同步后发到调出店的扫码枪（批准以后不能再改件数，要改先取消）"))
+        self.b_approve.clicked.connect(self.approve)
+        self.b_cancel = QPushButton(tr("取消调货单"))
+        self.b_cancel.setToolTip(tr("选中的调货单不调了：门店扫码枪上同步后消失（已经收到货的不能取消，用「关单」）"))
+        self.b_cancel.clicked.connect(self.cancel)
+        self.b_close = QPushButton(tr("接受差异关单"))
+        self.b_close.setToolTip(tr("差异已经处理好（或者就按这样），选中的调货单结束"))
+        self.b_close.clicked.connect(self.close_sel)
+        self.b_ddt = QPushButton(tr("导出 DDT"))
+        self.b_ddt.setToolTip(tr("选中的调货单导出 ERP 能导入的 Excel（拣好了的按拣的件数，没拣的按批准的件数）"))
+        self.b_ddt.clicked.connect(self.export_ddt)
+        self.b_sync = QPushButton(tr("和门店同步"))
+        self.b_sync.setToolTip(tr("取回门店扫码枪的拣货 / 收货，在数据库里认 DDT，把批准了的调货单发到门店"))
+        self.b_sync.clicked.connect(self.sync)
+        self.b_set = QPushButton(tr("门店设置"))
+        self.b_set.setToolTip(tr("哪些门店可以调出 / 调入"))
+        self.b_set.clicked.connect(self.open_settings)
+        self.b_undo = QPushButton(tr("撤销"))
+        self.b_undo.setObjectName("Link")
+        self.b_undo.clicked.connect(self.undo)
+        self.b_undo.hide()
+        for b in (self.b_approve, self.b_cancel, self.b_close, self.b_ddt):
+            bar.addWidget(b)
+        bar.addWidget(self.b_undo)
+        bar.addStretch()
+        self.msg = QLabel("")
+        self.msg.setObjectName("Muted")
+        bar.addWidget(self.msg)
+        bar.addWidget(self.b_sync)
+        bar.addWidget(self.b_set)
+        lay.addLayout(bar)
+
+        from erp_widgets import TableSortFilter, ColumnFilterBox
+        fb = QHBoxLayout()
+        self.table = ui.make_table([tr(c) for c in self.COLS], stretch_col=10, numeric_cols=self.NUM)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.ctl = TableSortFilter(self.table, lambda: len(self.rows), self._text, self._fill, key=self._key,
+                                   numeric=self.NUM)
+        self.ctl.remember(self.cfg, "list", lambda: self._save())
+        fb.addWidget(ColumnFilterBox(self.ctl, 3, tr("状态")))
+        fb.addSpacing(12)
+        fb.addWidget(ColumnFilterBox(self.ctl, 1, tr("调出门店")))
+        fb.addSpacing(12)
+        fb.addWidget(ColumnFilterBox(self.ctl, 2, tr("调入门店")))
+        fb.addStretch()
+        self.count = QLabel("")
+        self.count.setObjectName("Faint")
+        fb.addWidget(self.count)
+        lay.addLayout(fb)
+        self.ctl.rendered.connect(lambda n, tot: self.count.setText(tr("显示 {0} / {1} 张", n, tot)))
+        self.table.itemSelectionChanged.connect(self._pick)
+
+        # ---- 下面：这一张的每一行 ----
+        low = QWidget()
+        ll = QVBoxLayout(low)
+        ll.setContentsMargins(0, 6, 0, 0)
+        hd = QHBoxLayout()
+        self.head = QLabel("")
+        self.head.setObjectName("Section")
+        hd.addWidget(self.head)
+        hd.addStretch()
+        self.issue = QLabel("")
+        self.issue.setWordWrap(True)
+        hd.addWidget(self.issue, 1)
+        ll.addLayout(hd)
+        self.ltab = ui.make_table([tr(c) for c in self.LCOLS], stretch_col=0, numeric_cols=self.LNUM)
+        import product_images as PI
+        PI.add_thumbs(self.ltab, 0, 2, settings)
+        self.lctl = TableSortFilter(self.ltab, lambda: len(self.lines), self._ltext, self._lfill, key=self._lkey,
+                                    numeric=self.LNUM)
+        self.lctl.remember(self.cfg, "lines", lambda: self._save())
+        from erp_widgets import StepperDelegate
+        StepperDelegate.install(self.ltab, 4, on_step=self._step)
+        self.ltab.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+        self.ltab.itemChanged.connect(self._typed)
+        ll.addWidget(self.ltab, 1)
+
+        sp = QSplitter(Qt.Vertical)
+        top = QWidget()
+        tl = QVBoxLayout(top)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.addWidget(self.table)
+        sp.addWidget(top)
+        sp.addWidget(low)
+        sp.setSizes([360, 340])
+        lay.addWidget(sp, 1)
+        bb = QHBoxLayout()
+        bb.addStretch()
+        cl = QPushButton(tr("关闭"))
+        cl.clicked.connect(self.accept)
+        bb.addWidget(cl)
+        lay.addLayout(bb)
+        self.reload(focus)
+        if undo:                                   # 刚从调货建议生成的草稿：可以撤销（删掉）
+            self._last, self._last_what = undo, tr("生成了 {0} 张草稿", len(undo))
+            self.b_undo.show()
+            self.msg.setText(self._last_what)
+        from erp_widgets import fit_to_screen
+        fit_to_screen(self)
+        if not undo:
+            QTimer.singleShot(300, lambda: self.sync(quiet=True))     # 打开就取一次门店的拣货 / 收货
+
+    # ------------------------------------------------------------------ 数据
+    def _save(self):
+        import settings as ST
+        ST.save_settings(self.settings)
+
+    def reload(self, focus=None):
+        sel = focus or self._sel()
+        if self.book.changed():
+            self.book.reload()
+        order = {"diff": 0, "draft": 1, "picked": 2, "approved": 3, "shipped": 4, "received": 5, "closed": 6, "cancelled": 7}
+        self.rows = sorted(self.book.all(), key=lambda t: (order.get(TF.status(t), 9), not TF.overdue(t, self.today),
+                                                          str(t["created"])))
+        self.rows = [t for t in self.rows if TF.status(t) not in ("closed", "cancelled")
+                     or (self.today - (TF._date(t["created"]) or self.today)).days <= 30]
+        self.ctl.render()
+        self.b_approve.set_count(sum(1 for t in self.rows if t["state"] == "draft"))
+        if sel:
+            self._select(sel)
+        else:
+            self._pick()
+
+    def _select(self, ids):
+        ids = set(ids if isinstance(ids, (list, tuple, set)) else [ids])
+        self.table.clearSelection()
+        mode = self.table.selectionMode()
+        self.table.setSelectionMode(QAbstractItemView.MultiSelection)
+        for k in range(self.table.rowCount()):
+            i = self.ctl.row_at(k)
+            if i is not None and self.rows[i]["id"] in ids:
+                self.table.selectRow(k)
+        self.table.setSelectionMode(mode)
+        self._pick()
+
+    def _sel(self):
+        out = []
+        for k in sorted({ix.row() for ix in self.table.selectedIndexes()}):
+            i = self.ctl.row_at(k)
+            if i is not None:
+                out.append(self.rows[i]["id"])
+        return out
+
+    # ------------------------------------------------------------------ 上面的表
+    def _todo(self, t):
+        xs = []
+        od = TF.overdue(t, self.today)
+        if od:
+            xs.append(od)
+        if t["state"] == "approved" and t["received"] is not None:
+            xs += TF.issues(t)
+        if t.get("closed_why"):
+            xs.append(t["closed_why"])
+        return "；".join(xs)
+
+    def _text(self, i, c):
+        t = self.rows[i]
+        st = TF.status(t)
+        pk = ""
+        if t["picked"] is not None:
+            got = sum(int(p.get("qty") or 0) for p in t["picked"])
+            pk = tr("{0} 件 · {1} 箱 · {2}", got, t["colli"] or 0, t["picked_by"] or "")
+        rc = ""
+        if t["received"] is not None:
+            rc = tr("{0} · {1}", _dm(t["received_at"]), t["received_by"] or "")
+        return [t["id"], _sn(t["frm"]), _sn(t["to"]), tr(TF.STATUS[st][0]), str(len(t["lines"])),
+                _num(TF.pieces(t)), f"{TF.value(t):,.2f}", pk,
+                (t["ddt"] or "") + (f" · {_dm(t['ddt_on'])}" if t["ddt_on"] else ""), rc, self._todo(t),
+                t["approved_by"] or "", _dm(t["created"])][c]
+
+    def _key(self, i, c):
+        t = self.rows[i]
+        return {4: len(t["lines"]), 5: TF.pieces(t), 6: TF.value(t), 12: str(t["created"])}.get(c)
+
+    def _fill(self, i, k):
+        self.ui.table_set_row(self.table, k, [self._text(i, c) for c in range(len(self.COLS))])
+        t = self.rows[i]
+        st = TF.status(t)
+        self.table.item(k, 3).setForeground(QColor(T(TF.STATUS[st][1])))
+        todo = self._todo(t)
+        if todo:
+            self.table.item(k, 10).setToolTip(todo.replace("；", "\n"))
+            if TF.overdue(t, self.today) or st == "diff":
+                self.table.item(k, 10).setForeground(QColor(T("err")))
+        if t.get("note"):
+            self.table.item(k, 0).setToolTip(t["note"])
+
+    # ------------------------------------------------------------------ 下面的表
+    def _pick(self):
+        ids = self._sel()
+        self.cur = self.book.trs.get(ids[0]) if len(ids) == 1 else None
+        t = self.cur
+        self.lines = TF.per_line(t) if t else []
+        if t:
+            self.head.setText(tr("{0} → {1} · {2}", _sn(t["frm"]), _sn(t["to"]), tr(TF.STATUS[TF.status(t)][0])))
+            iss = TF.issues(t) if t["received"] is not None or t["ddt"] else []
+            self.issue.setText("；".join(iss[:2]) + (tr("；还有 {0} 条", len(iss) - 2) if len(iss) > 2 else ""))
+            self.issue.setToolTip("\n".join(iss))
+            self.issue.setStyleSheet(f"color:{T('err')};")
+        else:
+            self.head.setText(tr("选中一张调货单看每个商品") if not ids else tr("选中了 {0} 张", len(ids)))
+            self.issue.setText("")
+        self.ltab.blockSignals(True)
+        self.lctl.render()
+        self.ltab.blockSignals(False)
+        draft = bool(t and t["state"] == "draft")
+        self.ltab.setToolTip(tr("草稿：批准件数可以直接改（点 − / ＋，或者双击输入；0 = 这一行不调）") if draft else "")
+
+    def _ltext(self, i, c):
+        x = self.lines[i]
+        ln = x["line"]
+        v = x["asked"] * float(ln.get("price") or 0)
+        return [ln.get("name") or "", str(ln.get("code") or ""), str(ln.get("ean") or ""), ln.get("dept") or "",
+                _num(x["asked"]), _num(x["picked"]), tr(TF.REASON_ZH.get(x["reason"], "")) if x["reason"] else "",
+                _num(x["ddt"]), _num(x["got"]), _num(x["damaged"]) if x["damaged"] else "", f"{v:,.2f}"][c]
+
+    def _lkey(self, i, c):
+        x = self.lines[i]
+        return {4: x["asked"], 5: x["picked"] or 0, 7: x["ddt"] or 0, 8: x["got"] or 0, 9: x["damaged"],
+                10: x["asked"] * float(x["line"].get("price") or 0)}.get(c)
+
+    def _lfill(self, i, k):
+        self.ui.table_set_row(self.ltab, k, [self._ltext(i, c) for c in range(len(self.LCOLS))])
+        x = self.lines[i]
+        editable = bool(self.cur and self.cur["state"] == "draft")
+        for c in range(len(self.LCOLS)):
+            it = self.ltab.item(k, c)
+            fl = it.flags() & ~Qt.ItemIsEditable
+            if c == 4 and editable:
+                fl |= Qt.ItemIsEditable
+            it.setFlags(fl)
+        self.ltab.item(k, 0).setData(Qt.UserRole, x["i"])
+        self.ltab.item(k, 0).setToolTip(x["line"].get("name") or "")
+        err = QColor(T("err"))
+        if x["picked"] is not None and x["picked"] < x["asked"]:
+            self.ltab.item(k, 5).setForeground(QColor(T("warn")))
+        if x["ddt"] is not None and x["got"] is not None and x["got"] != x["ddt"]:
+            self.ltab.item(k, 8).setForeground(err)
+        elif x["ddt"] is not None and x["picked"] is not None and x["ddt"] != x["picked"]:
+            self.ltab.item(k, 7).setForeground(err)
+        if x["damaged"]:
+            self.ltab.item(k, 9).setForeground(err)
+
+    # ---- 草稿改件数（等编辑框关了再改，见 CLAUDE.md）----
+    def _step(self, item, v):
+        i = item.data(Qt.UserRole) if item.column() == 0 else self.ltab.item(item.row(), 0).data(Qt.UserRole)
+        QTimer.singleShot(0, lambda: self._set_qty(i, v))
+
+    def _typed(self, item):
+        if item.column() != 4:
+            return
+        i = self.ltab.item(item.row(), 0).data(Qt.UserRole)
+        try:
+            v = int(float(str(item.text()).replace(",", "").strip() or 0))
+        except ValueError:
+            v = None
+        QTimer.singleShot(0, lambda: self._set_qty(i, v))
+
+    def _set_qty(self, i, v):
+        t = self.cur
+        if not t or t["state"] != "draft" or i is None:
+            return
+        if v is None or v < 0:
+            self._pick()
+            return
+        lines = [dict(x) for x in t["lines"]]
+        if lines[i]["qty"] == v:
+            return
+        lines[i]["qty"] = int(v)
+        if not any(int(x["qty"]) > 0 for x in lines):
+            QMessageBox.information(self, tr("门店调货"), tr("一行都不调了：不要这张单就用「取消调货单」"))
+            self._pick()
+            return
+        try:
+            steps = C.transfers_edit(self.book, t["id"], lines)
+        except Exception as e:
+            QMessageBox.warning(self, tr("门店调货"), str(e))
+            self._pick()
+            return
+        self._done(steps, tr("改了件数"), [t["id"]])
+
+    # ------------------------------------------------------------------ 动作
+    def _done(self, steps, what, focus=None):
+        self._last, self._last_what = steps, what
+        self.b_undo.setVisible(bool(steps))
+        self.msg.setText(what)
+        self.reload(focus)
+
+    def _need(self, ids, title):
+        if not ids:
+            QMessageBox.information(self, title, tr("先在上面的表里选中调货单（可以按住 Ctrl / Shift 多选）"))
+        return bool(ids)
+
+    def approve(self):
+        ids = [i for i in self._sel() if self.book.trs[i]["state"] == "draft"]
+        if not ids:
+            ids = [t["id"] for t in self.rows if t["state"] == "draft"]
+        if not self._need(ids, tr("批准")):
+            return
+        ts = [self.book.trs[i] for i in ids]
+        txt = "\n".join(f"· {_sn(t['frm'])} → {_sn(t['to'])}：{len(t['lines'])} " + tr("个商品") + f"，€{TF.value(t):,.0f}"
+                        for t in ts[:12])
+        if QMessageBox.question(self, tr("批准"), tr(
+                "批准 {0} 张调货单？\n{1}\n\n同步后调出店的扫码枪「Da preparare」里看得到；调入店订货把这些件数算在途。\n"
+                "做完可以撤销（门店还没拣的会从扫码枪上消失）。", len(ids), txt)) != QMessageBox.Yes:
+            return
+        try:
+            steps = C.transfers_approve(self.book, ids)
+        except Exception as e:
+            QMessageBox.warning(self, tr("批准"), tr("保存不了：{0}", e))
+            return
+        self._done(steps, tr("批准了 {0} 张", len(steps)), ids)
+        self.sync(quiet=True)
+
+    def cancel(self):
+        ids = [i for i in self._sel() if self.book.trs[i]["state"] in ("draft", "approved")
+               and self.book.trs[i]["received"] is None]
+        if not self._need(ids, tr("取消调货单")):
+            return
+        picked = sum(1 for i in ids if self.book.trs[i]["picked"] is not None)
+        warn = tr("\n其中 {0} 张门店已经拣好了：要告诉门店把货放回去。", picked) if picked else ""
+        why, ok = QInputDialog.getText(self, tr("取消调货单"),
+                                       tr("取消 {0} 张调货单？门店扫码枪上同步后消失。{1}\n原因（可以不写）：", len(ids), warn))
+        if not ok:
+            return
+        steps = C.transfers_cancel(self.book, ids, why=why.strip())
+        self._done(steps, tr("取消了 {0} 张", len(steps)), ids)
+        self.sync(quiet=True)
+
+    def close_sel(self):
+        ids = [i for i in self._sel() if self.book.trs[i]["state"] == "approved" and self.book.trs[i]["received"] is not None]
+        if not self._need(ids, tr("接受差异关单")):
+            return
+        why, ok = QInputDialog.getText(self, tr("接受差异关单"),
+                                       tr("{0} 张调货单按现在这样结束？\n怎么处理的（例如：已在 ERP 补更正单）：", len(ids)))
+        if not ok:
+            return
+        steps = C.transfers_close(self.book, ids, why=why.strip() or tr("接受差异"))
+        self._done(steps, tr("关了 {0} 张", len(steps)), ids)
+        self.sync(quiet=True)
+
+    def undo(self):
+        if not self._last:
+            return
+        try:
+            C.transfers_undo(self.book, self._last)
+        except Exception as e:
+            QMessageBox.warning(self, tr("撤销"), tr("撤销不了：{0}", e))
+            return
+        self._last = None
+        self.b_undo.hide()
+        self.msg.setText(tr("已撤销：{0}", self._last_what))
+        self.reload()
+        self.sync(quiet=True)
+
+    def export_ddt(self):
+        ids = [i for i in self._sel() if self.book.trs[i]["state"] == "approved"]
+        if len(ids) != 1:
+            QMessageBox.information(self, tr("导出 DDT"), tr("选中一张已经批准的调货单"))
+            return
+        t = self.book.trs[ids[0]]
+        import os
+        name = f"DDT_{_sn(t['frm'])}-{_sn(t['to'])}_{date.today():%d%m%Y}.xlsx".replace("/", "-").replace(" ", "")
+        path, _ = QFileDialog.getSaveFileName(self, tr("导出 DDT"), os.path.join(self.cfg.get("last_dir") or "", name),
+                                              tr("Excel 文件 (*.xlsx)"))
+        if not path:
+            return
+        self.cfg["last_dir"] = os.path.dirname(path)
+        self._save()
+        from erp_widgets import BusyDialog, open_file
+
+        def job():
+            db = None
+            try:
+                import reorder_service as R
+                db = R.make_db(self.settings.get("db") or None)
+            except Exception:
+                db = None
+            return C.transfers_export_ddt(self.settings, self.book, t["id"], path, db=db)
+        _r, err = BusyDialog.run(self, tr("导出 DDT"), tr("正在写 Excel"), job)
+        if err:
+            QMessageBox.critical(self, tr("导出 DDT"), tr("导出失败：{0}", err))
+            return
+        open_file(self, path, tr("导出 DDT"))
+
+    def sync(self, quiet=False):
+        from erp_widgets import BusyDialog
+
+        def job():
+            db = None
+            try:
+                import reorder_service as R
+                db = R.make_db(self.settings.get("db") or None)
+            except Exception:
+                db = None
+            return C.transfers_sync(self.settings, self.book, db=db)
+        res, err = BusyDialog.run(self, tr("和门店同步"), tr("正在取回门店扫码枪的拣货 / 收货、认 DDT"), job)
+        self._save()                                   # 取到第几条记在设置里
+        if err:
+            s = str(err)
+            if "404" in s or "NOT_FOUND" in s:
+                s = tr("预约平台还没更新到有调货的版本（要先上线）")
+            prev = self.msg.text() if quiet and not self.msg.text().startswith("⚠") else ""
+            self.msg.setText((prev + " · " if prev else "") + tr("⚠ 没同步：{0}", s))
+            if not quiet:
+                QMessageBox.warning(self, tr("和门店同步"), tr("没同步上：{0}", s))
+            self.reload()
+            return
+        bits = [tr("门店新动作 {0} 条", res["events"])]
+        if res["ddt"]:
+            bits.append(tr("认出 DDT {0} 张", len(res["ddt"])))
+        if res["closed"]:
+            bits.append(tr("自动关单 {0} 张", len(res["closed"])))
+        if res.get("ddt_error"):
+            bits.append(tr("DDT 没认（数据库查不了）"))
+        self.cfg["synced_at"] = date.today().isoformat()
+        self.msg.setText(tr("已同步：") + "，".join(bits))
+        self.reload()
+
+    def open_settings(self):
+        d = TransferSettingsDialog(self, self.settings)
+        if d.exec():
+            self._save()
+
+
+class TransferSettingsDialog(QDialog):
+    """哪些门店可以调出 / 调入（全公司统一，发布时同步给同事）"""
+
+    def __init__(self, parent, settings):
+        super().__init__(parent)
+        import sellout as SO
+        self.settings = settings
+        self.setWindowTitle(tr("门店设置"))
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 18, 22, 16)
+        g = QGridLayout()
+        g.addWidget(QLabel(tr("门店")), 0, 0)
+        h1, h2 = QLabel(tr("可以调出") + " ⓘ"), QLabel(tr("可以调入") + " ⓘ")
+        h1.setToolTip(tr("不勾的门店：调货建议里不从这家店调出"))
+        h2.setToolTip(tr("不勾的门店：调货建议里不调给这家店"))
+        g.addWidget(h1, 0, 1)
+        g.addWidget(h2, 0, 2)
+        nout, nin = TF.no_out(settings), TF.no_in(settings)
+        self.boxes = {}
+        for r, (sid, name) in enumerate(SO.STORES, start=1):
+            a, b = QCheckBox(), QCheckBox()
+            a.setChecked(sid not in nout)
+            b.setChecked(sid not in nin)
+            g.addWidget(QLabel(name), r, 0)
+            g.addWidget(a, r, 1, alignment=Qt.AlignCenter)
+            g.addWidget(b, r, 2, alignment=Qt.AlignCenter)
+            self.boxes[sid] = (a, b)
+        lay.addLayout(g)
+        bb = QHBoxLayout()
+        bb.addStretch()
+        ok = QPushButton(tr("保存"))
+        ok.setObjectName("Primary")
+        ok.clicked.connect(self._ok)
+        ca = QPushButton(tr("取消"))
+        ca.clicked.connect(self.reject)
+        bb.addWidget(ca)
+        bb.addWidget(ok)
+        lay.addLayout(bb)
+
+    def _ok(self):
+        c = TF.cfg(self.settings)
+        c["no_out"] = sorted(s for s, (a, _b) in self.boxes.items() if not a.isChecked())
+        c["no_in"] = sorted(s for s, (_a, b) in self.boxes.items() if not b.isChecked())
+        self.accept()

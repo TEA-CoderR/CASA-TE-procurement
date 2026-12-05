@@ -422,11 +422,13 @@ class TransferSuggestDialog(QDialog):
     def __init__(self, parent, ui, rows, settings, note="", period=""):
         super().__init__(parent)
         self.ui, self.ts, self.settings, self.period = ui, list(rows), settings, period
+        self.created, self.created_undo = [], None   # 生成了的调货单编号 / 撤销步骤（关掉以后接着打开「门店调货」）
         lay = _base(self, "调货建议", 1180, 680)
         _title(lay, "调货建议", tr(
                "压货的店（采销动作 / 等级是在压货、压货严重的门店 × 供应商）里够卖 {0} 天以上的商品，\n"
                "调给同一个商品够卖不到 {1} 天、而且卖得动的店：调出店自己留够 {2} 天的销量，调入店补到够卖 {3} 天；\n"
-               "一行货值不到 € {4:g} 不调。销量按这次 SELL OUT 的时间段算，库存是现在的。只是建议：调货照现在的方式在 ERP 里做。",
+               "一行货值不到 € {4:g} 不调。销量按这次 SELL OUT 的时间段算，库存是现在的。\n"
+               "「生成调货单」：表格里显示的行每对门店一张草稿（不调出 / 不调入的门店去掉，一张不到 € 50 不出），在「门店调货」里审批后发到门店扫码枪。",
                BA.DONOR_DAYS, BA.NEED_DAYS, BA.KEEP_DAYS, BA.FILL_DAYS, BA.MIN_VALUE))
         tot = sum(x["value"] for x in self.ts)
         sub = QLabel(tr("{0} 行 · {1:,.0f} 件 · 货值 €{2:,.0f}", len(self.ts), sum(x["qty"] for x in self.ts), tot) +
@@ -454,6 +456,11 @@ class TransferSuggestDialog(QDialog):
         exp.setToolTip(tr("导出现在表格里显示的行（意大利文，每家调出门店一页，给门店拣货）"))
         exp.clicked.connect(self.export)
         bar.addWidget(exp)
+        mk = QPushButton(tr("生成调货单"))
+        mk.setObjectName("Primary")
+        mk.setToolTip(tr("表格里显示的行，每对门店生成一张调货单草稿（只有采购部看得到，批准以后才发到门店）"))
+        mk.clicked.connect(self.make_sheets)
+        bar.addWidget(mk)
         lay.addLayout(bar)
         lay.addWidget(self.table, 1)
         self.ctl.rendered.connect(lambda n, tot: self.count.setText(tr("显示 {0} / {1} 行", n, tot)))
@@ -492,6 +499,38 @@ class TransferSuggestDialog(QDialog):
         self.table.item(k, 5).setToolTip(self.ts[i]["name"] or "")
         if self.ts[i]["to_days"] < 3:
             self.table.item(k, 11).setForeground(QColor(T("err")))
+
+    def make_sheets(self):
+        import commands as C
+        import transfer_flow as TF
+        rows = [self.ts[i] for i in self.ctl.visible]
+        if not rows:
+            return
+        try:
+            book = C.transfer_book(self.settings)
+        except Exception as e:
+            QMessageBox.warning(self, tr("生成调货单"), str(e))
+            return
+        sheets = TF.from_suggestions(rows, self.settings, book)
+        if not sheets:
+            QMessageBox.information(self, tr("生成调货单"), tr(
+                "没有能生成的调货单：每对门店合计不到 € {0:g}、门店设置了不调出 / 不调入，或者这些商品已经在调货单里了",
+                TF.MIN_SHEET))
+            return
+        txt = "\n".join(f"· {_store_name(s['frm'])} → {_store_name(s['to'])}：{len(s['lines'])} " + tr("个商品") +
+                        f"，€{s['value']:,.0f}" for s in sheets[:12])
+        more = tr("\n……还有 {0} 张", len(sheets) - 12) if len(sheets) > 12 else ""
+        if QMessageBox.question(self, tr("生成调货单"), tr(
+                "生成 {0} 张调货单草稿？\n{1}{2}\n\n草稿只有采购部看得到；在「门店调货」里批准后才发到门店。可以撤销（删掉草稿）。",
+                len(sheets), txt, more)) != QMessageBox.Yes:
+            return
+        try:
+            ids, self.created_undo, _s = C.transfers_create(self.settings, book, rows)
+        except Exception as e:
+            QMessageBox.warning(self, tr("生成调货单"), tr("保存不了：{0}", e))
+            return
+        self.created = ids
+        self.accept()
 
     def export(self):
         rows = [self.ts[i] for i in self.ctl.visible]

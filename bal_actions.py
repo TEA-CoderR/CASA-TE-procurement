@@ -340,7 +340,7 @@ def transfer_suggestions(rows, days, stores, donors=None, warehouse=0):
     """
     rows = SELL OUT 商品行（每行 per[门店] = {stock, sq, pq, pv, cost, sv}，库存是现在的）；days = 这段时间几天；
     stores = 参与的门店（仓库不算）；donors = {(门店, 供应商)}：只从这些「压货」的店 × 供应商调出（None = 都可以）。
-    返回 [{code, ean, name, sup, sup_name, frm, to, qty, value, price, frm_stock, frm_days, to_stock, to_days, to_daily}]，
+    返回 [{code, ean, name, sup, sup_name, frm, to, qty, value, price, frm_stock, frm_days, to_stock, to_days, to_daily, dept}]，
     货值大的在前。一个商品先给最缺的店，从多出来最多的店调；同一家调出店调给几家店时，留够自己的那份不重复算
     """
     days = max(1, int(days or 1))
@@ -400,7 +400,8 @@ def transfer_suggestions(rows, days, stores, donors=None, warehouse=0):
             out.append({"code": r.get("code"), "ean": r.get("ean"), "name": r.get("name"), "sup": r.get("sup"),
                         "sup_name": r.get("sup_name"), "frm": frm, "to": s, "qty": q, "price": price,
                         "value": q * price, "frm_stock": fs, "frm_days": _cover(fs, fd), "to_stock": ts,
-                        "to_days": cov, "to_daily": td})
+                        "to_days": cov, "to_daily": td,
+                        "dept": " · ".join(x for x in (r.get("cat_name"), r.get("mid")) if x)})   # 扫码枪按部门排拣货顺序
     out.sort(key=lambda x: -x["value"])
     return out
 
