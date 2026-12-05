@@ -95,8 +95,8 @@ def test_history_reads_last_allocation(tmp_path):
     os.makedirs(d / "_备份")
     os.makedirs(d / "ORDINE")
     (d / "ORDINE" / "o.xlsx").write_bytes(b"o")
-    data = {"suppliers": [{"name": "MELONI", "rows": 3, "colli": 4, "amount": 120.5}, {"name": "X", "rows": 0}],
-            "final_cost": 120.5, "scenario": "全部供应商", "orders": [str(d / "Ordini" / "Ordine_MARLIA_MELONI.xlsx")],
+    data = {"suppliers": [{"name": "m.xlsx", "rows": 3, "colli": 4, "amount": 120.5}, {"name": "X", "rows": 0}],
+            "final_cost": 120.5, "supplier_labels": {"m.xlsx": "MELONI"}, "scenario": "全部供应商", "orders": [str(d / "Ordini" / "Ordine_MARLIA_MELONI.xlsx")],
             "state": {"ordine_file": str(d / "ORDINE" / "o.xlsx"), "assignment": {}, "baseline": {}, "sources": {}, "rows": []}}
     (d / "_备份" / "last_allocation.json").write_text(json.dumps(data), encoding="utf-8")
     h = DF.history(str(root), days=3)
