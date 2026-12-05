@@ -4,7 +4,7 @@
 """
 import json
 
-COMPANY_DEFAULTS_VER = 49          # v3.3.55 发布时同步
+COMPANY_DEFAULTS_VER = 50          # v3.3.56 发布时同步
 
 COMPANY_DEFAULTS = json.loads(r'''
 {
@@ -68,10 +68,10 @@ COMPANY_DEFAULTS = json.loads(r'''
   "lines_columns_ver": 1,
   "lines_thumb_w": 1,
   "lines_widths": {
-   "0": 459,
+   "0": 648,
    "1": 0,
-   "10": 104,
-   "11": 71,
+   "10": 88,
+   "11": 74,
    "12": 0,
    "13": 0,
    "2": 92,
@@ -1174,7 +1174,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "list_columns_ver": 1,
   "list_widths": {
    "0": 120,
-   "1": 3876,
+   "1": 4172,
    "2": 134,
    "3": 130,
    "4": 56,
@@ -1302,13 +1302,13 @@ COMPANY_DEFAULTS = json.loads(r'''
   "cols_widths": {
    "0": 0,
    "1": 70,
-   "10": 76,
-   "11": 76,
-   "12": 95,
+   "10": 80,
+   "11": 80,
+   "12": 96,
    "13": 145,
-   "14": 66,
+   "14": 80,
    "15": 97,
-   "16": 70,
+   "16": 80,
    "17": 111,
    "18": 180,
    "19": 150,
@@ -1323,10 +1323,10 @@ COMPANY_DEFAULTS = json.loads(r'''
    "27": 312,
    "3": 82,
    "4": 95,
-   "5": 74,
-   "6": 81,
-   "7": 70,
-   "8": 74,
+   "5": 80,
+   "6": 104,
+   "7": 72,
+   "8": 80,
    "9": 120
   },
   "zoom": 1.0
@@ -1620,6 +1620,37 @@ COMPANY_DEFAULTS = json.loads(r'''
    5
   ],
   "use_supplier_cycles": true
+ },
+ "supplier_grid_cols": {
+  "items_cols_hidden": [
+   6
+  ],
+  "items_cols_hidden_ver": 1,
+  "items_columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7,
+   8,
+   9
+  ],
+  "items_columns_ver": 1,
+  "items_widths": {
+   "0": 234,
+   "1": 124,
+   "2": 76,
+   "3": 110,
+   "4": 58,
+   "5": 76,
+   "6": 0,
+   "7": 150,
+   "8": 64,
+   "9": 200
+  }
  },
  "supplier_names": {
   "(Prezzi)FlliPetrillo_Base_05_12.xlsx": "PETRILLO",
@@ -1962,7 +1993,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "transit_dlg_cols_hidden_ver": 1,
   "transit_dlg_columns_ver": 1,
   "write_excel": true,
-  "written_at": "12-01 19:06"
+  "written_at": "12-05 11:05"
  },
  "update_auto": true,
  "volantino": {
