@@ -2153,3 +2153,191 @@ def bms_split_export_links(settings, out, actor=None, via="desktop", path=None):
     n = B.export_links(B.load_links(path), out)
     audit(actor or settings.get("user_name") or "", via, "bms_split_export_links", {"path": out}, {"rows": n})
     return n
+
+
+# ===================================================================== 供应商 Griglia：写回 SCHEDA（2026-12-05 第 3 步）
+SCHEDA_BACKUPS = 5        # 同步文件夹 Griglia programma\backup 里每份 SCHEDA 留最近 5 份写回前的备份（别的电脑也能撤销）
+
+
+def write_scheda_cells(path, writes, excel=None):
+    """用 Excel 打开 path，按 writes 改格子的值（只改值，不碰格式 / 图片），存盘。excel = 测试用的假 Excel"""
+    own = excel is None
+    if own:
+        import pythoncom
+        import win32com.client as win32
+        pythoncom.CoInitialize()
+        excel = win32.DispatchEx("Excel.Application")
+        excel.Visible = False
+        excel.DisplayAlerts = False
+        excel.ScreenUpdating = False
+    wb = None
+    try:
+        wb = excel.Workbooks.Open(os.path.abspath(path))
+        for w in writes:
+            wb.Worksheets(w["sheet"]).Cells(w["row"], w["col"]).Value = w["value"]
+        wb.Save()
+    finally:
+        if wb is not None:
+            try:
+                wb.Close(SaveChanges=False)
+            except Exception:
+                pass
+        if own:
+            try:
+                excel.Quit()
+            except Exception:
+                pass
+
+
+def scheda_diff(before, after, writes, limit=200):
+    """
+    改之前 / 改之后两份 SCHEDA 每一页逐格比（内容、公式、删除线）：只有 writes 里那几格可以变，而且要变成要写的值。
+    返回 ([(页!格子, 改之前, 改之后)], 比了几个格子)
+    """
+    import openpyxl
+    import griglia_replace as GR
+    import supplier_grid as SG
+    from openpyxl.utils import get_column_letter
+    wb = openpyxl.load_workbook(before, read_only=True)
+    try:
+        sheets = list(wb.sheetnames)
+    finally:
+        wb.close()
+    wb = openpyxl.load_workbook(after, read_only=True)
+    try:
+        if list(wb.sheetnames) != sheets:
+            return [("（页）", ", ".join(sheets), ", ".join(wb.sheetnames))], 0
+    finally:
+        wb.close()
+    want = {(w["sheet"], w["row"], w["col"]): w for w in writes}
+    out, n = [], 0
+    for t in sheets:
+        width = max([GR._data_width(before, t)] + [c for (s, _r, c) in want if s == t])
+        b = GR._sheet_cells(before, t, width)
+        a = GR._sheet_cells(after, t, width)
+        n += len(b)
+        for key in sorted(set(b) | set(a)):
+            r, c = key
+            w = want.get((t, r, c))
+            bv, av = b.get(key, (None, False)), a.get(key, (None, False))
+            if w is not None:
+                ok = SG._same_cell(w["f"], av[0], w["value"]) and av[1] == bv[1]
+            else:
+                ok = bv == av
+            if not ok:
+                out.append(("%s!%s%d" % (t, get_column_letter(c), r), bv[0], av[0]))
+                if len(out) >= limit:
+                    return out, n
+        for (s, r, c), w in want.items():           # 要写的格子原来是空的：上面没比到
+            if s == t and (r, c) not in a and (r, c) not in b and w["value"] not in (None, ""):
+                out.append(("%s!%s%d" % (t, get_column_letter(c), r), None, None))
+    return out, n
+
+
+def _scheda_backup(store, target):
+    import shutil
+    from datetime import datetime
+    bdir = os.path.join(store, "backup")
+    os.makedirs(bdir, exist_ok=True)
+    stem, ext = os.path.splitext(os.path.basename(target))
+    bk = os.path.join(bdir, f"{stem}_{datetime.now():%Y%m%d_%H%M%S}{ext}")
+    shutil.copy2(target, bk)
+    olds = sorted(f for f in os.listdir(bdir) if f.startswith(stem + "_") and f.endswith(ext))
+    for f in olds[:-SCHEDA_BACKUPS]:
+        try:
+            os.remove(os.path.join(bdir, f))
+        except OSError:
+            pass
+    return bk
+
+
+def scheda_writeback(settings, sid, by=None, via="desktop", excel=None, log=None, out=None, book=None):
+    """
+    把程序里改过的价格 / 箱规等写回这家供应商的 SCHEDA（用户 12-04：点「更新 SCHEDA」才写）：
+      1. supplier_grid.plan_writeback 算出要改的格子（公式格、导入后 Excel 里改过的格子不动，列在 skipped）；
+      2. 本机临时副本上用 Excel 改 → 逐页逐格核对：只有这几格变了、变成要写的值；
+      3. out 给了 = 模拟：改好的副本存到 out，原文件不动；
+      4. 不是模拟：原文件这段时间没人动过、没被 Excel 打开 → 先备份（同步文件夹 Griglia programma\\backup）→ 放回；
+         记一条 writeback 记录（撤销用）→ 只重读这一家的 SCHEDA 存成新的导入（程序里这家「还没写回」清掉）。
+    返回 {"plan", "checked", "out" 或 "backup" / "event"}
+    """
+    import shutil
+    import tempfile
+    import supplier_grid as SG
+    book = book or SG.load(settings)
+    if book is None:
+        raise RuntimeError(tr("还没导入过供应商 Griglia"))
+    s = book.by_id.get(sid)
+    if s is None:
+        raise RuntimeError(tr("没有这家供应商"))
+    target = s["path"]
+    by = by or settings.get("user_name") or os.environ.get("USERNAME") or ""
+    d, name = os.path.dirname(target), os.path.basename(target)
+    if not os.path.isfile(target):
+        raise RuntimeError(tr("找不到 SCHEDA：{0}", target))
+    if os.path.exists(os.path.join(d, "~$" + name)):
+        raise RuntimeError(tr("SCHEDA 正被 Excel 打开着（{0}），请先关掉", name))
+    plan = SG.plan_writeback(book, sid)
+    res = {"plan": plan, "checked": 0, "file": target}
+    if not plan["writes"]:
+        return res
+    st0 = os.stat(target)
+    tmp_dir = tempfile.mkdtemp(prefix="casate_scheda_")
+    work = os.path.join(tmp_dir, name)
+    try:
+        shutil.copy2(target, work)
+        write_scheda_cells(work, plan["writes"], excel=excel)
+        diffs, n = scheda_diff(target, work, plan["writes"])
+        res["checked"] = n
+        if diffs:
+            if log:
+                for c, b_, a_ in diffs:
+                    log(f"⚠ SCHEDA 核对：{c} {b_!r} → {a_!r}")
+            sample = "；".join(f"{c}：{b_!r} → {a_!r}" for c, b_, a_ in diffs[:3])
+            raise RuntimeError(tr("核对没通过：除了要改的格子，还有 {0} 个格子不对（{1}），原文件没有改", len(diffs), sample))
+        if out:
+            shutil.copy2(work, out)
+            res["out"] = out
+            audit(by, via, "scheda_writeback_simulate", {"file": target, "out": out, "cells": len(plan["writes"])}, None)
+            return res
+        st1 = os.stat(target)
+        if (st1.st_mtime, st1.st_size) != (st0.st_mtime, st0.st_size) or os.path.exists(os.path.join(d, "~$" + name)):
+            raise RuntimeError(tr("改的时候 SCHEDA 被别人打开或保存过（{0}），没有放回，请再试一次", name))
+        bk = _scheda_backup(book.store, target)
+        tmp = target + ".casate_tmp"
+        shutil.copy2(work, tmp)
+        os.replace(tmp, target)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    st2 = os.stat(target)
+    ev = SG.add_event(book.store, {"op": "writeback", "id": SG.new_id(), "sid": sid, "file": target, "backup": bk,
+                                   "cells": len(plan["writes"]), "size": st2.st_size, "mtime": st2.st_mtime,
+                                   "items": len({w["k"] for w in plan["writes"]})})
+    SG.reimport_one(book.store, sid, target)
+    audit(by, via, "scheda_writeback", {"file": target, "backup": bk, "cells": len(plan["writes"]),
+                                        "skipped": len(plan["skipped"])}, None)
+    res.update(backup=bk, event=ev)
+    return res
+
+
+def scheda_writeback_undo(settings, ev, by=None, via="desktop", store=None):
+    """撤销一次写回：SCHEDA 写回以后没人再动过 → 用备份换回去、重读这一家；动过了就不自动撤销（说明备份在哪）"""
+    import shutil
+    import supplier_grid as SG
+    store = store or SG.store_dir(settings)
+    target, bk = ev["file"], ev["backup"]
+    by = by or settings.get("user_name") or os.environ.get("USERNAME") or ""
+    if not os.path.isfile(bk):
+        raise RuntimeError(tr("找不到备份：{0}", bk))
+    d, name = os.path.dirname(target), os.path.basename(target)
+    st = os.stat(target)
+    if abs(st.st_mtime - ev["mtime"]) > 2 or st.st_size != ev["size"]:
+        raise RuntimeError(tr("写回以后 SCHEDA 又被改过，不能自动撤销。写回前的备份在：{0}", bk))
+    if os.path.exists(os.path.join(d, "~$" + name)):
+        raise RuntimeError(tr("SCHEDA 正被 Excel 打开着（{0}），请先关掉", name))
+    tmp = target + ".casate_tmp"
+    shutil.copy2(bk, tmp)
+    os.replace(tmp, target)
+    SG.add_event(store, {"op": "writeback_undo", "target": ev["id"], "sid": ev["sid"], "file": target})
+    SG.reimport_one(store, ev["sid"], target)
+    audit(by, via, "scheda_writeback_undo", {"file": target, "backup": bk}, None)

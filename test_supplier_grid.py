@@ -293,3 +293,122 @@ def test_pricelist_read_and_match(tmp_path):
     res = SG.match_pricelist(book, sid, pl, box_price=True, discount=10)
     up = next(x for x in res if x.get("it") and x["it"]["desc"] == "DETERSIVO 1L")
     assert up["new_price"] == round(1.6 / 12 * 0.9, 4)
+
+
+# ------------------------------------------------------------------ 第 3 步：写回 SCHEDA
+class _XlCell:
+    def __init__(self, ws, r, c):
+        self.ws, self.r, self.c = ws, r, c
+
+    @property
+    def Value(self):
+        return self.ws.cell(self.r, self.c).value
+
+    @Value.setter
+    def Value(self, v):
+        self.ws.cell(self.r, self.c).value = v
+
+
+class _XlBook:
+    def __init__(self, path):
+        from openpyxl import load_workbook
+        self.path, self.wb = path, load_workbook(path)
+
+    def Worksheets(self, name):
+        ws = self.wb[name]
+        return type("S", (), {"Cells": lambda _s, r, c: _XlCell(ws, r, c)})()
+
+    def Save(self):
+        self.wb.save(self.path)
+
+    def Close(self, SaveChanges=False):
+        pass
+
+
+class _Xl:
+    """假 Excel：用 openpyxl 改值、存盘（测试里代替 win32com）"""
+
+    def __init__(self):
+        self.opened = []
+        self.Workbooks = type("W", (), {"Open": lambda _s, p: (self.opened.append(p), _XlBook(p))[1]})()
+
+
+def _wb_value(path, sheet, addr):
+    from openpyxl import load_workbook
+    wb = load_workbook(path)
+    try:
+        return wb[sheet][addr].value
+    finally:
+        wb.close()
+
+
+def test_writeback_plan_write_check_and_undo(tmp_path):
+    import commands as CMD
+    settings, root, book = _book(tmp_path)
+    path = str(root / "04 Centrale" / "LUNEDI" / "SCHEDA ACME 2308.xlsx")
+    # 汇总页 SPUGNA 的件价是公式：程序不改它
+    from openpyxl import load_workbook
+    wb = load_workbook(path)
+    wb["GRIGLIA PER TUTTI PDV"]["J10"] = "=FOIANO!J10"
+    wb.save(path)
+    SG.import_all(settings, pc="PC1", usr="xh", now=datetime(2026, 12, 5, 9, 30, 0))
+    book = SG.load(settings)
+    a, sp, s3 = _it(book, "DETERSIVO 1L"), _it(book, "SPUGNA"), _it(book, "SAPONE 500ML X3")
+    evs, _b = SG.make_events(book, [(a, "price", 1.6), (sp, "price", 0.5), (s3, "pack", 6)])
+    SG.save_events(book, evs, pc="PC1", usr="xh", now=datetime(2026, 12, 5, 10, 0, 0))
+    plan = SG.plan_writeback(book, a["sup"])
+    w = {(x["sheet"], x["addr"]): x["value"] for x in plan["writes"]}
+    # DETERSIVO 1L 件价：五个门店页里 MARLIA 本来就是 1.65（和导入时 FOIANO 的 1.5 不一样）→ 不覆盖
+    assert w[("FOIANO", "J6")] == 1.6 and w[("GRIGLIA PER TUTTI PDV", "J6")] == 1.6 and ("MARLIA", "J6") not in w
+    assert w[("FOIANO", "G8")] == 6                                  # SAPONE X3 箱规
+    sk = {(x["sheet"], x["addr"]): x["why"] for x in plan["skipped"]}
+    assert "公式" in sk[("GRIGLIA PER TUTTI PDV", "J10")] and "1.65" in sk[("MARLIA", "J6")]
+    assert len(plan["writes"]) == 6 * 3 - 2
+    # 模拟：改好的副本另存，原文件不动
+    st = os.stat(path)
+    out = str(tmp_path / "sim.xlsx")
+    res = CMD.scheda_writeback(settings, a["sup"], excel=_Xl(), out=out, book=book)
+    assert res["out"] == out and _wb_value(out, "FOIANO", "J6") == 1.6 and _wb_value(path, "FOIANO", "J6") == 1.5
+    assert os.stat(path).st_mtime == st.st_mtime
+    assert _wb_value(out, "GRIGLIA PER TUTTI PDV", "J10") == "=FOIANO!J10"
+    # 真写：放回、备份、重读这一家
+    res = CMD.scheda_writeback(settings, a["sup"], excel=_Xl(), book=book)
+    assert _wb_value(path, "FOIANO", "J6") == 1.6 and _wb_value(path, "S.MARCO", "G8") == 6
+    assert _wb_value(path, "MARLIA", "J6") == 1.65
+    assert os.path.isfile(res["backup"]) and _wb_value(res["backup"], "FOIANO", "J6") == 1.5
+    book2 = SG.load(settings)
+    a2 = _it(book2, "DETERSIVO 1L")
+    assert a2["price"] == 1.6 and not book2.changed(a2) and book2.stale == []
+    assert not book2.changed(_it(book2, "SAPONE 500ML X3"))
+    # 撤销：换回备份，程序里改的又变成「还没写回」
+    CMD.scheda_writeback_undo(settings, res["event"])
+    assert _wb_value(path, "FOIANO", "J6") == 1.5
+    book3 = SG.load(settings)
+    a3 = _it(book3, "DETERSIVO 1L")
+    assert a3["price"] == 1.6 and book3.changed(a3) == {"price": 1.5}
+
+
+def test_writeback_refuses_when_check_fails(tmp_path):
+    import commands as CMD
+    settings, root, book = _book(tmp_path)
+    path = str(root / "04 Centrale" / "LUNEDI" / "SCHEDA ACME 2308.xlsx")
+    a = _it(book, "DETERSIVO 1L")
+    evs, _b = SG.make_events(book, [(a, "price", 1.6)])
+    SG.save_events(book, evs, pc="PC1", usr="xh", now=datetime(2026, 12, 5, 10, 0, 0))
+
+    class Bad(_Xl):                          # 多改了一格：核对不过，原文件不能动
+        def __init__(self):
+            super().__init__()
+            orig = self.Workbooks.Open
+
+            def opener(p):
+                b = orig(p)
+                b.wb["FOIANO"]["A1"] = "ROTTO"
+                return b
+            self.Workbooks.Open = opener
+    try:
+        CMD.scheda_writeback(settings, a["sup"], excel=Bad(), book=book)
+        assert False
+    except RuntimeError as e:
+        assert "核对没通过" in str(e)
+    assert _wb_value(path, "FOIANO", "J6") == 1.5

@@ -106,6 +106,7 @@ class SupplierGridPage:
         self.b_hist.clicked.connect(self._show_history)
         self.b_more, _acts = more_menu([
             (tr("重新读改动记录"), self._refresh, tr("读别的电脑刚保存的改动")),
+            (tr("撤销上一次更新 SCHEDA"), self._undo_writeback, tr("选中的供应商最近一次写回 SCHEDA：用写回前的备份换回去（写回以后 SCHEDA 没人再改过才行）")),
             (tr("打开数据文件夹"), self._open_store, tr("程序存导入数据和改动记录的文件夹（同步文件夹里的 Griglia programma）")),
         ])
         self.hero.add(self.b_more)
@@ -169,10 +170,14 @@ class SupplierGridPage:
         self.b_pl = button(tr("导入价目表"), self._pricelist, tip=tr(
             "供应商发来的新价目表（Excel / CSV）和这家供应商的商品逐个对：涨价、降价、箱规变了、新商品、价目表里没有；"
             "勾选要改的再保存"))
+        self.b_write = CountButton(tr("更新 SCHEDA"), None)
+        self.b_write.setToolTip(tr("把程序里改过的件价、箱规等写进这家供应商的 SCHEDA（订货用的 Excel）。写之前列出每一个要改的格子"
+                                   "给你确认；先在副本上改、逐格核对，再放回；写之前备份，可以撤销"))
+        self.b_write.clicked.connect(self._writeback)
         self.b_info = button(tr("供应商资料"), self._show_info,
                              tip=tr("SCHEDA ANAGRAFICA 那一页：公司、联系人、邮箱、付款、起订量（可以改）"))
         self.b_open = button(tr("打开 SCHEDA"), self._open_scheda, tip=tr("用 Excel 打开这家供应商的 SCHEDA（只看，程序不改）"))
-        for b in (self.b_batch, self.b_pl, self.b_info, self.b_open):
+        for b in (self.b_batch, self.b_pl, self.b_write, self.b_info, self.b_open):
             head.addWidget(b, 0, Qt.AlignTop)
         right.v.addLayout(head)
 
@@ -410,6 +415,9 @@ class SupplierGridPage:
         self.b_open.setEnabled(s is not None)
         self.b_pl.setEnabled(s is not None)
         self.b_batch.setEnabled(self.book is not None)
+        n = sum(1 for it in (s or {}).get("items") or () if it.get("orig")) if s else 0
+        self.b_write.set_count(n or None)
+        self.b_write.setEnabled(bool(n))
         if s is None:
             it = self.tree.currentItem()
             self.d_title.setText(it.text(0) if it is not None and self.book else tr("全部供应商"))
@@ -686,6 +694,7 @@ class SupplierGridPage:
         n = len({(e["sid"], e.get("k") or e.get("item", {}).get("k")) for e in evs})
         self.win.log(tr("[供应商 Griglia] {0}：{1} 个商品（{2}）", title, n, dlg.why()))
         self.b_hist.set_count(b.pending_count() or None)
+        self._paint_head()
         self.ctl.render()
         if any(e["op"] == "add" for e in evs):
             self._fill_tree()
@@ -784,6 +793,77 @@ class SupplierGridPage:
         i = self.ctl.row_at(r) if r >= 0 and len(self.t.selectionModel().selectedRows()) == 1 else None
         x = self.rows[i] if i is not None else None
         HistoryDialog(self.win, self.book, self.settings, sup=self._cur_sup(), item=x, on_undo=self._undo).exec()
+
+    # ------------------------------------------------------------------ 写回 SCHEDA（第 3 步）
+    def _writeback(self):
+        s = self._cur_sup()
+        if s is None or self.book is None:
+            return
+        if self.pending:
+            QMessageBox.information(self.win, tr("更新 SCHEDA"), tr("有改了还没保存的格子，先点「保存改动」或「放弃改动」"))
+            return
+        from erp_widgets import BusyDialog
+        plan, err = BusyDialog.run(self.win, tr("更新 SCHEDA"), tr("正在看 {0} 要改哪些格子", s["file"]),
+                                   lambda: SG.plan_writeback(self.book, s["id"]))
+        if err is not None:
+            QMessageBox.warning(self.win, tr("更新 SCHEDA"), tr("SCHEDA 读不了：{0}", err))
+            return
+        dlg = WritebackDialog(self.win, s, plan, self.settings)
+        if dlg.exec() != QDialog.Accepted or not plan["writes"]:
+            return
+        self._run_writeback(s, out=dlg.sim_path)
+
+    def _run_writeback(self, s, out=None):
+        import commands as CMD
+        from erp_widgets import BusyDialog, excel_call, open_file
+        book, settings = self.book, self.settings
+        res, err = BusyDialog.run(self.win, tr("更新 SCHEDA"), tr("正在改 {0}（副本上改、逐格核对）", s["file"]),
+                                  lambda: excel_call(lambda: CMD.scheda_writeback(settings, s["id"], book=book, out=out,
+                                                                                    log=self.win.log)))
+        if err is not None:
+            self.win.log(tr("❌ 更新 SCHEDA 失败：{0}", err))
+            QMessageBox.warning(self.win, tr("更新 SCHEDA"), str(err))
+            return
+        n = len(res["plan"]["writes"])
+        if out:
+            self.win.log(tr("[供应商 Griglia] 模拟更新 {0}：{1} 个格子，副本 {2}", s["name"], n, out))
+            open_file(self.win, out)
+            return
+        self.win.log(tr("[供应商 Griglia] 更新了 {0} 的 SCHEDA：{1} 个格子，备份 {2}", s["name"], n, res.get("backup")))
+        ev = res.get("event")
+        self.reload()
+        self.win.show_toast(tr("{0} 的 SCHEDA 改好了：{1} 个格子", s["name"], n), 8000,
+                            action=(tr("撤销"), lambda: self._undo_writeback(ev)))
+
+    def _undo_writeback(self, ev=None):
+        import commands as CMD
+        from erp_widgets import BusyDialog
+        if self.book is None:
+            return
+        if ev is None:
+            s = self._cur_sup()
+            if s is None:
+                self.win.show_toast(tr("先在左边选一家供应商"))
+                return
+            evs = SG.read_events(self.book.store)
+            undone = {e.get("target") for e in evs if e.get("op") == "writeback_undo"}
+            ev = next((e for e in reversed(evs) if e.get("op") == "writeback" and e.get("sid") == s["id"]
+                       and e.get("id") not in undone), None)
+            if ev is None:
+                self.win.show_toast(tr("{0} 还没有更新过 SCHEDA", s["name"]))
+                return
+        if QMessageBox.question(self.win, tr("撤销更新 SCHEDA"), tr(
+                "用 {0} 写回前的备份换回 {1}（{2} 个格子回到原来的值）。程序里改的会变回「还没写回」。",
+                (ev.get("t") or "")[:16].replace("T", " "), os.path.basename(ev["file"]), ev.get("cells"))) != QMessageBox.Yes:
+            return
+        _r, err = BusyDialog.run(self.win, tr("撤销更新 SCHEDA"), tr("正在换回备份"),
+                                 lambda: CMD.scheda_writeback_undo(self.settings, ev, store=self.book.store))
+        if err is not None:
+            QMessageBox.warning(self.win, tr("撤销更新 SCHEDA"), str(err))
+            return
+        self.win.log(tr("[供应商 Griglia] 撤销了 {0} 的更新 SCHEDA", os.path.basename(ev["file"])))
+        self.reload()
+        self.win.show_toast(tr("撤销好了：{0} 换回了写回前的样子", os.path.basename(ev["file"])))
 
     def _open_store(self):
         from theme import open_path
@@ -1561,6 +1641,111 @@ class HistoryDialog(QDialog):
             return
         self.accept()
         self.on_undo(x["batch"])
+
+
+class WritebackDialog(QDialog):
+    """更新 SCHEDA 之前：要改的每一个格子（页 · 格子 · 列 · 商品 · 原来 · 改成）、不改的格子和原因"""
+
+    def __init__(self, win, sup, plan, settings):
+        super().__init__(win)
+        from erp_widgets import fit_to_screen, TableSortFilter
+        from main import make_table
+        from page_kit import Seg, button
+        self.plan, self.sim_path = plan, None
+        self.setObjectName("Dialog")
+        self.setWindowTitle(tr("更新 SCHEDA · {0}", sup["name"]))
+        self.resize(1080, 660)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(20, 18, 20, 16)
+        v.setSpacing(10)
+        w = plan["writes"]
+        head = QLabel(tr("{0}：改 {1} 个格子（{2} 个商品，{3} 页）", sup["file"], len(w), len({x["k"] for x in w}),
+                         len({x["sheet"] for x in w})))
+        head.setObjectName("Section")
+        head.setWordWrap(True)
+        v.addWidget(head)
+        notes = []
+        if plan["skipped"]:
+            notes.append(tr("{0} 个格子不改（见「不改的格子」）", len(plan["skipped"])))
+        if plan["adds"]:
+            notes.append(tr("程序里新加的 {0} 个商品还不会写进去，要在 Excel 里手加", len(plan["adds"])))
+        if plan["sup"]:
+            notes.append(tr("供应商资料的改动还不会写进 ANAGRAFICA"))
+        if notes:
+            box = QLabel("\n".join("· " + x for x in notes))
+            box.setWordWrap(True)
+            box.setStyleSheet("background:%s;color:%s;border-radius:8px;padding:8px 10px;" % (T("warn_soft"), T("warn")))
+            v.addWidget(box)
+        tabs = [("w", tr("要改的格子") + f" {len(w):,}")]
+        if plan["skipped"]:
+            tabs.append(("s", tr("不改的格子") + f" {len(plan['skipped']):,}"))
+        self.kind = "w"
+        self.seg = Seg(tabs, "w")
+        self.seg.changed.connect(self._set_kind)
+        from PySide6.QtWidgets import QSizePolicy
+        self.seg.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        v.addWidget(self.seg)
+        self.heads = [tr("商品"), tr("页"), tr("格子"), tr("列"), tr("原来"), tr("改成"), tr("说明")]
+        self.t = make_table(self.heads, numeric_cols=(4, 5))
+        self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        for c, wd in enumerate((280, 160, 64, 120, 90, 90, 420)):
+            self.t.setColumnWidth(c, wd)
+        _add_thumbs(self.t, settings)
+        self.rows = []
+        self.ctl = TableSortFilter(self.t, lambda: len(self.rows), self._text, self._fill, lazy=True)
+        v.addWidget(self.t, 1)
+        v.addWidget(_faint(tr("先在本机副本上改、逐格核对（别的格子一个都不能变）才放回；放回前备份到同步文件夹 Griglia programma\\backup，"
+                              "改完可以撤销。只改值，不改格式。请先关掉这份 SCHEDA")))
+        b_sim = button(tr("先生成副本看看"), self._sim, tip=tr("把改好的样子存成另一个文件打开给你看，原来的 SCHEDA 不动"))
+        b_cancel = QPushButton(tr("取消"))
+        b_cancel.clicked.connect(self.reject)
+        b_ok = button(tr("更新 SCHEDA"), self.accept, primary=True)
+        b_ok.setEnabled(bool(w))
+        b_sim.setEnabled(bool(w))
+        _buttons(v, b_sim, None, b_cancel, b_ok)
+        self._set_kind("w")
+        fit_to_screen(self)
+
+    def _set_kind(self, k):
+        self.kind = k
+        self.rows = self.plan["writes"] if k == "w" else self.plan["skipped"]
+        self.t.setColumnHidden(6, k == "w")          # 要改的格子没有「说明」
+        self.ctl.render()
+
+    def _text(self, i, c):
+        x = self.rows[i]
+        f = x["f"]
+        if c == 0:
+            return x["desc"]
+        if c == 1:
+            return x["sheet"]
+        if c == 2:
+            return x.get("addr") or ""
+        if c == 3:
+            return x.get("head") or tr(SG.FIELD_TEXT.get(f, f))
+        if c == 4:
+            return _show(f, x["old"])
+        if c == 5:
+            return _show(f, x["new"])
+        if c == 6:
+            return x.get("why") or ""
+        return ""
+
+    def _fill(self, i, k):
+        from main import table_set_row
+        table_set_row(self.t, k, [self._text(i, c) for c in range(len(self.heads))])
+        it = self.t.item(k, 0)
+        if it is not None:
+            it.setData(EAN_ROLE, (self.rows[i]["k"].split("|")[0] if not self.rows[i]["k"].startswith(("#", "~")) else ""))
+        it = self.t.item(k, 6)
+        if it is not None:
+            it.setToolTip(self.rows[i].get("why") or "")
+
+    def _sim(self):
+        import tempfile
+        stem, ext = os.path.splitext(os.path.basename(self.plan["file"]))
+        self.sim_path = os.path.join(tempfile.gettempdir(), f"{stem}_模拟{ext}")
+        self.accept()
 
 
 class IssuesDialog(QDialog):
