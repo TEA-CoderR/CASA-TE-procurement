@@ -6342,5 +6342,7 @@ TRANSLATIONS = {
     '这家门店还没比价': ('This store has not been compared yet', 'Questo negozio non è ancora stato confrontato'),
     '{0}：共用报价没同步过来：{1}': ('{0}: shared quotes not synced: {1}', '{0}: listini condivisi non sincronizzati: {1}'),
     '[演练] 不存历史记录、不写回扫码枪平台': ('[Test run] History not saved, nothing written back to the scanner platform', '[Prova] Storico non salvato, niente scritto sulla piattaforma scanner'),
+    '　【演练窗口 · 副本数据 · 不会发信】': ('  [Test window · copy of the data · no emails sent]', '  [Finestra di prova · copia dei dati · nessuna email inviata]'),
+    '演练模式不发信': ('Test mode: no emails are sent', 'Modalità prova: nessuna email viene inviata'),
     # ==== B 新加的翻译写在这一行上面 ====
 }

@@ -178,3 +178,23 @@ def test_send_prepare_reports_mail_problem_instead_of_failing(tmp_path, monkeypa
     monkeypatch.setattr(C, "order_mail_draft", boom)
     r = MD.deter_send_prepare(ctx, {"order_ids": ["x"], "buyer": "Lucas"})
     assert "演练：不会发" in r and "还没设置邮箱" in r["邮件"][0]["不能发"]
+
+
+def test_ui_prepare_copy_settings_only_db_password(tmp_path, monkeypatch):
+    s = _real(tmp_path)
+    sb = DF.sandbox_create(s, s["wholesale_root"], str(tmp_path / "sb"), tag="u")
+    os.makedirs(os.path.join(sb["root"], "4 比价结果", "2026-12-05", "MARLIA", "ORDINE"))
+    cred = tmp_path / "credentials.json"
+    cred.write_text(json.dumps({"db.password": "x", "booking.token": "t", "mail.a@b.it": "p"}), encoding="utf-8")
+    import datetime as _d
+    info = DF.ui_prepare(s, sb, str(cred), day=_d.date(2026, 12, 5))
+    got = json.load(open(info["settings"], encoding="utf-8"))
+    assert got["_dry_run"] and got["wholesale_root"] == sb["root"] and got["tracking"]["folder"] == sb["tracking"]
+    assert got["wholesale_batch"]["stores"] == {"2": os.path.join(sb["root"], "4 比价结果", "2026-12-05", "MARLIA")}
+    assert json.load(open(os.path.join(info["cred"], "credentials.json"))) == {"db.password": "x"}   # 邮箱 / 平台密码不给
+
+
+def test_send_order_refuses_in_dry_run():
+    import commands as C
+    with pytest.raises(RuntimeError, match="演练"):
+        C.send_order({"_dry_run": True}, None, ["a"], "f", ["t@x.it"], [], "s", "b", [])

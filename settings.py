@@ -115,8 +115,9 @@ def app_dir():
     return os.path.dirname(os.path.abspath(__file__))
 
 
-SETTINGS_PATH = os.path.join(app_dir(), "settings.json")
-_REAL_PATH = SETTINGS_PATH                # 程序文件夹里真实的设置（测试绝不能写它，见 save_settings）
+_REAL_PATH = os.path.join(app_dir(), "settings.json")   # 程序文件夹里真实的设置（测试绝不能写它，见 save_settings）
+# 演练窗口（deter_flow.ui_prepare）用另一份设置：环境变量 CASATE_SETTINGS 指定（2026-12-05）
+SETTINGS_PATH = os.environ.get("CASATE_SETTINGS") or _REAL_PATH
 
 
 def load_settings():
