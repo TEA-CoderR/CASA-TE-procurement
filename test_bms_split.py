@@ -397,3 +397,89 @@ def test_set_plan_override(tmp_path):
     assert pl["items"] and B.load_manual(mp)["plans"]["o9"].endswith("Ordine_NUNCAS_1911.xlsx")
     C.bms_split_set_plan({}, t, None, path=mp)
     assert "o9" not in B.load_manual(mp)["plans"]
+
+
+# ===================================================================== 凑单门店（用户 2026-12-05 GLOBO：5PDV 文件五家店都在，实际 FI / SM / SC 凑的 BMS）
+def _globo(tmp_path):
+    # GLOBO 11-22 真实分货单的样子（一部分）：FO / MA 的货直接送门店，BMS 只到 FI / SM / SC 那几行
+    return B.read_plan(_book(str(tmp_path / "Ordine_GLOBO SPA 5PDV.xlsx"), {
+        "FOIANO": [(188490, "", 8014966411185, "ANIMALI PELUCHE", 6, 1, 5.61), (338146, "", 8014966427919, "DESSERT SET", 12, 1, 2.96)],
+        "MARLIA": [(350012, "", 8014966423478, "BORSETTA BEAUTY", 6, 1, 2.96), (320243, "", 8014966420491, "FASHION DOLL", 12, 1, 3.0),
+                   (338222, "", 8014966424536, "FLIPPER", 4, 1, 14.76)],
+        "S.FILIPPO": [(350012, "", 8014966423478, "BORSETTA BEAUTY", 6, 1, 2.96), (338194, "", 8014966411253, "PISTOLA", 12, 1, 2.5)],
+        "S.MARCO": [(188490, "", 8014966411185, "ANIMALI PELUCHE", 6, 1, 5.61), (350012, "", 8014966423478, "BORSETTA BEAUTY", 6, 1, 2.96),
+                    (338253, "", 8014966056508, "LAVAGNA LCD", 12, 1, 4.0), (298845, "", 8014966411482, "PLAYSET PONY", 12, 1, 2.96)],
+        "S.CONCORDIO": [(188490, "", 8014966411185, "ANIMALI PELUCHE", 6, 1, 5.61), (353118, "", 8014966434719, "BAMBOLA KPOP", 6, 1, 7.4)],
+    }))
+
+
+def _globo_arr():
+    return _arr(1, date(2026, 12, 4), "GLOBO", [("188490", "", 12, ""), ("350012", "", 12, ""), ("338194", "", 12, ""),
+                                                 ("353118", "", 6, ""), ("298845", "", 12, ""), ("338222", "", 4, ""), ("349996", "", 6, "")],
+                {"349996": "MOTO B/O FRIZ POLICE"}, price=3.0)
+
+
+def test_guess_stores_from_arrival(tmp_path):
+    plan = _globo(tmp_path)
+    t = B.finish(B.build_task({"id": "g", "date": date(2026, 11, 22), "supplier": "GLOBO"}, plan, [_globo_arr()], {}))
+    assert t["stores"] == ["1", "2", "3", "4", "5"] and t["stores_how"] == "plan"
+    assert t["stores_guess"] == ["3", "4", "5"] and t["state"] == B.REVIEW
+    borsetta = next(x for x in t["lines"] if x["code"] == "350012")
+    assert borsetta["kind"] == B.SHORT and borsetta["P"] == 18      # 五家店都算：MA 也在分货单上，少到
+
+
+def test_stores_set_restricts_plan(tmp_path):
+    plan = _globo(tmp_path)
+    o = {"id": "g", "date": date(2026, 11, 22), "supplier": "GLOBO", "stores_set": ["3", "4", "5"]}
+    t = B.finish(B.build_task(o, plan, [_globo_arr()], {}))
+    assert t["stores"] == ["3", "4", "5"] and t["stores_how"] == "manual" and t["stores_guess"] == []
+    by = {x["code"]: x for x in t["lines"]}
+    assert by["188490"]["kind"] == B.OK and by["188490"]["alloc"] == {"4": 6, "5": 6}
+    assert by["350012"]["kind"] == B.OK and by["350012"]["alloc"] == {"3": 6, "4": 6}
+    assert "338146" not in by and "320243" not in by                 # FO / MA 订的没到：不算这张单的
+    assert by["338222"]["kind"] == B.EXTRA                           # 只有 MA 订的 FLIPPER 到了 BMS：订单外商品
+    assert by["338253"]["kind"] == B.MISSING and by["338253"]["P"] == 12
+    assert t["planned"] == 12 + 12 + 12 + 6 + 12 + 12 and t["planned_all"] == 12 + 6 + 12 + 12 + 4 + 12 + 6 + 12 + 12 + 6 + 12
+    assert sum(t["per_store"][s] for s in ("1", "2")) == 0
+    # 订单外的先补 SM 没到的 LAVAGNA（12 件缺口）
+    assert sum(by["338222"]["alloc"].values()) + sum(by["349996"]["alloc"].values()) <= 12
+    assert set(by["349996"]["alloc"]) | set(by["338222"]["alloc"]) <= {"4"}
+
+
+def test_stores_from_tracking_bms_of(tmp_path):
+    plan = _globo(tmp_path)
+    o = {"id": "g", "date": date(2026, 11, 22), "supplier": "GLOBO", "bms_of": ["3", "4", "5"]}
+    t = B.build_task(o, plan, [_globo_arr()], {})
+    assert t["stores"] == ["3", "4", "5"] and t["stores_how"] == "tracking"
+    o2 = dict(o, bms_of=["1", "2", "3", "4", "5"])                  # 和分货单一样：照分货单
+    assert B.build_task(o2, plan, [_globo_arr()], {})["stores_how"] == "plan"
+
+
+def test_free_items_do_not_fill_gap(tmp_path):
+    # GLOBO 12-04：200 本目录（€0.031）以前被当成换来的款全给了 MARLIA
+    plan = _globo(tmp_path)
+    a = _arr(1, date(2026, 12, 4), "GLOBO", [("356648", "8014966013464", 200, "")], {"356648": "CATALOGO NATALE"}, price=0.031)
+    t = B.build_task({"id": "g", "date": date(2026, 11, 22), "supplier": "GLOBO"}, plan, [a], {})
+    cat = next(x for x in t["lines"] if x["code"] == "356648")
+    assert cat["kind"] == B.EXTRA and cat["alloc"] == {} and cat["bms"] == 200
+    assert any("目录" in f for _lv, f in cat["flags"])
+
+
+def test_zero_planned_row_fills_gap(tmp_path):
+    # 分货单上有这一行但没订件数、到了 → 和订单外商品一样先补原款没到的店
+    plan = B.read_plan(_book(str(tmp_path / "z.xlsx"), {
+        "S.MARCO": [(1, "", 8000000000011, "A", 6, 1, 3.0), (2, "", 8000000000028, "B", 6, 0, 3.0)]}))
+    a = _arr(1, date(2026, 12, 4), "X", [("2", "", 6, "")])
+    t = B.build_task({"id": "z", "date": date(2026, 11, 22), "supplier": "X"}, plan, [a], {})
+    b = next(x for x in t["lines"] if x["code"] == "2")
+    assert b["kind"] == B.EXTRA and b["alloc"] == {"4": 6}
+
+
+def test_set_stores_command(tmp_path):
+    import commands as C
+    mp = str(tmp_path / "manual.json")
+    t = {"id": "f:GLOBO", "order": {"supplier": "GLOBO"}}
+    assert C.bms_split_set_stores({}, t, ["5", "3", "4", "9"], path=mp) == ["3", "4", "5"]
+    assert B.load_manual(mp)["stores"]["f:GLOBO"] == ["3", "4", "5"]
+    C.bms_split_set_stores({}, t, None, path=mp)
+    assert "f:GLOBO" not in B.load_manual(mp)["stores"]

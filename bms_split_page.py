@@ -139,6 +139,9 @@ class BmsSplitPage:
         tv.addWidget(self.d_sub)
         head.addLayout(tv, 1)
         self.b_file = button(tr("打开订单文件"), self._open_file, tip=tr("用 Excel 打开这张单的订单文件（分货单）"))
+        self.b_stores = button(tr("凑单门店"), self._set_stores, tip=tr(
+            "这张 BMS 单是哪几家店凑的：同事做的订单文件五家店都在、有的店是直接送门店的时候，在这里勾选，"
+            "只按这几家店的分货单分（只记在这台电脑上，可以恢复）"))
         self.b_reset = button(tr("恢复程序建议"), self._reset, tip=tr("去掉这张单上手改的件数和确认，回到程序算的"))
         self.b_export = button(tr("导出门店分货清单"), self._export, primary=True,
                                tip=tr("意大利文 Excel：总表（拣货用）+ 每家店一页；存好后逐行和程序的分配核对，对不上就不留文件"))
@@ -151,7 +154,7 @@ class BmsSplitPage:
             (tr("导出要关联的新条码"), self._export_links,
              tr("确认过「是同一商品」的换条码汇总成 Excel，给负责录数据的人在管理系统里把新条码关联到原商品（程序只读数据库，不自己加）")),
         ])
-        for b in (self.b_file, self.b_reset, self.b_more, self.b_export):
+        for b in (self.b_file, self.b_stores, self.b_reset, self.b_more, self.b_export):
             head.addWidget(b, 0, Qt.AlignTop)
         right.v.addLayout(head)
 
@@ -192,7 +195,7 @@ class BmsSplitPage:
         self.t = self.ui.make_table([tr(h) for h in LINE_HEADS],
                                     numeric_cols=tuple(range(3, C_DONE + 1)))
         self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        for c, wd in enumerate([170, 118, 92, 52, 50, 50] + [104] * 5 + [58, 70, 260]):
+        for c, wd in enumerate([170, 136, 92, 52, 50, 50] + [104] * 5 + [58, 70, 260]):
             self.t.setColumnWidth(c, wd)
         self.t.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.t.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
@@ -205,8 +208,11 @@ class BmsSplitPage:
         self.ctl = TableSortFilter(self.t, lambda: len(self._lines()), self._text, self._fill,
                                    hide=self._hidden, key=self._key, numeric=tuple(range(3, C_DONE + 1)))
         self.ctl.rendered.connect(lambda n, tot: self.count.setText(tr("{0:,} / {1:,}", n, tot)))
-        # 条码 / 每箱 / 已调拨 / 提示默认不显示（在鼠标提示里；已调拨和建议不一样的格子底色变黄；右键表头「显示哪些列」可以打开）
-        self.ctl.remember(cfg, "lines", save, list(range(len(LINE_HEADS))), default_hidden=(1, 3, C_DONE, C_NOTE))
+        # 每箱 / 已调拨 / 提示默认不显示（在鼠标提示里；已调拨和建议不一样的格子底色变黄；右键表头「显示哪些列」可以打开）；
+        # 条码默认显示（用户 12-05「这个列表需要显示产品条码」，ver=2 让以前藏起来的设置作废一次）
+        self.ctl.remember(cfg, "lines", save, list(range(len(LINE_HEADS))), default_hidden=(3, C_DONE, C_NOTE), ver=2)
+        if self.t.columnWidth(1) < 136:           # 13 位条码放得下（以前藏着时记的宽度太窄）
+            self.t.setColumnWidth(1, 136)
         # 商品列铺满剩下的宽度（12-03 实测：加了小图以后 1366 宽的屏幕上表格比卡片宽，最右边的列要横着拖）；
         # 最窄留一张图 + 120 像素的名字；用户自己拖过就照用户的
         from erp_widgets import FillColumn
@@ -366,7 +372,7 @@ class BmsSplitPage:
     def _show(self, t):
         self.cur = t
         on = t is not None
-        for b in (self.b_file, self.b_reset, self.b_export, self.b_ack, self.b_more):
+        for b in (self.b_file, self.b_stores, self.b_reset, self.b_export, self.b_ack, self.b_more):
             b.setEnabled(on)
         self._sel_changed()
         if on:
@@ -391,11 +397,20 @@ class BmsSplitPage:
         inv = "、".join(f"{a['date']:%d/%m}" + (f" · {a['invoice']}" if a.get("invoice") else "") for a in t["arrivals"])
         per = " · ".join(f"{B.STORE_SHORT[s]} {n:,}" for s, n in t["per_store"].items() if n)
         parts = [tr("下单 {0:%d/%m}", o["date"]), tr("入库 {0}", inv), tr("到了 {0:,} 件 · 分货单 {1:,} 件", t["arrived"], t["planned"])]
+        if t.get("planned_all", t["planned"]) > t["planned"] and t.get("stores_how") != "plan":
+            parts[-1] += tr("（全部 {0:,}）", t["planned_all"])
         if per:
             parts.append(per + (tr(" · 留 BMS {0:,}", t["bms_left"]) if t["bms_left"] else ""))
         if t["done_pcs"]:
             parts.append(tr("已调拨 {0:,} 件", t["done_pcs"]))
         sub = " · ".join(parts)
+        st = " · ".join(B.STORE_SHORT.get(s, s) for s in t.get("stores") or [])
+        if st:
+            sub += "<br>" + tr("凑单门店：{0}", st) + "（" + {"manual": tr("手动指定"), "tracking": tr("订单跟踪"),
+                                                         "plan": tr("分货单上的门店")}.get(t.get("stores_how"), "") + "）"
+        if t.get("stores_guess"):
+            sub += " <span style='color:{0}'>{1}</span>".format(T("warn"), tr(
+                "到货像是 {0} 凑的，点「凑单门店」改", " · ".join(B.STORE_SHORT[s] for s in t["stores_guess"])))
         if how:
             sub += f"<br>{how}" + (f"：{os.path.basename(o['file'])}" if o.get("file") else "")
         if not t.get("sure", True):
@@ -425,7 +440,7 @@ class BmsSplitPage:
         if c == 0:
             return x["desc"]
         if c == 1:
-            return x["ean"] or x["code"]
+            return x["ean"] or B.image_ean(x, (self.res or {}).get("barcodes")) or x["code"]
         if c == 2:
             if x.get("swap"):
                 return tr("疑似换条码")
@@ -690,6 +705,37 @@ class BmsSplitPage:
         self._rebuild_cur()
         self.win.show_toast(tr("已取消 {0} 个商品的换条码关联", len(xs)))
 
+    def _set_stores(self):
+        """指定这张 BMS 单是哪几家店凑的（用户 12-05：过渡期遗留单，程序认不出来，例如 GLOBO 是 FI / SM / SC 凑的）"""
+        import commands as C
+        t = self.cur
+        if not t:
+            return
+        dlg = StoresDialog(self.win, t)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        old = list(t["order"].get("stores_set") or [])
+        new = dlg.chosen
+
+        def apply(stores, toast=True):
+            k = next((i for i, x in enumerate(self.tasks) if x["id"] == t["id"]), None)
+            if k is None or not self.res:
+                return
+            cur = self.tasks[k]
+            C.bms_split_set_stores(self.settings, cur, stores, actor=self._me())
+            cur["order"]["stores_set"] = list(stores or [])
+            n = B.rebuild(cur, self.res.get("ctx") or {}, self.edits, B.load_links())
+            self.tasks[k] = n
+            if self.cur and self.cur["id"] == n["id"]:
+                self.cur = n
+                self._sel_changed()
+            self._after_change() if self.cur else (self._paint_kpis(), self.ctl_t.render())
+            if toast:
+                txt = " · ".join(B.STORE_SHORT[s] for s in n["stores"])
+                self.win.show_toast(tr("{0}：按 {1} 重新分货了（只记在这台电脑上）", n["order"]["supplier"], txt),
+                                    ms=6000, action=(tr("撤销"), lambda: apply(old, False)))
+        apply(new)
+
     def _rebuild_cur(self):
         """改了换条码确认以后只重算这一张（不重读数据库）"""
         if not self.cur or not self.res:
@@ -838,6 +884,69 @@ class UnmatchedDialog(QDialog):
     def _fill(self, i, k):
         from main import table_set_row
         table_set_row(self.t, k, [self._text(i, c) for c in range(5)])
+
+
+class StoresDialog(QDialog):
+    """勾选凑这张 BMS 单的门店（短标签 + 勾选框，说明放鼠标提示）"""
+
+    def __init__(self, win, task):
+        super().__init__(win)
+        from erp_widgets import fit_to_screen
+        from page_kit import button
+        from PySide6.QtWidgets import QCheckBox
+        self.setObjectName("Dialog")
+        self.setWindowTitle(tr("凑单门店") + " · " + task["order"]["supplier"])
+        self.chosen = None
+        v = QVBoxLayout(self)
+        v.setContentsMargins(20, 16, 20, 16)
+        v.setSpacing(10)
+        lab = QLabel(tr("哪几家店凑的这张 BMS 单") + "  ⓘ")
+        lab.setObjectName("Section")
+        lab.setToolTip(tr("只按勾上的店的分货单分；没勾的店订的商品不算这张单的（到了就算订单外商品）。"
+                          "只记在这台电脑上，可以恢复成程序自己认的"))
+        v.addWidget(lab)
+        guess = task.get("stores_guess") or []
+        cur = guess or task.get("stores") or []
+        planned = {}
+        for x in task["lines"]:
+            for s, n in x["planned"].items():
+                planned[s] = planned.get(s, 0) + n
+        self.boxes = {}
+        for s in B.STORES:
+            cb = QCheckBox(f"{B.STORE_SHORT[s]}  {B.STORE_NAMES[s]}")
+            cb.setChecked(s in cur)
+            if s in planned:
+                cb.setToolTip(tr("分货单上这家店 {0} 件", planned[s]))
+            cb.toggled.connect(self._changed)
+            self.boxes[s] = cb
+            v.addWidget(cb)
+        if guess:
+            g = QLabel(tr("已按到货推测勾好") + "  ⓘ")
+            g.setObjectName("Faint")
+            g.setToolTip(tr("只订给某一家店的商品，这次一件都没到 / 到得很少的店不勾"))
+            v.addWidget(g)
+        h = QHBoxLayout()
+        b_auto = button(tr("恢复程序认的"), self._auto, tip=tr("去掉手动指定，回到订单跟踪写的 / 分货单上的门店"))
+        b_auto.setEnabled(bool(task["order"].get("stores_set")))
+        h.addWidget(b_auto)
+        h.addStretch()
+        h.addWidget(button(tr("取消"), self.reject))
+        self.b_ok = button(tr("重新分货"), self._go, primary=True)
+        h.addWidget(self.b_ok)
+        v.addLayout(h)
+        self._changed()
+        fit_to_screen(self)
+
+    def _changed(self, *_a):
+        self.b_ok.setEnabled(any(cb.isChecked() for cb in self.boxes.values()))
+
+    def _auto(self):
+        self.chosen = []
+        self.accept()
+
+    def _go(self):
+        self.chosen = [s for s, cb in self.boxes.items() if cb.isChecked()]
+        self.accept()
 
 
 class ManualDialog(QDialog):
