@@ -1,20 +1,23 @@
 # -*- coding: utf-8 -*-
 """
-Griglia → 供应商 Griglia（2026-12-04 第 1 步：全部供应商的 SCHEDA 导入程序，只看）。数据见 supplier_grid.py。
+Griglia → 供应商 Griglia（2026-12-04 第 1 步：全部供应商的 SCHEDA 导入程序；12-05 第 2 步：在程序里改）。数据见 supplier_grid.py。
 
-  页头：几家供应商 · 几个商品 · 什么时候导入的；右边 导入检查（n）· ⋯（打开数据文件夹）· 从 SCHEDA 导入
+  页头：几家供应商 · 几个商品 · 什么时候导入的；右边 导入检查（n）· 改动记录（n）· ⋯ · 从 SCHEDA 导入
   导入以后 SCHEDA 改过 / 新加的：页头下面一行提示 +「重新导入」
   左边：供应商列表（总仓采购 / 门店采购 → 星期 → 供应商，带商品数、要核对的数），能搜
   右边：选中供应商的名字 · 公司 · 起订量（供应商资料 / 打开 SCHEDA 按钮）；全部商品 / 要核对的；商品表（带图片）
-第 1 步只读 SCHEDA，不改任何 Excel；改价格 / 箱规是第 2 步。
+第 2 步：表格里双击格子改（品名 / 条码 / Cod.Art. / 货号 / 箱规 / 件价）→ 黄底「没保存」→「保存改动」先过合理性检查、
+写生效日期，存进改动记录（蓝底 = 程序里改了、还没写回 SCHEDA）；批量改价、导入供应商价目表也走同一个保存窗口；
+改动记录窗口里按一次保存撤销。SCHEDA（Excel）一个格子都不改，写回 SCHEDA 是第 3 步。
 """
 import os
 import threading
 
-from PySide6.QtCore import Qt, QObject, Signal
+from PySide6.QtCore import Qt, QObject, Signal, QTimer, QDate
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QHeaderView, QTreeWidget,
-                               QTreeWidgetItem, QDialog, QAbstractItemView, QMessageBox, QPushButton)
+                               QTreeWidgetItem, QDialog, QAbstractItemView, QMessageBox, QPushButton, QCheckBox,
+                               QComboBox, QDoubleSpinBox, QDateEdit, QFileDialog)
 
 import supplier_grid as SG
 from i18n import tr
@@ -24,6 +27,7 @@ HEADS = ["商品", "条码", "Cod.Art.", "供应商货号", "箱规", "件价", 
 C_PACK, C_PRICE, C_BOX, C_SUP, C_DAY, C_MARK = 4, 5, 6, 7, 8, 9
 EAN_ROLE = Qt.UserRole + 31
 ALL = "__all__"
+COL_FIELD = {0: "desc", 1: "ean", 2: "code", 3: "sup_code", C_PACK: "pack", C_PRICE: "price"}   # 能改的列
 
 
 class _Sig(QObject):
@@ -47,6 +51,26 @@ def _n(v):
     return f"{int(v):,}" if float(v) == int(v) else f"{v:g}"
 
 
+def _show(f, v):
+    """一个字段的值给人看：件价 €、箱规数字、空的写「空」"""
+    if v in (None, ""):
+        return tr("空")
+    if f == "price":
+        return _money(v)
+    if f == "pack":
+        return _n(v)
+    return str(v)
+
+
+def _pct(old, new):
+    try:
+        if old and new is not None and float(old):
+            return "%+.1f%%" % ((float(new) - float(old)) / float(old) * 100)
+    except (TypeError, ValueError):
+        pass
+    return ""
+
+
 class SupplierGridPage:
     def __init__(self, win, settings, ui):
         self.win, self.settings, self.ui = win, settings, ui
@@ -57,6 +81,7 @@ class SupplierGridPage:
         self.page = None
         self.thumbs = None
         self.running = False
+        self.pending = {}            # 改了还没保存的：(供应商 id, 商品键) → {"it": 商品, "ch": {字段: 新值}}
         self.sig = _Sig()
         self.sig.done.connect(self._imported)
 
@@ -71,11 +96,16 @@ class SupplierGridPage:
         lay.setSpacing(14)
         self.hero = Hero(tr("供应商 Griglia"), tr("还没导入"), tip=tr(
             "全部品牌供应商（总仓采购 + 门店采购）的 SCHEDA 读进程序：一家供应商一份商品资料。"
-            "现在只看、不改 Excel；以后价格、箱规在这里改，程序再写回 SCHEDA"))
+            "价格、箱规在这里改（双击格子），保存进改动记录；SCHEDA 现在不改，以后点「更新 SCHEDA」再写回"))
         self.b_issues = self.hero.add(CountButton(tr("导入检查"), None, tone="warn"))
         self.b_issues.setToolTip(tr("读不了的文件、门店页和汇总页不一样、件价 / 箱规可疑、同一条码好几行、两家供应商都有"))
         self.b_issues.clicked.connect(self._show_issues)
+        self.b_hist = self.hero.add(CountButton(tr("改动记录"), None))
+        self.b_hist.setToolTip(tr("程序里改过的价格、箱规等：谁、什么时候、怎么改的，可以按一次保存撤销。"
+                                  "数字 = 改了还没写回 SCHEDA 的商品（订货现在还是照 SCHEDA）"))
+        self.b_hist.clicked.connect(self._show_history)
         self.b_more, _acts = more_menu([
+            (tr("重新读改动记录"), self._refresh, tr("读别的电脑刚保存的改动")),
             (tr("打开数据文件夹"), self._open_store, tr("程序存导入数据和改动记录的文件夹（同步文件夹里的 Griglia programma）")),
         ])
         self.hero.add(self.b_more)
@@ -133,10 +163,16 @@ class SupplierGridPage:
         tv.addWidget(self.d_title)
         tv.addWidget(self.d_sub)
         head.addLayout(tv, 1)
+        self.b_batch = button(tr("批量改价"), self._batch, tip=tr(
+            "选中的商品（没选就是列表里看得到的全部）件价一起涨 / 降几个百分点，或者件价 / 箱规改成一个数。先在表格里黄底预览，"
+            "点「保存改动」才存"))
+        self.b_pl = button(tr("导入价目表"), self._pricelist, tip=tr(
+            "供应商发来的新价目表（Excel / CSV）和这家供应商的商品逐个对：涨价、降价、箱规变了、新商品、价目表里没有；"
+            "勾选要改的再保存"))
         self.b_info = button(tr("供应商资料"), self._show_info,
-                             tip=tr("SCHEDA ANAGRAFICA 那一页：公司、联系人、邮箱、付款、起订量"))
+                             tip=tr("SCHEDA ANAGRAFICA 那一页：公司、联系人、邮箱、付款、起订量（可以改）"))
         self.b_open = button(tr("打开 SCHEDA"), self._open_scheda, tip=tr("用 Excel 打开这家供应商的 SCHEDA（只看，程序不改）"))
-        for b in (self.b_info, self.b_open):
+        for b in (self.b_batch, self.b_pl, self.b_info, self.b_open):
             head.addWidget(b, 0, Qt.AlignTop)
         right.v.addLayout(head)
 
@@ -160,11 +196,29 @@ class SupplierGridPage:
         bar.addWidget(self.count)
         right.v.addLayout(bar)
 
+        # 改了还没保存：一行提示 + 保存改动 / 放弃改动
+        self.pend_bar = QWidget()
+        pb = QHBoxLayout(self.pend_bar)
+        pb.setContentsMargins(10, 6, 10, 6)
+        pb.setSpacing(8)
+        self.pend_lbl = QLabel("")
+        pb.addWidget(self.pend_lbl)
+        pb.addStretch()
+        self.b_discard = button(tr("放弃改动"), self._discard)
+        self.b_save = button(tr("保存改动"), self._save_pending, primary=True, tip=tr(
+            "先做合理性检查（件价 / 箱规变太多、和别家同一条码差很多倍、条码不对），写生效日期，再存进改动记录"))
+        pb.addWidget(self.b_discard)
+        pb.addWidget(self.b_save)
+        self.pend_bar.hide()
+        right.v.addWidget(self.pend_bar)
+
         self.t = self.ui.make_table([tr(h) for h in HEADS], numeric_cols=(C_PACK, C_PRICE, C_BOX))
         self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         for c, wd in enumerate([300, 124, 76, 110, 58, 76, 80, 150, 64, 200]):
             self.t.setColumnWidth(c, wd)
         self.t.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.t.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+        self.t.itemChanged.connect(self._cell_edited)
         self.thumbs = _add_thumbs(self.t, self.settings)
         self.ctl = TableSortFilter(self.t, lambda: len(self.rows), self._text, self._fill, hide=self._hidden,
                                    key=self._key, numeric=(C_PACK, C_PRICE, C_BOX), lazy=True)
@@ -183,13 +237,30 @@ class SupplierGridPage:
 
     # ------------------------------------------------------------------ 数据
     def reload(self):
-        """读最近一次导入（小文件，很快）；读不了在页头写原因"""
+        """读最近一次导入 + 全部改动记录（小文件，很快）；读不了在页头写原因。没保存的改动丢掉（调用方先问过）"""
         try:
             self.book = SG.load(self.settings)
         except Exception as e:
             self.book = None
             self.hero.set_sub(tr("导入的数据读不了：{0}", e))
+        self.pending = {}
         self._paint_all()
+        if self.book is not None and self.book.stale:
+            self.win.show_toast(tr("有 {0} 处程序里改的，后来 SCHEDA 里又被改成别的值：照 SCHEDA。看「改动记录」",
+                                   len(self.book.stale)), 6000)
+
+    def _refresh(self):
+        if not self._ask_drop_pending(tr("重新读改动记录")):
+            return
+        self.reload()
+        self.win.show_toast(tr("改动记录读好了"))
+
+    def _ask_drop_pending(self, title):
+        """有改了还没保存的：问要不要丢掉；返回 True = 可以继续"""
+        if not self.pending:
+            return True
+        return QMessageBox.question(self.win, title, tr(
+            "有 {0} 个商品改了还没保存，继续会丢掉这些改动。继续吗？", len(self.pending))) == QMessageBox.Yes
 
     def _paint_all(self):
         b = self.book
@@ -199,6 +270,9 @@ class SupplierGridPage:
             elif "读不了" not in self.hero.sub.text():
                 self.hero.set_sub(tr("还没导入：点右上角「从 SCHEDA 导入」"))
             self.b_issues.set_count(None)
+            self.b_hist.set_count(None)
+            self.pending = {}
+            self._paint_pending()
             self.tree.clear()
             self.rows = []
             self.ctl.render()
@@ -210,6 +284,8 @@ class SupplierGridPage:
         self.hero.set_sub(tr("{0} 家供应商 · {1:,} 个商品 · {2} 从 SCHEDA 导入{3}", len(b.suppliers), n_items, b.when,
                              f"（{who}）" if who else ""))
         self.b_issues.set_count(b.warn_count() or None)
+        self.b_hist.set_count(b.pending_count() or None)
+        self._paint_pending()
         self._fill_tree()
         self._check_changed()
         self._pick()
@@ -332,6 +408,8 @@ class SupplierGridPage:
         s = self._cur_sup()
         self.b_info.setEnabled(s is not None)
         self.b_open.setEnabled(s is not None)
+        self.b_pl.setEnabled(s is not None)
+        self.b_batch.setEnabled(self.book is not None)
         if s is None:
             it = self.tree.currentItem()
             self.d_title.setText(it.text(0) if it is not None and self.book else tr("全部供应商"))
@@ -367,24 +445,25 @@ class SupplierGridPage:
         s = self.book.by_id[x["sup"]] if self.book else {}
         return q not in f"{x['desc']} {x['ean']} {x['code']} {x['sup_code']} {s.get('name', '')}".lower()
 
+    def _val(self, x, f):
+        """格子里的值：改了还没保存的用新值"""
+        p = self.pending.get((x["sup"], x["k"]))
+        if p is not None and f in p["ch"]:
+            return p["ch"][f]
+        return x.get(f)
+
     def _box(self, x):
-        return (x["price"] or 0) * (x["pack"] or 0) or None
+        return (self._val(x, "price") or 0) * (self._val(x, "pack") or 0) or None
 
     def _text(self, i, c):
         x = self.rows[i]
         s = self.book.by_id[x["sup"]]
-        if c == 0:
-            return x["desc"]
-        if c == 1:
-            return x["ean"]
-        if c == 2:
-            return x["code"]
-        if c == 3:
-            return x["sup_code"]
+        if c in (0, 1, 2, 3):
+            return self._val(x, COL_FIELD[c]) or ""
         if c == C_PACK:
-            return _n(x["pack"])
+            return _n(self._val(x, "pack"))
         if c == C_PRICE:
-            return _money(x["price"])
+            return _money(self._val(x, "price"))
         if c == C_BOX:
             return _money(self._box(x))
         if c == C_SUP:
@@ -398,9 +477,9 @@ class SupplierGridPage:
     def _key(self, i, c):
         x = self.rows[i]
         if c == C_PACK:
-            return x["pack"] or 0
+            return self._val(x, "pack") or 0
         if c == C_PRICE:
-            return x["price"] or 0
+            return self._val(x, "price") or 0
         if c == C_BOX:
             return self._box(x) or 0
         if c == C_DAY:
@@ -434,11 +513,38 @@ class SupplierGridPage:
             it = t.item(k, c)
             if it is not None and bad:
                 it.setForeground(QColor(T("warn")))
+        # 能改的列：黄底 = 改了还没保存；蓝底 = 程序里改过、还没写回 SCHEDA
+        pend = (self.pending.get((x["sup"], x["k"])) or {}).get("ch") or {}
+        orig = x.get("orig") or {}
+        for c in range(len(HEADS)):
+            it = t.item(k, c)
+            if it is None:
+                continue
+            f = COL_FIELD.get(c)
+            if f is None:
+                it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                continue
+            if f in pend:
+                it.setBackground(QColor(T("warn_soft")))
+                it.setToolTip(tr("改了还没保存（现在是 {0}）", _show(f, x.get(f))))
+            elif f in orig or x.get("added"):
+                it.setBackground(QColor(T("info_soft")))
+                last = next((h for h in reversed(x.get("hist") or []) if h["f"] in (f, "add")), None)
+                if x.get("added"):
+                    tip = tr("程序里新加的商品，还没写进 SCHEDA")
+                else:
+                    tip = tr("程序里改过：SCHEDA 里是 {0}，还没写回", _show(f, orig[f]))
+                if last:
+                    tip += "\n" + tr("{0} · {1} · 生效 {2}", (last["t"] or "")[:16].replace("T", " "), last["who"],
+                                      last.get("eff") or "")
+                it.setToolTip(tip)
         t.blockSignals(b)
 
     # ------------------------------------------------------------------ 操作
     def _import(self):
         if self.running:
+            return
+        if not self._ask_drop_pending(tr("从 SCHEDA 导入")):
             return
         from erp_widgets import TaskDialog
         srcs = SG.sources(self.settings)
@@ -470,7 +576,7 @@ class SupplierGridPage:
                 dlg.post_step(0, "done", f"{len(srcs)} / {len(srcs)}", "")
                 dlg.post_step(1, "running", "", "")
                 ev = SG.save_import(store, snap)
-                book = SG.Book(SG.load_base(store, ev), ev)
+                book = SG.Book(SG.load_base(store, ev), ev, SG.read_events(store), store)
                 dlg.post_step(1, "done", "", "")
                 dlg.post_progress(100)
                 msg = tr("导入了 {0} 家供应商、{1:,} 个商品；要核对的 {2} 个", len(book.suppliers), len(book.items),
@@ -492,8 +598,192 @@ class SupplierGridPage:
         self.b_import.setEnabled(True)
         if book is not None:
             self.book = book
+            self.pending = {}
             self._paint_all()
             self.win.show_toast(tr("导入好了：{0} 家供应商、{1:,} 个商品", len(book.suppliers), len(book.items)))
+
+    # ------------------------------------------------------------------ 改（第 2 步）
+    def _cell_edited(self, item):
+        """双击格子改完：等编辑框关掉再记（马上重画这一行会让 Qt 卡住，见 CLAUDE.md）"""
+        r, c, text = item.row(), item.column(), item.text()
+        QTimer.singleShot(0, lambda: self._apply_cell(r, c, text))
+
+    def _apply_cell(self, r, c, text):
+        f = COL_FIELD.get(c)
+        i = self.ctl.row_at(r)
+        if f is None or i is None or self.book is None:
+            return
+        x = self.rows[i]
+        if text == self._text(i, c):
+            return
+        try:
+            v = SG.parse_value(f, text)
+        except ValueError as e:
+            self.win.show_toast(str(e), 4000)
+            self.ctl.update_row(i)
+            return
+        self._set_pending(x, f, v)
+        self.ctl.update_row(i)
+        self._paint_pending()
+
+    def _set_pending(self, x, f, v):
+        key = (x["sup"], x["k"])
+        p = self.pending.setdefault(key, {"it": x, "ch": {}})
+        if SG.same(x.get(f), v):
+            p["ch"].pop(f, None)
+        else:
+            p["ch"][f] = v
+        if not p["ch"]:
+            self.pending.pop(key, None)
+
+    def _pending_changes(self):
+        return [(p["it"], f, v) for p in self.pending.values() for f, v in p["ch"].items()]
+
+    def _paint_pending(self):
+        n = len(self.pending)
+        if not n:
+            self.pend_bar.hide()
+            return
+        self.pend_bar.setStyleSheet("background:%s;border-radius:8px;" % T("warn_soft"))
+        self.pend_lbl.setStyleSheet("background:transparent;color:%s;font-weight:600;" % T("warn"))
+        self.pend_lbl.setText(tr("{0} 个商品改了还没保存（黄底的格子）", n))
+        self.pend_bar.show()
+
+    def _discard(self):
+        if not self.pending:
+            return
+        self.pending = {}
+        self._paint_pending()
+        self.ctl.render()
+        self.win.show_toast(tr("改动放弃了"))
+
+    def _save_pending(self):
+        ch = self._pending_changes()
+        if not ch:
+            return
+        if self._commit(ch, [], tr("保存改动"), tr("在表格里改")):
+            self.pending = {}
+            self._paint_pending()
+            self.ctl.render()
+
+    def _commit(self, changes, adds, title, why):
+        """保存窗口（合理性检查 + 生效日期 + 说明）→ 写改动记录；状态栏给「撤销」。返回 True = 存了"""
+        b = self.book
+        if b is None or (not changes and not adds):
+            return False
+        dlg = SaveDialog(self.win, b, changes, adds, title, why, self.settings)
+        if dlg.exec() != QDialog.Accepted:
+            return False
+        evs, batch = SG.make_events(b, changes, adds, why=dlg.why(), eff=dlg.eff())
+        if not evs:
+            self.win.show_toast(tr("没有要改的（和现在一样）"))
+            return True
+        try:
+            SG.save_events(b, evs)
+        except Exception as e:
+            QMessageBox.warning(self.win, title, tr("存不进改动记录：{0}", e))
+            return False
+        n = len({(e["sid"], e.get("k") or e.get("item", {}).get("k")) for e in evs})
+        self.win.log(tr("[供应商 Griglia] {0}：{1} 个商品（{2}）", title, n, dlg.why()))
+        self.b_hist.set_count(b.pending_count() or None)
+        self.ctl.render()
+        if any(e["op"] == "add" for e in evs):
+            self._fill_tree()
+            self._pick()
+        self.win.show_toast(tr("存好了：{0} 个商品。SCHEDA 还没改", n), 6000,
+                            action=(tr("撤销"), lambda: self._undo(batch, ask=False)))
+        return True
+
+    def _undo(self, batch, ask=True):
+        b = self.book
+        if b is None:
+            return
+        rows = [h for h in b.history() if h["batch"] == batch and not h["undone"]]
+        if not rows:
+            self.win.show_toast(tr("这次保存已经撤销了"))
+            return
+        if ask and QMessageBox.question(self.win, tr("撤销"), tr(
+                "撤销 {0} 保存的 {1} 处改动（{2} 个商品），回到改之前的值。\n\n别的电脑打开程序后也会看到撤销了。",
+                (rows[0]["t"] or "")[:16].replace("T", " "), len(rows), len({h["k"] for h in rows}))) != QMessageBox.Yes:
+            return
+        if not self._ask_drop_pending(tr("撤销")):
+            return
+        try:
+            SG.undo(b, batch)
+        except Exception as e:
+            QMessageBox.warning(self.win, tr("撤销"), tr("撤销不了：{0}", e))
+            return
+        self.reload()
+        self.win.log(tr("[供应商 Griglia] 撤销了 {0} 处改动", len(rows)))
+        self.win.show_toast(tr("撤销了 {0} 处改动", len(rows)))
+
+    def _sel_items(self):
+        """表格里选中的商品；只选了一行或没选 → None"""
+        rows = sorted({ix.row() for ix in self.t.selectionModel().selectedRows()})
+        if len(rows) < 2:
+            return None
+        return [self.rows[i] for i in (self.ctl.row_at(r) for r in rows) if i is not None]
+
+    def _batch(self):
+        if self.book is None:
+            return
+        items = self._sel_items()
+        scope = tr("选中的 {0} 个商品", len(items or []))
+        if items is None:
+            items = [self.rows[i] for i in self.ctl.visible]
+            scope = tr("列表里看得到的 {0} 个商品", len(items))
+        if not items:
+            self.win.show_toast(tr("列表里没有商品"))
+            return
+        n_sup = len({x["sup"] for x in items})
+        if n_sup > 1:
+            scope += tr("（{0} 家供应商）", n_sup)
+        dlg = BatchDialog(self.win, scope)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        field, mode, value = dlg.result_args()
+        try:
+            ch = SG.batch_changes(items, field, mode, value)
+        except ValueError as e:
+            QMessageBox.warning(self.win, tr("批量改价"), str(e))
+            return
+        for x, f, v in ch:
+            self._set_pending(x, f, v)
+        self.ctl.render()
+        self._paint_pending()
+        self.win.show_toast(tr("{0} 个商品改好了（黄底），看一下再点「保存改动」", len({id(x) for x, _f, _v in ch})), 5000)
+
+    def _pricelist(self):
+        s = self._cur_sup()
+        if s is None or self.book is None:
+            self.win.show_toast(tr("先在左边选一家供应商"))
+            return
+        start = self.settings.get("supplier_grid_pl_dir") or os.path.dirname(s["path"])
+        path, _ = QFileDialog.getOpenFileName(self.win, tr("选 {0} 的价目表", s["name"]), start,
+                                              "Excel / CSV (*.xlsx *.xlsm *.xls *.csv)")
+        if not path:
+            return
+        self.settings["supplier_grid_pl_dir"] = os.path.dirname(path)
+        from erp_widgets import BusyDialog
+        pl, err = BusyDialog.run(self.win, tr("导入价目表"), tr("正在读 {0}", os.path.basename(path)),
+                                 lambda: SG.read_pricelist(path))
+        if err is not None:
+            QMessageBox.warning(self.win, tr("导入价目表"), tr("价目表读不了：{0}", err))
+            return
+        dlg = PricelistDialog(self.win, self.book, s, path, pl, self.settings)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        changes, adds = dlg.picked()
+        self._commit(changes, adds, tr("导入价目表"), tr("价目表 {0}", os.path.basename(path)))
+
+    def _show_history(self):
+        if self.book is None:
+            self.win.show_toast(tr("还没导入"))
+            return
+        r = self.t.currentRow()
+        i = self.ctl.row_at(r) if r >= 0 and len(self.t.selectionModel().selectedRows()) == 1 else None
+        x = self.rows[i] if i is not None else None
+        HistoryDialog(self.win, self.book, self.settings, sup=self._cur_sup(), item=x, on_undo=self._undo).exec()
 
     def _open_store(self):
         from theme import open_path
@@ -512,8 +802,28 @@ class SupplierGridPage:
 
     def _show_info(self):
         s = self._cur_sup()
-        if s:
-            InfoDialog(self.win, s).exec()
+        if not s:
+            return
+        dlg = InfoDialog(self.win, s)
+        if dlg.exec() != QDialog.Accepted or not dlg.changes():
+            return
+        ch = dlg.changes()
+        lines = "\n".join(f"{k}：{o or tr('空')} → {n or tr('空')}" for k, o, n in ch)
+        if QMessageBox.question(self.win, tr("供应商资料"), tr(
+                "改 {0} 的资料：\n\n{1}\n\n存进改动记录，别的电脑也看得到；SCHEDA 里的 ANAGRAFICA 还没改。", s["name"], lines)
+        ) != QMessageBox.Yes:
+            return
+        batch = SG.new_id()
+        ev = {"op": "sup", "id": SG.new_id(), "batch": batch, "sid": s["id"],
+              "ch": [{"f": k, "old": o, "new": n} for k, o, n in ch], "why": tr("改供应商资料")}
+        try:
+            SG.save_events(self.book, [ev])
+        except Exception as e:
+            QMessageBox.warning(self.win, tr("供应商资料"), tr("存不进改动记录：{0}", e))
+            return
+        self._paint_head()
+        self.win.show_toast(tr("{0} 的资料存好了", s["name"]), 5000,
+                            action=(tr("撤销"), lambda: self._undo(batch, ask=False)))
 
     def _show_issues(self):
         if self.book is None:
@@ -545,8 +855,8 @@ class SupplierGridPage:
             self._paint_all()
 
 
-def _add_thumbs(table, settings):
-    """商品名左边画小图（取图用的条码记在商品格里）；设置里关了商品图片就不加"""
+def _add_thumbs(table, settings, col=0):
+    """商品名左边画小图（取图用的条码记在商品格的 EAN_ROLE 里）；设置里关了商品图片就不加"""
     import product_images as PI
     s = settings or {}
     if not s.get("show_images", True):
@@ -554,54 +864,703 @@ def _add_thumbs(table, settings):
 
     class Thumb(PI.ThumbDelegate):
         def _ean(self, idx):
-            return idx.sibling(idx.row(), 0).data(EAN_ROLE) or ""
+            return idx.sibling(idx.row(), col).data(EAN_ROLE) or ""
 
-    d = Thumb(table, 0, None, s)
-    table.setItemDelegateForColumn(0, d)
+    d = Thumb(table, col, None, s)
+    table.setItemDelegateForColumn(col, d)
     vh = table.verticalHeader()
     vh.setDefaultSectionSize(max(vh.defaultSectionSize(), PI.row_height(s)))
     return d
 
 
+def _buttons(v, *btns):
+    """对话框底下一排按钮：左边次要的，右边 取消 / 主要的"""
+    h = QHBoxLayout()
+    h.setSpacing(8)
+    left = True
+    for b in btns:
+        if b is None:
+            h.addStretch()
+            left = False
+            continue
+        h.addWidget(b)
+    if left:
+        h.addStretch()
+    v.addLayout(h)
+    return h
+
+
+def _faint(text):
+    lab = QLabel(text)
+    lab.setObjectName("Faint")
+    lab.setWordWrap(True)
+    return lab
+
+
 class InfoDialog(QDialog):
-    """供应商资料：SCHEDA ANAGRAFICA 那一页（只看）"""
+    """供应商资料：SCHEDA ANAGRAFICA 那一页；双击「内容」改，保存进改动记录（SCHEDA 第 3 步再写回）"""
 
     def __init__(self, win, sup):
         super().__init__(win)
         from erp_widgets import fit_to_screen
         from main import make_table, table_set_row
+        from page_kit import button
         self.setObjectName("Dialog")
         self.setWindowTitle(tr("供应商资料 · {0}", sup["name"]))
-        self.resize(620, 640)
+        self.resize(640, 660)
         v = QVBoxLayout(self)
         v.setContentsMargins(20, 18, 20, 16)
         v.setSpacing(10)
         t = QLabel(sup.get("company") or sup["name"])
         t.setObjectName("Section")
         v.addWidget(t)
-        sub = QLabel(sup["file"])
-        sub.setObjectName("Faint")
-        v.addWidget(sub)
-        rows = [(k, v_) for k, v_ in sup.get("anagrafica") or [] if v_]
-        tb = make_table([tr("项目"), tr("内容")])
+        v.addWidget(_faint(sup["file"]))
+        self.rows = [(k, v_ or "") for k, v_ in sup.get("anagrafica") or [] if k]
+        self.orig = dict(sup.get("ana_orig") or {})
+        tb = self.tb = make_table([tr("项目"), tr("内容")])
         tb.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         tb.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-        tb.setWordWrap(True)
-        tb.setRowCount(len(rows))
-        for i, (k, val) in enumerate(rows):
+        tb.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+        tb.setRowCount(len(self.rows))
+        for i, (k, val) in enumerate(self.rows):
             table_set_row(tb, i, [k, val])
-        tb.resizeRowsToContents()
+            it = tb.item(i, 0)
+            it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+            if k in self.orig:
+                tb.item(i, 1).setBackground(QColor(T("info_soft")))
+                tb.item(i, 1).setToolTip(tr("程序里改过：SCHEDA 里是 {0}，还没写回", self.orig[k] or tr("空")))
         v.addWidget(tb, 1)
-        note = QLabel(tr("没填的项目不显示。现在只看，以后在这里改"))
-        note.setObjectName("Faint")
-        v.addWidget(note)
-        h = QHBoxLayout()
-        h.addStretch()
-        b = QPushButton(tr("关闭"))
-        b.clicked.connect(self.accept)
-        h.addWidget(b)
-        v.addLayout(h)
+        v.addWidget(_faint(tr("双击「内容」改；SCHEDA 里的 ANAGRAFICA 暂时不改")))
+        b_close = QPushButton(tr("取消"))
+        b_close.clicked.connect(self.reject)
+        b_save = button(tr("保存"), self.accept, primary=True)
+        _buttons(v, None, b_close, b_save)
         fit_to_screen(self)
+
+    def changes(self):
+        """[(项目, 原来, 改成)]"""
+        out = []
+        for i, (k, val) in enumerate(self.rows):
+            it = self.tb.item(i, 1)
+            new = (it.text() if it is not None else val).strip()
+            if new != str(val).strip():
+                out.append((k, val, new))
+        return out
+
+
+class SaveDialog(QDialog):
+    """
+    保存改动之前：几个商品、几家供应商、件价平均涨跌；红的（不能存）/ 黄的（勾「看过了」才能存）；
+    改动明细表（带图）；生效日期、说明
+    """
+
+    def __init__(self, win, book, changes, adds, title, why, settings):
+        super().__init__(win)
+        from erp_widgets import fit_to_screen, TableSortFilter
+        from main import make_table
+        from page_kit import button
+        self.setObjectName("Dialog")
+        self.setWindowTitle(title)
+        self.resize(980, 640)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(20, 18, 20, 16)
+        v.setSpacing(10)
+        n, avg = SG.summary(changes)
+        sups = {it["sup"] for it, _f, _v in changes} | {sid for sid, _a in adds}
+        head = tr("改 {0} 个商品", n) if n else ""
+        if adds:
+            head += ("，" if head else "") + tr("新加 {0} 个商品", len(adds))
+        head += tr(" · {0} 家供应商", len(sups))
+        if avg is not None:
+            head += tr(" · 件价平均 {0:+.1f}%", avg)
+        lab = QLabel(head)
+        lab.setObjectName("Section")
+        v.addWidget(lab)
+        red, yellow = SG.check(book, changes, adds)
+        if n + len(adds) >= SG.MANY:
+            yellow.insert(0, tr("一次改 {0} 个商品（{1} 家供应商：{2}）", n + len(adds), len(sups), "、".join(
+                sorted((book.by_id.get(x) or {}).get("name", x) for x in sups)[:6]) + ("…" if len(sups) > 6 else "")))
+        self.red, self.yellow = red, yellow
+        for lines, tone, head_txt in ((red, "err", tr("不能存（先改好）")), (yellow, "warn", tr("请核对"))):
+            if not lines:
+                continue
+            box = QLabel()
+            box.setWordWrap(True)
+            box.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            shown = lines[:12]
+            more = tr("\n…还有 {0} 条", len(lines) - 12) if len(lines) > 12 else ""
+            box.setText(f"{head_txt}：\n" + "\n".join("· " + x for x in shown) + more)
+            box.setToolTip("\n".join(lines))
+            box.setStyleSheet("background:%s;color:%s;border-radius:8px;padding:8px 10px;" % (T(tone + "_soft"), T(tone)))
+            v.addWidget(box)
+        self.ok_box = QCheckBox(tr("看过了，照这样改"))
+        if yellow and not red:
+            v.addWidget(self.ok_box)
+        # 改动明细
+        self.rows = []
+        for it, f, val in changes:
+            if SG.same(it.get(f), val):
+                continue
+            self.rows.append({"desc": it.get("desc") or "", "ean": it.get("ean") or "",
+                              "sup": (book.by_id.get(it["sup"]) or {}).get("name", ""), "f": f,
+                              "old": it.get(f), "new": val})
+        for sid, a in adds:
+            self.rows.append({"desc": a.get("desc") or "", "ean": a.get("ean") or "",
+                              "sup": (book.by_id.get(sid) or {}).get("name", ""), "f": "add", "old": None,
+                              "new": a.get("price")})
+        heads = [tr("商品"), tr("条码"), tr("供应商"), tr("改什么"), tr("原来"), tr("改成"), tr("变化")]
+        self.t = make_table(heads, numeric_cols=(4, 5, 6))
+        self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        for c, wd in enumerate((300, 124, 150, 90, 90, 90, 80)):
+            self.t.setColumnWidth(c, wd)
+        _add_thumbs(self.t, settings)
+        self.ctl = TableSortFilter(self.t, lambda: len(self.rows), self._text, self._fill, lazy=True)
+        v.addWidget(self.t, 1)
+        form = QHBoxLayout()
+        form.setSpacing(8)
+        form.addWidget(QLabel(tr("生效日期")))
+        self.d_eff = QDateEdit(QDate.currentDate())
+        self.d_eff.setCalendarPopup(True)
+        self.d_eff.setDisplayFormat("yyyy-MM-dd")
+        self.d_eff.setToolTip(tr("供应商的新价格从哪天开始算（价格历史里看得到）"))
+        form.addWidget(self.d_eff)
+        form.addSpacing(12)
+        form.addWidget(QLabel(tr("说明")))
+        self.e_why = QLineEdit(why)
+        self.e_why.setToolTip(tr("例如：2027 价目表、供应商邮件 12-05 通知涨价"))
+        form.addWidget(self.e_why, 1)
+        v.addLayout(form)
+        v.addWidget(_faint(tr("保存后程序里马上改，别的电脑也看得到；SCHEDA（订货用的 Excel）暂时不改")))
+        b_cancel = QPushButton(tr("取消"))
+        b_cancel.clicked.connect(self.reject)
+        self.b_ok = button(tr("保存"), self.accept, primary=True)
+        _buttons(v, None, b_cancel, self.b_ok)
+        self.ok_box.toggled.connect(lambda _b: self._can())
+        self._can()
+        self.ctl.render()
+        fit_to_screen(self)
+
+    def _can(self):
+        self.b_ok.setEnabled(not self.red and (not self.yellow or self.ok_box.isChecked()) and bool(self.rows))
+
+    def _text(self, i, c):
+        x = self.rows[i]
+        if c == 0:
+            return x["desc"]
+        if c == 1:
+            return x["ean"]
+        if c == 2:
+            return x["sup"]
+        if c == 3:
+            return tr(SG.FIELD_TEXT.get(x["f"], x["f"]))
+        if c == 4:
+            return "" if x["f"] == "add" else _show(x["f"], x["old"])
+        if c == 5:
+            return _show("price" if x["f"] == "add" else x["f"], x["new"])
+        if c == 6:
+            return _pct(x["old"], x["new"]) if x["f"] in SG.NUM_FIELDS else ""
+        return ""
+
+    def _fill(self, i, k):
+        from main import table_set_row
+        table_set_row(self.t, k, [self._text(i, c) for c in range(7)])
+        it = self.t.item(k, 0)
+        if it is not None:
+            it.setData(EAN_ROLE, self.rows[i]["ean"])
+            it.setToolTip(self.rows[i]["desc"])
+
+    def eff(self):
+        return self.d_eff.date().toString("yyyy-MM-dd")
+
+    def why(self):
+        return self.e_why.text().strip()
+
+
+class BatchDialog(QDialog):
+    """批量改价：件价涨 / 降几个百分点，或者件价 / 箱规改成一个数（先黄底预览，再点保存改动）"""
+    MODES = (("up", "件价涨"), ("down", "件价降"), ("price", "件价改成"), ("pack", "箱规改成"))
+
+    def __init__(self, win, scope):
+        super().__init__(win)
+        from erp_widgets import fit_to_screen
+        from page_kit import Seg, button
+        self.setObjectName("Dialog")
+        self.setWindowTitle(tr("批量改价"))
+        v = QVBoxLayout(self)
+        v.setContentsMargins(20, 18, 20, 16)
+        v.setSpacing(12)
+        lab = QLabel(scope)
+        lab.setObjectName("Section")
+        v.addWidget(lab)
+        self.mode = "up"
+        self.seg = Seg([(k, tr(t)) for k, t in self.MODES], self.mode)
+        self.seg.changed.connect(self._set_mode)
+        v.addWidget(self.seg)
+        h = QHBoxLayout()
+        self.spin = QDoubleSpinBox()
+        self.spin.setRange(0, 100000)
+        self.spin.setMinimumWidth(140)
+        self.unit = QLabel("")
+        h.addWidget(self.spin)
+        h.addWidget(self.unit)
+        h.addStretch()
+        v.addLayout(h)
+        v.addWidget(_faint(tr("改好以后表格里黄底，看一下再点「保存改动」")))
+        b_cancel = QPushButton(tr("取消"))
+        b_cancel.clicked.connect(self.reject)
+        self.b_ok = button(tr("改好看一下"), self._ok, primary=True)
+        _buttons(v, None, b_cancel, self.b_ok)
+        self._set_mode(self.mode)
+        fit_to_screen(self)
+
+    def _set_mode(self, k):
+        self.mode = k
+        if k in ("up", "down"):
+            self.spin.setDecimals(1)
+            self.spin.setRange(0, 90 if k == "down" else 500)
+            self.spin.setValue(5)
+            self.unit.setText("%")
+        elif k == "price":
+            self.spin.setDecimals(4)
+            self.spin.setRange(0, 100000)
+            self.spin.setValue(1)
+            self.unit.setText(tr("€ / 件"))
+        else:
+            self.spin.setDecimals(0)
+            self.spin.setRange(0, 100000)
+            self.spin.setValue(6)
+            self.unit.setText(tr("件 / 箱"))
+
+    def _ok(self):
+        if self.spin.value() <= 0:
+            QMessageBox.information(self, tr("批量改价"), tr("要大于 0"))
+            return
+        self.accept()
+
+    def result_args(self):
+        v = self.spin.value()
+        return {"up": ("price", "pct", v), "down": ("price", "pct", -v), "price": ("price", "set", v),
+                "pack": ("pack", "set", int(v))}[self.mode]
+
+
+def _col_name(c):
+    s = ""
+    c += 1
+    while c:
+        c, r = divmod(c - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+class PricelistDialog(QDialog):
+    """
+    供应商价目表 ↔ 这家供应商的商品：列对应（自动认，可以改）、一箱的价格 / 折扣、分标签页（涨价 / 降价 / 箱规变了 /
+    价目表里的新商品 / 价目表里没有 / 一样 / 对不准）、勾选要改的
+    """
+    CHECKABLE = ("up", "down", "pack", "new")
+    HEADS = ["商品", "条码", "供应商货号", "件价", "价目表件价", "变化", "箱规", "价目表箱规", "价目表行"]
+
+    def __init__(self, win, book, sup, path, pl, settings):
+        super().__init__(win)
+        from erp_widgets import fit_to_screen, TableSortFilter, CountButton
+        from main import make_table
+        from page_kit import Seg, button
+        import settings as ST
+        self.book, self.sup, self.path, self.pl, self.settings = book, sup, path, pl, settings
+        self.setObjectName("Dialog")
+        self.setWindowTitle(tr("导入价目表 · {0}", sup["name"]))
+        self.resize(1180, 720)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(20, 18, 20, 16)
+        v.setSpacing(10)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        t = QLabel(os.path.basename(path))
+        t.setObjectName("Section")
+        t.setToolTip(path)
+        top.addWidget(t, 1)
+        self.c_sheet = QComboBox()
+        self.c_sheet.addItems(pl["sheets"])
+        self.c_sheet.setCurrentText(pl["sheet"])
+        self.c_sheet.setToolTip(tr("价目表的哪一页"))
+        self.c_sheet.currentTextChanged.connect(self._sheet)
+        if len(pl["sheets"]) > 1:
+            top.addWidget(QLabel(tr("页")))
+            top.addWidget(self.c_sheet)
+        v.addLayout(top)
+        # 列对应
+        m = QHBoxLayout()
+        m.setSpacing(6)
+        self.c_cols = {}
+        for f in SG.PL_FIELDS:
+            m.addWidget(QLabel(tr(SG.FIELD_TEXT[f])))
+            cb = QComboBox()
+            cb.setMinimumWidth(130)
+            cb.setMaximumWidth(200)
+            m.addWidget(cb)
+            m.addSpacing(6)
+            self.c_cols[f] = cb
+        m.addStretch()
+        v.addLayout(m)
+        o = QHBoxLayout()
+        o.setSpacing(10)
+        self.ck_box = QCheckBox(tr("价格是一箱的"))
+        self.ck_box.setToolTip(tr("价目表写的是整箱的价格：程序除以箱规算件价"))
+        self.sp_disc = QDoubleSpinBox()
+        self.sp_disc.setRange(0, 90)
+        self.sp_disc.setDecimals(1)
+        self.sp_disc.setSuffix(" %")
+        self.sp_disc.setToolTip(tr("价目表价格上再减几个百分点（供应商给我们的折扣）"))
+        self.ck_pack = QCheckBox(tr("箱规也照价目表改"))
+        self.ck_pack.setChecked(True)
+        o.addWidget(self.ck_box)
+        o.addWidget(QLabel(tr("折扣")))
+        o.addWidget(self.sp_disc)
+        o.addWidget(self.ck_pack)
+        o.addStretch()
+        v.addLayout(o)
+        # 分类 + 搜索
+        bar = QHBoxLayout()
+        self.kind = "up"
+        self.seg = Seg([(k, tr(t)) for k, t in SG.PL_KINDS], self.kind)
+        self.seg.changed.connect(self._set_kind)
+        bar.addWidget(self.seg)
+        bar.addStretch()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(tr("商品 / 条码 / 货号"))
+        self.search.setClearButtonEnabled(True)
+        self.search.setMaximumWidth(220)
+        self.search.textChanged.connect(lambda _t: self.ctl.render())
+        bar.addWidget(self.search)
+        self.count = QLabel("")
+        self.count.setObjectName("Faint")
+        bar.addWidget(self.count)
+        v.addLayout(bar)
+        self.tip = _faint("")
+        v.addWidget(self.tip)
+        self.t = make_table([tr(h) for h in self.HEADS], numeric_cols=(3, 4, 5, 6, 7, 8))
+        self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        for c, wd in enumerate((330, 124, 110, 80, 96, 70, 60, 86, 70)):
+            self.t.setColumnWidth(c, wd)
+        _add_thumbs(self.t, settings)
+        self.t.itemChanged.connect(self._ticked)
+        self.ctl = TableSortFilter(self.t, lambda: len(self.rows), self._text, self._fill, hide=self._hidden,
+                                   key=self._key, numeric=(3, 4, 5, 6, 7, 8))
+        self.ctl.rendered.connect(lambda n, tot: self.count.setText(tr("{0:,} / {1:,}", n, tot)))
+        cfg = settings.setdefault("supplier_grid_cols", {})
+        self.ctl.remember(cfg, "pricelist", lambda: ST.save_settings(settings), list(range(len(self.HEADS))))
+        v.addWidget(self.t, 1)
+        b_all = button(tr("全选"), lambda: self._tick_all(True))
+        b_none = button(tr("全不选"), lambda: self._tick_all(False))
+        b_exp = button(tr("导出 Excel"), lambda: self.ctl.export(self, tr("价目表核对 {0}", sup["name"])))
+        b_cancel = QPushButton(tr("取消"))
+        b_cancel.clicked.connect(self.reject)
+        self.b_ok = CountButton(tr("改选中的"), None)
+        self.b_ok.setObjectName("Primary")
+        self.b_ok.setToolTip(tr("勾了的：涨价 / 降价改件价，箱规变了改箱规，新商品加进这家供应商。下一步先核对再保存"))
+        self.b_ok.clicked.connect(self._ok)
+        _buttons(v, b_all, b_none, b_exp, None, b_cancel, self.b_ok)
+        self.on = {}
+        self._fill_cols()
+        for w in (self.ck_box, self.ck_pack):
+            w.toggled.connect(lambda _b: self._match())
+        self.sp_disc.valueChanged.connect(lambda _v: self._match())
+        self._match()
+        fit_to_screen(self)
+
+    def _fill_cols(self):
+        heads = self.pl["heads"]
+        for f, cb in self.c_cols.items():
+            cb.blockSignals(True)
+            cb.clear()
+            cb.addItem(tr("（没有）"), None)
+            for c, h in enumerate(heads):
+                cb.addItem(f"{_col_name(c)} · {h}" if h else _col_name(c), c)
+            c = self.pl["cols"].get(f)
+            cb.setCurrentIndex(0 if c is None else c + 1)
+            cb.blockSignals(False)
+            if not getattr(cb, "_hooked", False):
+                cb.currentIndexChanged.connect(lambda _i: self._match())
+                cb._hooked = True
+
+    def _sheet(self, name):
+        from erp_widgets import BusyDialog
+        pl, err = BusyDialog.run(self, tr("导入价目表"), tr("正在读 {0}", name), lambda: SG.read_pricelist(self.path, name))
+        if err is not None:
+            QMessageBox.warning(self, tr("导入价目表"), str(err))
+            return
+        self.pl = pl
+        self._fill_cols()
+        self._match()
+
+    def _cols(self):
+        return {f: cb.currentData() for f, cb in self.c_cols.items() if cb.currentData() is not None}
+
+    def _match(self):
+        cols = self._cols()
+        if "price" not in cols or not ({"ean", "sup_code"} & set(cols)):
+            self.res = []
+            self.tip.setText(tr("在上面选好「件价」和「条码」或「供应商货号」是哪一列"))
+        else:
+            self.res = SG.match_pricelist(self.book, self.sup["id"], self.pl, cols, box_price=self.ck_box.isChecked(),
+                                          discount=self.sp_disc.value())
+            self.tip.setText("")
+        old = self.on
+        self.on = {}
+        for x in self.res:
+            if x["kind"] in self.CHECKABLE:
+                key = (x["kind"], x["row"])
+                self.on[key] = old.get(key, x["kind"] != "new")
+        cnt = {}
+        for x in self.res:
+            cnt[x["kind"]] = cnt.get(x["kind"], 0) + 1
+        for k, t in SG.PL_KINDS:
+            self.seg.set_text(k, f"{tr(t)} {cnt.get(k, 0):,}")
+        if not cnt.get(self.kind):
+            first = next((k for k, _t in SG.PL_KINDS if cnt.get(k)), self.kind)
+            self.seg.set_current(first)
+            self.kind = first
+        self._set_kind(self.kind)
+
+    def _set_kind(self, k):
+        self.kind = k
+        self.rows = [x for x in self.res if x["kind"] == k]
+        tips = {"up": tr("勾了的改件价"), "down": tr("勾了的改件价"), "pack": tr("勾了的改箱规（件价也一样照价目表）"),
+                "new": tr("价目表里有、程序里这家供应商没有的商品；勾了的加进来"),
+                "missing": tr("程序里有、价目表里没有：可能停产了，也可能价目表只是一部分。程序不动它们"),
+                "same": tr("件价、箱规都一样"),
+                "unsure": tr("价目表一行对上我们好几个商品（同一条码好几种包装），程序不知道是哪个，请在表格里手改")}
+        if self.tip.text() == "" or k in tips:
+            self.tip.setText(tips.get(k, "") if self.res else self.tip.text())
+        self.ctl.render()
+        self._count()
+
+    def _count(self):
+        self.b_ok.set_count(sum(1 for v in self.on.values() if v) or None)
+        self.b_ok.setEnabled(any(self.on.values()))
+
+    def _hidden(self, i):
+        q = self.search.text().strip().lower()
+        if not q:
+            return False
+        x = self.rows[i]
+        return q not in f"{x['desc']} {x['ean']} {x['sup_code']}".lower()
+
+    def _text(self, i, c):
+        x = self.rows[i]
+        vals = [x["desc"] or x.get("note", ""), x["ean"], x["sup_code"], _money(x["old_price"]), _money(x["new_price"]),
+                _pct(x["old_price"], x["new_price"]) if x["kind"] in ("up", "down") else "",
+                _n(x["old_pack"]), _n(x["new_pack"]), str(x["row"] or "")]
+        return vals[c]
+
+    def _key(self, i, c):
+        x = self.rows[i]
+        if c == 5:
+            o, n = x["old_price"], x["new_price"]
+            return (n - o) / o if o and n else 0
+        return {3: x["old_price"], 4: x["new_price"], 6: x["old_pack"], 7: x["new_pack"], 8: x["row"]}.get(c)
+
+    def _fill(self, i, k):
+        from main import table_set_row
+        x = self.rows[i]
+        b = self.t.signalsBlocked()
+        self.t.blockSignals(True)
+        table_set_row(self.t, k, [self._text(i, c) for c in range(len(self.HEADS))])
+        it = self.t.item(k, 0)
+        it.setData(EAN_ROLE, x["ean"] or (x["it"] or {}).get("ean") or "")
+        it.setToolTip(x.get("note") or x["desc"])
+        key = (x["kind"], x["row"])
+        if key in self.on:
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if self.on[key] else Qt.Unchecked)
+            it.setData(Qt.UserRole + 40, key)
+        for c, (o, n) in ((4, (x["old_price"], x["new_price"])), (7, (x["old_pack"], x["new_pack"]))):
+            if o is not None and n is not None and not SG.same(o, n):
+                self.t.item(k, c).setForeground(QColor(T("err" if (c == 4 and n > o) else "ok" if c == 4 else "warn")))
+        self.t.blockSignals(b)
+
+    def _ticked(self, item):
+        key = item.data(Qt.UserRole + 40)
+        if key is None or item.column() != 0:
+            return
+        self.on[tuple(key)] = item.checkState() == Qt.Checked
+        self._count()
+
+    def _tick_all(self, on):
+        for i in self.ctl.visible:
+            x = self.rows[i]
+            key = (x["kind"], x["row"])
+            if key in self.on:
+                self.on[key] = on
+        self.ctl.render()
+        self._count()
+
+    def _ok(self):
+        if any(self.on.values()):
+            self.accept()
+
+    def picked(self):
+        rows = [x for x in self.res if self.on.get((x["kind"], x["row"]))]
+        return SG.pricelist_changes(self.book, self.sup["id"], rows, take_pack=self.ck_pack.isChecked())
+
+
+class HistoryDialog(QDialog):
+    """改动记录 / 价格历史：这个商品 · 这家供应商 · 全部 · 被 SCHEDA 改掉的；按一次保存撤销"""
+    HEADS = ["商品", "改了什么", "原来", "改成", "变化", "生效日期", "供应商", "保存时间", "谁", "怎么改的", "状态"]
+
+    def __init__(self, win, book, settings, sup=None, item=None, on_undo=None):
+        super().__init__(win)
+        from erp_widgets import fit_to_screen, TableSortFilter
+        from main import make_table
+        from page_kit import Seg, button
+        import settings as ST
+        self.book, self.sup, self.item, self.on_undo = book, sup, item, on_undo
+        self.setObjectName("Dialog")
+        self.setWindowTitle(tr("改动记录"))
+        self.resize(1180, 660)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(20, 18, 20, 16)
+        v.setSpacing(10)
+        self.all = book.history()
+        scopes = []
+        if item is not None:
+            scopes.append(("item", tr("这个商品")))
+        if sup is not None:
+            scopes.append(("sup", tr("这家供应商")))
+        scopes.append(("all", tr("全部")))
+        if book.stale:
+            scopes.append(("stale", tr("被 SCHEDA 改掉的 {0}", len(book.stale))))
+        self.scope = scopes[0][0]
+        top = QHBoxLayout()
+        self.seg = Seg(scopes, self.scope)
+        if book.stale:
+            self.seg.btns["stale"].setToolTip(tr("程序里改了以后，有人在 SCHEDA 里又改成别的值、重新导入了：现在照 SCHEDA"))
+        self.seg.changed.connect(self._set_scope)
+        top.addWidget(self.seg)
+        self.sub = QLabel("")
+        self.sub.setObjectName("Faint")
+        top.addWidget(self.sub)
+        top.addStretch()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(tr("商品 / 条码 / 供应商"))
+        self.search.setClearButtonEnabled(True)
+        self.search.setMaximumWidth(220)
+        self.search.textChanged.connect(lambda _t: self.ctl.render())
+        top.addWidget(self.search)
+        self.count = QLabel("")
+        self.count.setObjectName("Faint")
+        top.addWidget(self.count)
+        v.addLayout(top)
+        self.t = make_table([tr(h) for h in self.HEADS], numeric_cols=(2, 3, 4))
+        self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        for c, wd in enumerate((280, 90, 84, 84, 70, 92, 140, 128, 80, 180, 80)):
+            self.t.setColumnWidth(c, wd)
+        _add_thumbs(self.t, settings)
+        self.ctl = TableSortFilter(self.t, lambda: len(self.rows), self._text, self._fill, hide=self._hidden, lazy=True,
+                                   numeric=(2, 3, 4))
+        self.ctl.rendered.connect(lambda n, tot: self.count.setText(tr("{0:,} / {1:,}", n, tot)))
+        cfg = settings.setdefault("supplier_grid_cols", {})
+        self.ctl.remember(cfg, "history", lambda: ST.save_settings(settings), list(range(len(self.HEADS))))
+        self.t.itemSelectionChanged.connect(self._sel)
+        v.addWidget(self.t, 1)
+        self.b_undo = button(tr("撤销这次保存"), self._undo, tip=tr(
+            "选中那一行是哪次保存的，那次保存的全部改动一起撤销（回到改之前的值）"))
+        b_exp = button(tr("导出 Excel"), lambda: self.ctl.export(self, tr("Griglia 改动记录")))
+        b_close = QPushButton(tr("关闭"))
+        b_close.clicked.connect(self.accept)
+        _buttons(v, self.b_undo, b_exp, None, b_close)
+        self._set_scope(self.scope)
+        fit_to_screen(self)
+
+    def _set_scope(self, k):
+        self.scope = k
+        b = self.book
+        if k == "stale":
+            self.rows = [{"t": x["ev"].get("t"), "eff": x["ev"].get("eff"), "sid": x["item"]["sup"], "k": x["item"]["k"],
+                          "desc": x["item"].get("desc") or "", "ean": x["item"].get("ean") or "", "f": x["f"],
+                          "old": x["new"], "new": x["now"], "who": x["ev"].get("user") or "",
+                          "why": x["ev"].get("why") or "", "batch": None, "undone": False, "stale": True}
+                         for x in b.stale]
+            self.sub.setText(tr("原来 = 程序里改的，改成 = SCHEDA 现在的（照 SCHEDA）"))
+        elif k == "item" and self.item is not None:
+            self.rows = [h for h in self.all if h["sid"] == self.item["sup"] and h["k"] == self.item["k"]]
+            self.sub.setText(self.item.get("desc") or "")
+        elif k == "sup" and self.sup is not None:
+            self.rows = [h for h in self.all if h["sid"] == self.sup["id"]]
+            self.sub.setText(self.sup["name"])
+        else:
+            self.rows = list(self.all)
+            self.sub.setText("")
+        self.ctl.render()
+        self._sel()
+
+    def _hidden(self, i):
+        q = self.search.text().strip().lower()
+        if not q:
+            return False
+        x = self.rows[i]
+        return q not in f"{x['desc']} {x['ean']} {self._sup(x)} {x['why']}".lower()
+
+    def _sup(self, x):
+        return (self.book.by_id.get(x["sid"]) or {}).get("name", x["sid"] or "")
+
+    def _text(self, i, c):
+        x = self.rows[i]
+        f = x["f"]
+        bare = f[4:] if f.startswith("sup:") else f
+        if c == 0:
+            return x["desc"] or (tr("供应商资料") if f.startswith("sup:") else "")
+        if c == 1:
+            return bare if f.startswith("sup:") else tr(SG.FIELD_TEXT.get(f, f))
+        if c == 2:
+            return "" if f == "add" else _show(bare, x["old"])
+        if c == 3:
+            return _show("price" if f == "add" else bare, x["new"])
+        if c == 4:
+            return _pct(x["old"], x["new"]) if f in SG.NUM_FIELDS else ""
+        if c == 5:
+            return x.get("eff") or ""
+        if c == 6:
+            return self._sup(x)
+        if c == 7:
+            return (x["t"] or "")[:16].replace("T", " ")
+        if c == 8:
+            return x["who"]
+        if c == 9:
+            return x["why"]
+        if c == 10:
+            return tr("照 SCHEDA") if x.get("stale") else tr("已撤销") if x["undone"] else tr("已保存")
+        return ""
+
+    def _fill(self, i, k):
+        from main import table_set_row
+        x = self.rows[i]
+        table_set_row(self.t, k, [self._text(i, c) for c in range(len(self.HEADS))])
+        it = self.t.item(k, 0)
+        if it is not None:
+            it.setData(EAN_ROLE, x["ean"])
+            it.setToolTip(x["desc"])
+        if x["undone"]:
+            for c in range(len(self.HEADS)):
+                cell = self.t.item(k, c)
+                if cell is not None:
+                    cell.setForeground(QColor(T("faint")))
+
+    def _cur(self):
+        r = self.t.currentRow()
+        i = self.ctl.row_at(r) if r >= 0 else None
+        return self.rows[i] if i is not None else None
+
+    def _sel(self):
+        x = self._cur()
+        self.b_undo.setEnabled(bool(x and x.get("batch") and not x["undone"] and self.on_undo))
+
+    def _undo(self):
+        x = self._cur()
+        if not x or not x.get("batch") or x["undone"] or not self.on_undo:
+            return
+        self.accept()
+        self.on_undo(x["batch"])
 
 
 class IssuesDialog(QDialog):

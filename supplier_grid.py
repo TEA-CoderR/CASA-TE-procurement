@@ -415,15 +415,20 @@ def load_base(store, ev):
 
 # ------------------------------------------------------------------ 程序里的样子
 class Book:
-    """导入的那一份（以后第 2 步再套上改动记录）：suppliers / items（拍平，每个带 sup）/ 检查"""
+    """
+    导入的那一份 + 程序里的改动（第 2 步）：suppliers / items（拍平，每个带 sup）/ 检查。
+    items 里的值是套上改动以后的；改过的商品 it["orig"] = {字段: 导入时的值}，it["hist"] = [改动]（价格历史用）
+    """
 
-    def __init__(self, snap, imp=None):
+    def __init__(self, snap, imp=None, events=None, store=""):
         self.imp = imp or {}
+        self.store = store
         self.snap = snap or {}
         self.suppliers = list(self.snap.get("suppliers") or [])
         self.file_issues = list(self.snap.get("issues") or [])
         self.by_id = {s["id"]: s for s in self.suppliers}
         self.items = []
+        self.by_key = {}
         for s in self.suppliers:
             marks = defaultdict(list)
             for x in s.get("issues") or []:
@@ -433,6 +438,122 @@ class Book:
                 it["sup"] = s["id"]
                 it["marks"] = sorted(set(marks.get(it["k"]) or []), key=[k for k, _, _ in ISSUES].index)
                 self.items.append(it)
+                self.by_key[(s["id"], it["k"])] = it
+        self.events = []
+        self.stale = []              # 导入以前在程序里改的、SCHEDA 里又被改成别的值：照 SCHEDA（列给人看）
+        self.apply_events(events or [])
+
+    # ---------------------------------------------------------------- 改动（第 2 步）
+    def apply_events(self, events):
+        """
+        套上改动记录（所有电脑的，按时间）：edit / add / sup，被 undo 的不算。
+        导入以后改的：照套。导入以前改的（还没写回 SCHEDA 就又导入了一次）：这一格导入的值还是「改前」→ 照套（程序改的还在）；
+        已经是「改后」→ SCHEDA 里已经有了；是别的值 → SCHEDA 后来又被人改了，照 SCHEDA，记进 self.stale 给人看
+        """
+        evs = sorted(events, key=lambda e: e.get("t") or "")
+        undone = {e.get("target") for e in evs if e.get("op") == "undo"}
+        imp_t = self.imp.get("t") or ""
+        for e in evs:
+            op = e.get("op")
+            if op not in ("edit", "add", "sup") or e.get("batch") in undone or e.get("id") in undone:
+                continue
+            old_import = bool(imp_t) and (e.get("t") or "") < imp_t
+            if op == "add":
+                self._apply_add(e, old_import)
+            elif op == "edit":
+                self._apply_edit(e, old_import)
+            else:
+                self._apply_sup(e, old_import)
+            self.events.append(e)
+
+    def _apply_edit(self, e, old_import):
+        it = self.by_key.get((e.get("sid"), e.get("k")))
+        if it is None:
+            return
+        for ch in e.get("ch") or ():
+            f = ch.get("f")
+            if f not in FIELDS:
+                continue
+            cur = it.get(f)
+            if old_import and not same(cur, ch.get("old")):
+                if not same(cur, ch.get("new")):
+                    self.stale.append({"ev": e, "item": it, "f": f, "now": cur, "new": ch.get("new")})
+                continue
+            it.setdefault("orig", {}).setdefault(f, cur)
+            it[f] = ch.get("new")
+            it.setdefault("hist", []).append({"t": e.get("t"), "eff": e.get("eff"), "f": f, "old": ch.get("old"),
+                                              "new": ch.get("new"), "who": e.get("user") or "", "pc": e.get("pc") or "",
+                                              "why": e.get("why") or "", "batch": e.get("batch"), "id": e.get("id")})
+            if same(it[f], it["orig"][f]):
+                it["orig"].pop(f, None)
+
+    def _apply_add(self, e, old_import):
+        s = self.by_id.get(e.get("sid"))
+        v = e.get("item") or {}
+        if s is None or not v.get("k") or (s["id"], v["k"]) in self.by_key:
+            return                                  # 已经有了（重新导入以后 SCHEDA 里已经有这个商品）
+        it = {f: v.get(f) for f in FIELDS}
+        it.update({"k": v["k"], "rows": {}, "sup": s["id"], "marks": [], "added": True,
+                   "hist": [{"t": e.get("t"), "eff": e.get("eff"), "f": "add", "old": None, "new": v.get("desc"),
+                             "who": e.get("user") or "", "pc": e.get("pc") or "", "why": e.get("why") or "",
+                             "batch": e.get("batch"), "id": e.get("id")}]})
+        s["items"].append(it)
+        self.items.append(it)
+        self.by_key[(s["id"], it["k"])] = it
+
+    def _apply_sup(self, e, old_import):
+        s = self.by_id.get(e.get("sid"))
+        if s is None:
+            return
+        ana = s.setdefault("anagrafica", [])
+        for ch in e.get("ch") or ():
+            label = ch.get("f")
+            row = next((r for r in ana if r[0] == label), None)
+            cur = row[1] if row else ""
+            if old_import and not same(cur, ch.get("old")):
+                continue
+            if row is None:
+                ana.append([label, ch.get("new") or ""])
+            else:
+                row[1] = ch.get("new") or ""
+            s.setdefault("ana_orig", {}).setdefault(label, cur)
+
+    def changed(self, it):
+        """这个商品程序里改过、还没写回 SCHEDA 的字段（导入时的值）"""
+        return it.get("orig") or {}
+
+    def pending_count(self):
+        """程序里改了、还没写回 SCHEDA 的商品数"""
+        return sum(1 for it in self.items if it.get("orig") or it.get("added"))
+
+    def history(self, sid=None, k=None):
+        """改动记录（新的在前）：[{t, eff, sid, k, desc, f, old, new, who, why, batch, id, undone}]，包括撤销了的"""
+        out = []
+        evs = read_events(self.store) if self.store else list(self.events)
+        undone = {e.get("target") for e in evs if e.get("op") == "undo"}
+        for e in evs:
+            op = e.get("op")
+            if op not in ("edit", "add", "sup"):
+                continue
+            if sid and e.get("sid") != sid:
+                continue
+            if k and e.get("k") != k and (e.get("item") or {}).get("k") != k:
+                continue
+            it = self.by_key.get((e.get("sid"), e.get("k") or (e.get("item") or {}).get("k")))
+            base = {"t": e.get("t"), "eff": e.get("eff"), "sid": e.get("sid"), "who": e.get("user") or "",
+                    "pc": e.get("pc") or "", "why": e.get("why") or "", "batch": e.get("batch"), "id": e.get("id"),
+                    "undone": e.get("batch") in undone or e.get("id") in undone,
+                    "k": e.get("k") or (e.get("item") or {}).get("k"),
+                    "desc": (it or {}).get("desc") or (e.get("item") or {}).get("desc") or e.get("desc") or "",
+                    "ean": (it or {}).get("ean") or (e.get("item") or {}).get("ean") or ""}
+            if op == "add":
+                out.append(dict(base, f="add", old=None, new=(e.get("item") or {}).get("price")))
+            else:
+                for ch in e.get("ch") or ():
+                    out.append(dict(base, f=("sup:" if op == "sup" else "") + str(ch.get("f")), old=ch.get("old"),
+                                    new=ch.get("new")))
+        out.sort(key=lambda x: x["t"] or "", reverse=True)
+        return out
 
     @property
     def when(self):
@@ -491,7 +612,7 @@ def load(settings=None, store=None):
     ev = current_import(store)
     if not ev:
         return None
-    return Book(load_base(store, ev), ev)
+    return Book(load_base(store, ev), ev, read_events(store), store)
 
 
 def import_all(settings, progress=None, cancel=None, pc=None, usr=None, now=None):
@@ -502,4 +623,422 @@ def import_all(settings, progress=None, cancel=None, pc=None, usr=None, now=None
     snap = read_all(srcs, progress, cancel)
     store = store_dir(settings)
     ev = save_import(store, snap, pc=pc, usr=usr, now=now)
-    return Book(load_base(store, ev), ev)
+    return Book(load_base(store, ev), ev, read_events(store), store)
+
+
+# ================================================================== 第 2 步：在程序里改（2026-12-05）
+# 改动记录（每台电脑自己的 log_*.jsonl，只加不改）：
+#   {"op": "edit", "id", "batch", "sid", "k", "ch": [{"f", "old", "new"}], "eff": 生效日期, "why": 怎么改的}
+#   {"op": "add",  "id", "batch", "sid", "item": {k, desc, ean, code, sup_code, pack, price}, "eff", "why"}
+#   {"op": "sup",  "id", "batch", "sid", "ch": [{"f": ANAGRAFICA 标签, "old", "new"}]}
+#   {"op": "undo", "target": batch}         一次保存（一个 batch）一起撤销
+# 程序里改的要等第 3 步「更新 SCHEDA」才写进 Excel；现在订货还是照 SCHEDA。
+FIELDS = ("desc", "ean", "code", "sup_code", "pack", "price")
+FIELD_TEXT = {"desc": "品名", "ean": "条码", "code": "Cod.Art.", "sup_code": "供应商货号", "pack": "箱规", "price": "件价",
+              "add": "新加商品"}
+NUM_FIELDS = ("pack", "price")
+PCT_WARN = 0.30          # 件价 / 箱规一次变这么多：黄色，要确认（和 DETERSIVO Griglia 一样）
+FAR = 3.0                # 和别的供应商同一条码的件价差这么多倍：黄色
+MANY = 20                # 一次改这么多个商品：确认窗口写清楚改哪家、几个、平均涨跌
+
+
+def new_id():
+    import uuid
+    return uuid.uuid4().hex[:12]
+
+
+def same(a, b):
+    """两个值算不算一样：数字差 < 0.00005；文字去掉前后空格；None 和空一样"""
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool):
+        return abs(float(a) - float(b)) < 5e-5
+    return str(a if a is not None else "").strip() == str(b if b is not None else "").strip()
+
+
+def parse_value(f, v):
+    """输入的值 → 存的值；数字列认 1,50 / €1.50 / 1.234,5；不是数字抛 ValueError（说明写清楚）"""
+    if f in NUM_FIELDS:
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            n = float(v)
+        else:
+            t = str(v or "").strip().replace("€", "").replace(" ", "")
+            if not t:
+                return None
+            if f == "pack" and re.fullmatch(r"\d{1,3}(,\d{3})+", t):        # 1,000（表格里显示的千位）
+                t = t.replace(",", "")
+            elif "," in t and "." in t:
+                t = t.replace(".", "").replace(",", ".") if t.rfind(",") > t.rfind(".") else t.replace(",", "")
+            else:
+                t = t.replace(",", ".")
+            try:
+                n = float(t)
+            except ValueError:
+                raise ValueError("%s「%s」不是数字" % (FIELD_TEXT[f], v))
+        n = round(n, 4) if f == "price" else n
+        return int(n) if f == "pack" and n == int(n) else n
+    t = str(v if v is not None else "").strip()
+    if f == "ean":
+        t = t.replace(" ", "")
+        if t.endswith(".0") and t[:-2].isdigit():
+            t = t[:-2]
+    return re.sub(r"\s+", " ", t) if f == "desc" else t
+
+
+def valid_ean(e):
+    """条码对不对：8 / 12 / 13 / 14 位数字、最后一位校验位对"""
+    e = str(e or "").strip()
+    if not e.isdigit() or len(e) not in (8, 12, 13, 14):
+        return False
+    digits = [int(d) for d in e]
+    total = sum(d * (3 if i % 2 == 0 else 1) for i, d in enumerate(reversed(digits[:-1])))
+    return (10 - total % 10) % 10 == digits[-1]
+
+
+def eur(v):
+    """件价显示：至少两位小数，最多四位（€0.90、€1.2345）"""
+    if v is None:
+        return "—"
+    t = "%.4f" % float(v)
+    t = t.rstrip("0")
+    if len(t.split(".")[1]) < 2:
+        t = "%.2f" % float(v)
+    return "€" + t
+
+
+def _label(it):
+    return "%s（%s）" % ((it.get("desc") or "")[:40], it.get("ean") or it.get("code") or it.get("sup_code") or "—")
+
+
+def check(book, changes, adds=()):
+    """
+    改之前的合理性检查（用户 11-22「如果这个数错了十倍、一百倍，程序会不会照样把订单发出去」）。
+    changes = [(商品, 字段, 新值)]，adds = [(供应商 id, 新商品 dict)] → (红：不让存, 黄：列出来确认)，都是一行一句话
+    """
+    red, yellow = [], []
+    by_ean = defaultdict(list)                     # 别的供应商同一条码的件价
+    for it in book.items:
+        e = SO._ean_key(it.get("ean"))
+        if e and it.get("price"):
+            by_ean[e].append((it["sup"], it["price"]))
+    new_vals = defaultdict(dict)
+    for it, f, v in changes:
+        new_vals[id(it)][f] = v
+    rows = [(it, new_vals[id(it)]) for it in {id(i): i for i, _f, _v in changes}.values()]
+    rows += [({"sup": sid, "k": a.get("k"), "desc": a.get("desc"), "ean": a.get("ean"), "new": True}, dict(a))
+             for sid, a in adds]
+    for it, nv in rows:
+        name = _label(dict(it, **{k: v for k, v in nv.items() if k in ("desc", "ean")}))
+        cur = lambda f: nv[f] if f in nv else it.get(f)
+        if "desc" in nv and not cur("desc"):
+            red.append("%s：品名不能是空的" % name)
+        if "price" in nv or it.get("new"):
+            p, old = cur("price"), (None if it.get("new") else it.get("price"))
+            if p is None or p <= 0:
+                red.append("%s：件价要大于 0" % name)
+            else:
+                if p < ODD_PRICE:
+                    yellow.append("%s：件价 %s，低于 €0.05" % (name, eur(p)))
+                if old and abs(p - old) / old >= PCT_WARN:
+                    yellow.append("%s：件价 %s → %s（%+.0f%%）" % (name, eur(old), eur(p), (p - old) / old * 100))
+                e = SO._ean_key(cur("ean"))
+                others = [(sid, op) for sid, op in by_ean.get(e, []) if sid != it["sup"]] if e else []
+                for sid, op in others:
+                    if max(p, op) / min(p, op) >= FAR:
+                        yellow.append("%s：件价 %s，%s 同一条码 %s（差 %.0f 倍）" % (
+                            name, eur(p), (book.by_id.get(sid) or {}).get("name", sid), eur(op), max(p, op) / min(p, op)))
+                        break
+        if "pack" in nv or it.get("new"):
+            k, old = cur("pack"), (None if it.get("new") else it.get("pack"))
+            if k is None or k <= 0:
+                red.append("%s：箱规要大于 0" % name)
+            else:
+                if k != int(k):
+                    yellow.append("%s：箱规 %s 不是整数" % (name, _n(k)))
+                if k > BIG_PACK:
+                    yellow.append("%s：一箱 %s 件" % (name, _n(k)))
+                if old and abs(k - old) / old >= PCT_WARN:
+                    yellow.append("%s：箱规 %s → %s" % (name, _n(old), _n(k)))
+        if "ean" in nv or (it.get("new") and cur("ean")):
+            e = str(cur("ean") or "").strip()
+            if e and not (e.isdigit() and len(e) in (8, 12, 13, 14)):
+                red.append("%s：条码 %s 不对（要 8 / 12 / 13 / 14 位数字）" % (name, e))
+            elif e and not valid_ean(e):
+                yellow.append("%s：条码 %s 最后一位校验位不对，可能抄错了" % (name, e))
+            if e:
+                s = book.by_id.get(it["sup"]) or {}
+                sc = str(cur("sup_code") or "").strip().upper()
+                for o in s.get("items") or ():
+                    if o is not it and o.get("k") != it.get("k") and SO._ean_key(o.get("ean")) == SO._ean_key(e) \
+                            and str(o.get("sup_code") or "").strip().upper() == sc:
+                        red.append("%s：这家供应商已经有条码 %s、货号一样的商品（%s）" % (name, e, (o.get("desc") or "")[:30]))
+                        break
+    return red, yellow
+
+
+def make_events(book, changes, adds=(), why="", eff=None):
+    """改动 → 记录（一个商品一条 edit，同一次保存同一个 batch）；只留真改了的；返回 (记录, batch)"""
+    batch = new_id()
+    eff = eff or datetime.now().strftime("%Y-%m-%d")
+    per = {}
+    for it, f, v in changes:
+        if same(it.get(f), v):
+            continue
+        e = per.get(id(it))
+        if e is None:
+            e = per[id(it)] = {"op": "edit", "id": new_id(), "batch": batch, "sid": it["sup"], "k": it["k"],
+                               "desc": it.get("desc") or "", "ch": [], "eff": eff, "why": why}
+        e["ch"] = [c for c in e["ch"] if c["f"] != f] + [{"f": f, "old": it.get(f), "new": v}]
+    evs = list(per.values())
+    for sid, a in adds:
+        item = {f: a.get(f) for f in FIELDS}
+        item["k"] = a.get("k") or item_key(item.get("ean"), item.get("code"), item.get("sup_code"), item.get("desc"))
+        evs.append({"op": "add", "id": new_id(), "batch": batch, "sid": sid, "item": item, "eff": eff, "why": why})
+    return evs, batch
+
+
+def save_events(book, evs, pc=None, usr=None, now=None):
+    """记录写进这台电脑的 log，再套到 book 上（不重读整份）；返回写进去的记录"""
+    if not book.store:
+        raise ValueError("还没导入过，不能改")
+    out = []
+    t = (now or datetime.now()).isoformat(timespec="seconds")
+    for e in evs:
+        out.append(add_event(book.store, dict(e, t=t), pc=pc, usr=usr))
+    book.apply_events(out)
+    return out
+
+
+def undo(book, batch, pc=None, usr=None):
+    """撤销一次保存（同一个 batch 的全部改动）；调用方要重新 load 一份 Book（从导入的那份重新套）"""
+    return add_event(book.store, {"op": "undo", "target": batch}, pc=pc, usr=usr)
+
+
+def batch_changes(items, field="price", mode="pct", value=0.0):
+    """
+    批量：件价 +x% / −x%（mode pct，value = 5 表示 +5%）/ 件价改成一个数（mode set）/ 箱规改成一个数（field pack, mode set）
+    → [(商品, 字段, 新值)]
+    """
+    out = []
+    for it in items:
+        if field == "price" and mode == "pct":
+            if not it.get("price"):
+                continue
+            out.append((it, "price", round(it["price"] * (1 + value / 100.0), 4)))
+        else:
+            out.append((it, field, parse_value(field, value)))
+    return out
+
+
+def summary(changes):
+    """确认窗口那一句：几个商品、件价平均涨跌多少"""
+    items = {id(it) for it, _f, _v in changes}
+    pct = [(v - it["price"]) / it["price"] * 100 for it, f, v in changes if f == "price" and it.get("price") and v]
+    return len(items), (sum(pct) / len(pct) if pct else None)
+
+
+# ------------------------------------------------------------------ 供应商发来的价目表
+PL_FIELDS = ("ean", "sup_code", "desc", "pack", "price")
+PL_WORDS = {
+    "ean": ("EAN", "BARCODE", "BAR CODE", "CODICE A BARRE", "CODICEABARRE", "GTIN", "CODICE EAN", "条码"),
+    "sup_code": ("CODICE ARTICOLO", "COD. ART", "COD.ART", "CODICE FORNITORE", "CODICE PRODOTTO", "ARTICOLO", "CODICE",
+                 "COD.", "CODE", "REF", "RIF", "SKU", "货号"),
+    "desc": ("DESCRIZIONE", "DESCRIPTION", "PRODOTTO", "NOME", "ARTICOLO DESCRIZIONE", "品名"),
+    "pack": ("PZ*COLLI", "PZ X COLLO", "PZ/CT", "PEZZI PER", "CONFEZIONE", "CONF.", "IMBALLO", "CARTONE", "COLLO", "PZ",
+             "箱规"),
+    "price": ("PREZZO NETTO", "NETTO", "PREZZO", "LISTINO", "COSTO", "PRICE", "€", "EURO", "件价"),
+}
+
+
+def _head_score(text, f):
+    t = re.sub(r"\s+", " ", str(text or "")).strip().upper()
+    if not t:
+        return 0
+    best = 0
+    for i, w in enumerate(PL_WORDS[f]):
+        if t == w:
+            return 100 - i
+        if w in t:
+            best = max(best, 50 - i)
+    if f == "sup_code" and ("EAN" in t or "BARRE" in t):
+        return 0
+    if f == "desc" and ("COD" in t):
+        return 0
+    return best
+
+
+def read_pricelist(path, sheet=None):
+    """
+    供应商的价目表（Excel / CSV）→ {"sheets": [页名], "sheet", "rows": [[格子]], "header_row": 0 起, "heads": [表头],
+    "cols": {字段: 列号（0 起）}}。表头自动认（前 30 行里匹配关键词最多的那行），认不出的列让人在窗口里选
+    """
+    ext = os.path.splitext(path)[1].lower()
+    sheets, rows = [], []
+    if ext == ".csv":
+        import csv
+        with open(path, encoding="utf-8-sig", errors="replace", newline="") as f:
+            sample = f.read(4096)
+            f.seek(0)
+            try:
+                dialect = csv.Sniffer().sniff(sample, delimiters=";,\t")
+            except csv.Error:
+                dialect = csv.excel
+            rows = [list(r) for r in csv.reader(f, dialect)]
+        sheets, sheet = ["CSV"], "CSV"
+    elif ext == ".xls":
+        import pandas as pd
+        book = pd.read_excel(path, sheet_name=None, header=None, dtype=object)
+        sheets = list(book)
+        sheet = sheet if sheet in book else sheets[0]
+        rows = [[None if (isinstance(v, float) and v != v) else v for v in r] for r in book[sheet].values.tolist()]
+    else:
+        from openpyxl import load_workbook
+        wb = load_workbook(path, read_only=True, data_only=True)
+        try:
+            sheets = [ws.title for ws in wb.worksheets]
+            if sheet not in sheets:
+                # 默认：商品行最多的那一页
+                sheet = max(sheets, key=lambda t: wb[t].max_row or 0)
+            rows = [list(r) for r in wb[sheet].iter_rows(values_only=True)]
+        finally:
+            wb.close()
+    while rows and not any(v not in (None, "") for v in rows[-1]):
+        rows.pop()
+    hdr, cols, best = 0, {}, -1
+    for i, r in enumerate(rows[:30]):
+        got = {}
+        for f in PL_FIELDS:
+            sc = [(_head_score(v, f), c) for c, v in enumerate(r)]
+            sc = [x for x in sc if x[0] > 0]
+            if sc:
+                got[f] = max(sc)[1]
+        # 同一列被两个字段认了：留分数高的
+        used = {}
+        for f, c in list(got.items()):
+            if c in used:
+                g = used[c]
+                if _head_score(r[c], f) > _head_score(r[c], g):
+                    del got[g]
+                    used[c] = f
+                else:
+                    del got[f]
+            else:
+                used[c] = f
+        score = len(got) + (2 if "price" in got else 0) + (1 if "ean" in got or "sup_code" in got else 0)
+        if score > best:
+            best, hdr, cols = score, i, got
+    if "ean" not in cols:                       # 表头没写 EAN：看内容，8–14 位数字最多的那一列
+        n_col = max((len(r) for r in rows[hdr + 1:hdr + 200]), default=0)
+        counts = [sum(1 for r in rows[hdr + 1:hdr + 200] if c < len(r) and re.fullmatch(r"\d{8,14}", _txt(r[c])))
+                  for c in range(n_col)]
+        if counts and max(counts) >= 3:
+            c = counts.index(max(counts))
+            if c not in cols.values():
+                cols["ean"] = c
+    heads = [_txt(v) for v in (rows[hdr] if rows else [])]
+    return {"sheets": sheets, "sheet": sheet, "rows": rows, "header_row": hdr, "heads": heads, "cols": cols}
+
+
+def _code_key(v):
+    t = re.sub(r"[\s.\-_/]", "", _txt(v)).upper()
+    return t.lstrip("0") or t
+
+
+PL_KINDS = (("up", "涨价"), ("down", "降价"), ("pack", "箱规变了"), ("new", "价目表里的新商品"),
+            ("missing", "价目表里没有"), ("same", "一样"), ("unsure", "对不准"))
+PL_TEXT = dict(PL_KINDS)
+
+
+def match_pricelist(book, sid, pl, cols=None, box_price=False, discount=0.0):
+    """
+    价目表 ↔ 这家供应商的商品。先按条码对（同一条码几行时再看货号），对不上按供应商货号对。
+    box_price：价目表写的是一箱的价格（÷ 箱规）；discount：价目表价格再打几折（% ，例如 10 = 减 10%）。
+    → [{"kind", "it", "ean", "sup_code", "desc", "old_price", "new_price", "old_pack", "new_pack", "row"}]
+    kind：up / down / pack / new / missing / same / unsure（一行对上我们好几个商品，不知道是哪个）
+    """
+    s = book.by_id[sid]
+    cols = cols if cols is not None else pl["cols"]
+    items = s["items"]
+    by_ean, by_code = defaultdict(list), defaultdict(list)
+    for it in items:
+        e = SO._ean_key(it.get("ean"))
+        if e:
+            by_ean[e].append(it)
+        c = _code_key(it.get("sup_code"))
+        if c:
+            by_code[c].append(it)
+    out, hit = [], set()
+
+    def g(r, f):
+        c = cols.get(f)
+        return r[c] if c is not None and c < len(r) else None
+    for i, r in enumerate(pl["rows"][pl["header_row"] + 1:], pl["header_row"] + 1):
+        ean = _txt(g(r, "ean"))
+        ean = ean[:-2] if ean.endswith(".0") else ean
+        code, desc = _txt(g(r, "sup_code")), _clean_desc(g(r, "desc"))
+        try:
+            price = parse_value("price", g(r, "price"))
+        except ValueError:
+            price = None
+        try:
+            pack = parse_value("pack", g(r, "pack"))
+        except ValueError:
+            pack = None
+        if not (SO._ean_key(ean) or code) or price in (None, 0):
+            continue                                      # 分类标题、空行、没价格的行
+        cand = by_ean.get(SO._ean_key(ean), []) if SO._ean_key(ean) else []
+        if len(cand) > 1 and code:
+            c2 = [it for it in cand if _code_key(it.get("sup_code")) == _code_key(code)]
+            cand = c2 or cand
+        if not cand and code:
+            cand = by_code.get(_code_key(code), [])
+        if len(cand) > 1 and pack:
+            c3 = [it for it in cand if it.get("pack") == pack]
+            cand = c3 if len(c3) == 1 else cand
+        p = price
+        if box_price and price:
+            pk = pack or (cand[0].get("pack") if len(cand) == 1 else None)
+            p = round(price / pk, 4) if pk else None
+        if p and discount:
+            p = round(p * (1 - discount / 100.0), 4)
+        row = {"ean": ean, "sup_code": code, "desc": desc, "new_price": p, "new_pack": pack, "row": i + 1}
+        if not cand:
+            out.append(dict(row, kind="new", it=None, old_price=None, old_pack=None))
+            continue
+        if len(cand) > 1:
+            out.append(dict(row, kind="unsure", it=None, old_price=None, old_pack=None,
+                            note="对上 %d 个商品：%s" % (len(cand), "、".join(_label(x) for x in cand[:3]))))
+            continue
+        it = cand[0]
+        hit.add(id(it))
+        op, ok = it.get("price"), it.get("pack")
+        if p and op and abs(p - op) > 1.5e-4:          # 价目表的价格取 4 位小数：1.91835 → 1.9183 不算降价
+            kind = "up" if p > op else "down"
+        elif pack and ok and not same(pack, ok):
+            kind = "pack"
+        else:
+            kind = "same"
+        out.append(dict(row, kind=kind, it=it, old_price=op, old_pack=ok, desc=it.get("desc") or desc))
+    for it in items:
+        if id(it) not in hit:
+            out.append({"kind": "missing", "it": it, "ean": it.get("ean") or "", "sup_code": it.get("sup_code") or "",
+                        "desc": it.get("desc") or "", "old_price": it.get("price"), "new_price": None,
+                        "old_pack": it.get("pack"), "new_pack": None, "row": None})
+    order = [k for k, _ in PL_KINDS]
+    out.sort(key=lambda x: order.index(x["kind"]))
+    return out
+
+
+def pricelist_changes(book, sid, rows, take_pack=True):
+    """选中的价目表行 → (changes, adds)：涨价 / 降价改件价，箱规变了（take_pack）改箱规，新商品加进来"""
+    changes, adds = [], []
+    for x in rows:
+        it = x.get("it")
+        if x["kind"] in ("up", "down", "pack", "same") and it is not None:
+            if x.get("new_price") and abs(x["new_price"] - (it.get("price") or 0)) > 1.5e-4:
+                changes.append((it, "price", x["new_price"]))
+            if take_pack and x.get("new_pack") and not same(x["new_pack"], it.get("pack")):
+                changes.append((it, "pack", x["new_pack"]))
+        elif x["kind"] == "new":
+            adds.append((sid, {"ean": x.get("ean") or "", "sup_code": x.get("sup_code") or "", "code": "",
+                               "desc": x.get("desc") or "", "pack": x.get("new_pack") or None,
+                               "price": x.get("new_price")}))
+    return changes, adds
