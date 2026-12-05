@@ -252,6 +252,41 @@ def big_lines(rows, moves=None):
     return sorted(out, key=lambda t: -t[1])
 
 
+def ai_review(rows, moves=None, rules=(), review_cfg=None, today=None):
+    """
+    AI 一起采购（2026-12-05 用户：「每次让你采购、我再去改你的处理结果这么复杂，就没有意义了」）：
+    只把要人看的行（big_lines：单行 ≥ €1,000 / 订完够卖一年以上）+ 用户规则管到的行挑出来，每行给建议箱数和一句理由
+    （先按用户教过的规则 deter_rules，再按程序判断）。→ [{"x": 行, "amount", "days", "boxes", "reason", "by",
+    "new_amount", "new_days"}]，金额大的在前
+    """
+    import deter_rules as DR
+    mi, mo = move_maps(moves)
+    seen, out = set(), []
+    cands = [(x, a, v) for x, a, v in big_lines(rows, moves)]
+    for x in rows:
+        if id(x) in {id(c[0]) for c in cands}:
+            continue
+        r, _n = DR.rule_for(list(rules), x, today)
+        if r and (x.get("fbox") or x.get("lbox")):
+            cands.append((x, line_amount(x, mi), arrive_days(x, mi, mo)))
+    for x, a, v in cands:
+        if id(x) in seen:
+            continue
+        seen.add(id(x))
+        p = DR.propose(x, a, v, list(rules), today, review_cfg)
+        cur = int(x.get("fbox") or 0)
+        b = p["boxes"]
+        if b == cur:
+            na, nv = a, v
+        else:
+            pk = CR._pk(x)
+            unit = (a / (cur * pk)) if cur and pk else float(x.get("price") or 0)
+            na = unit * b * pk
+            nv = _cover(x, b * pk + float(x.get("transit_pcs") or 0))
+        out.append(dict(p, x=x, amount=a, days=v, new_amount=na, new_days=nv))
+    return sorted(out, key=lambda t: -t["amount"])
+
+
 def set_boxes(rows, store, code, boxes):
     """改一行的确定箱数（只改内存里的检查结果）→ (这一行, 原来几箱)"""
     hit = [x for x in rows if x.get("store") == int(store) and str(x.get("code")) == str(code)]

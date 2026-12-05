@@ -406,6 +406,129 @@ def deter_set_boxes(ctx, args):
     return {"改了": done, "说明": "只改了这次检查的结果（内存里），deter_confirm 时才写进主订单"}
 
 
+# ============================================================================ AI 一起审核 + 用户教的规则
+def _rules_root(ctx):
+    """规则文件放真的 DETERSIVO 工作文件夹（演练也用这一份：演练时教的规则正式采购也要用）"""
+    import deter_flow as DF
+    r = DF.real_root(_real_settings(ctx))
+    if not r:
+        raise RuntimeError("找不到 DETERSIVO 工作文件夹（设置里的 wholesale_root），规则没地方存")
+    return r
+
+
+def _rules(ctx):
+    import deter_rules as DR
+    try:
+        return DR.load(_rules_root(ctx))["rules"]
+    except Exception:
+        return []
+
+
+def deter_rules(ctx, args):
+    import deter_rules as DR
+    root = _rules_root(ctx)
+    d = DR.load(root)
+    act = DR.active(d["rules"])
+    return {"规则文件": DR.path_for(root), "程序本来的规矩": DR.BUILTIN_NOTES,
+            "用户教的规则（在用的）": [DR.describe(r) for r in act],
+            "已过期": [DR.describe(r) for r in d["rules"] if r not in act] or None,
+            "怎么用": "审核时 deter_review 会自动套用；用户纠正你的时候说出的规律（促销、库存不对、某类商品怎么订…）用 deter_rule_add 记下来"}
+
+
+def deter_review(ctx, args):
+    import deter_flow as DF
+    import deter_rules as DR
+    rows, meta = _rows(ctx)
+    sid = _sid(args.get("store"))
+    moves = []
+    try:
+        moves, _nf = DF.transfer_plan(ctx["settings"], rows, meta)
+    except Exception:
+        pass
+    rules = _rules(ctx)
+    props = DF.ai_review(rows, moves, rules, ctx["settings"].get("reorder") or {})
+    if sid:
+        props = [p for p in props if p["x"].get("store") == sid]
+    S = _S(ctx)
+    S["review"] = props
+    lines = []
+    for i, p in enumerate(props, 1):
+        x = p["x"]
+        lines.append({"序号": i, "门店": _sname(x.get("store")), "商品": x.get("name"), "编号": x.get("code"),
+                      "清单箱数": x.get("lbox"), "现在箱数": x.get("fbox"), "我建议": p["boxes"],
+                      "金额": f"€{p['amount']:,.0f}" + (f" → €{p['new_amount']:,.0f}" if p["boxes"] != (x.get("fbox") or 0) else ""),
+                      "够卖": DR._fmt_days(p["days"]) + (f" → {DR._fmt_days(p['new_days'])}" if p["boxes"] != (x.get("fbox") or 0) else ""),
+                      "理由": p["reason"], "依据": p["by"]})
+    xs = [x for x in rows if sid is None or x.get("store") == sid]
+    edited = [x for x in xs if (x.get("fbox") or 0) != (x.get("lbox") or 0)]
+    return {"要你看的": lines,
+            "其余的行": {"程序按审核规则改了箱数的": len(edited), "要订但几家都没报价的": sum(1 for x in xs if (x.get("fbox") or 0) > 0 and not x.get("in_quote")),
+                     "说明": "这些按程序的审核规则（ABC 够卖天数、新品 / 缺货保护、门店写的原因）处理，要看就 deter_check_lines"},
+            "规则": [DR.describe(r) for r in DR.active(rules)] + DR.BUILTIN_NOTES,
+            "下一步": "把「要你看的」整理成一张短表给用户（门店、商品、现在 → 建议、一句理由），请用户只说哪几行不对；"
+                    "然后 deter_review_apply（accept = 全部照建议 / 列出序号，overrides = 用户改的）。"
+                    "用户纠正时说的规律（这是促销、库存不对、这类商品…）用 deter_rule_add 记下来，下次自动照做。"}
+
+
+def deter_review_apply(ctx, args):
+    import deter_flow as DF
+    rows, _meta = _rows(ctx)
+    S = _S(ctx)
+    if S.get("batch"):
+        raise RuntimeError("已经生成主订单了：要改箱数就重新 deter_check（或在比价结果里改分配）")
+    props = S.get("review")
+    if props is None:
+        raise RuntimeError("先 deter_review")
+    acc = args.get("accept")
+    if acc in (None, "all", "全部", True):
+        pick = set(range(1, len(props) + 1))
+    else:
+        pick = {int(i) for i in (acc or [])}
+    over = {}
+    for o in args.get("overrides") or []:
+        if o.get("index") is not None:
+            over[int(o["index"])] = int(o["boxes"])
+    done = []
+    for i, p in enumerate(props, 1):
+        if i not in pick and i not in over:
+            continue
+        x = p["x"]
+        b = over.get(i, p["boxes"])
+        if b == (x.get("fbox") or 0):
+            continue
+        _x, old = DF.set_boxes(rows, x.get("store"), x.get("code") or x.get("ean"), b)
+        x["ai_reason"] = "用户改的" if i in over else p["reason"]
+        done.append({"序号": i, "门店": _sname(x.get("store")), "商品": x.get("name"), "原来": old, "现在": b,
+                     "金额": round(DF.line_amount(x), 2), "依据": "用户改的" if i in over else p["by"]})
+    others = [c for c in (args.get("changes") or [])]
+    if others:
+        done += deter_set_boxes(ctx, {"changes": others})["改了"]
+    return {"改了": done or "没有要改的（建议和现在一样）", "说明": "只改了这次检查的结果（内存里），deter_confirm 时才写进主订单"}
+
+
+def deter_rule_add(ctx, args):
+    import mcp_tools as MT
+    import deter_rules as DR
+    a = dict(args)
+    a["store"] = _sid(a.get("store"))
+    r = DR.clean(a)
+    root = _rules_root(ctx)
+    return MT._ticket(ctx, "deter_rule_add", {"rule": r}, {
+        "操作": "记下一条 DETERSIVO 采购规则（以后每次审核 AI 都照这条做）", "规则": DR.describe(dict(r, id="新")),
+        "存在": DR.path_for(root), "谁能看到": "同步文件夹里的规则文件：几台电脑、几个 AI 都用这一份；不改任何订单",
+        "说明": "用户说出这条规律就是同意，直接 apply_change"})
+
+
+def deter_rule_remove(ctx, args):
+    import mcp_tools as MT
+    import deter_rules as DR
+    rid = int(args.get("id"))
+    hit = [r for r in DR.load(_rules_root(ctx))["rules"] if int(r.get("id") or 0) == rid]
+    if not hit:
+        raise RuntimeError(f"没有第 {rid} 条规则")
+    return MT._ticket(ctx, "deter_rule_remove", {"id": rid}, {"操作": "删掉一条 DETERSIVO 采购规则", "规则": DR.describe(hit[0])})
+
+
 # ============================================================================ ③ 确认 → 生成主订单
 def _confirm_preview(ctx):
     import deter_flow as DF
@@ -665,10 +788,18 @@ def apply(ctx, kind, args):
             except Exception as e:
                 bad.append({"供应商": m["supplier"], "没发出去": str(e)})
         return {"发了": done, "没发": bad or None, "说明": "已发的单变「已下单」；PIANO 程序下次同步时写进去"}
+    if kind == "deter_rule_add":
+        import deter_rules as DR
+        r = DR.add(_rules_root(ctx), args["rule"], by=(ctx["settings"].get("user_name") or "") + " · Claude")
+        return {"记下了": DR.describe(r), "说明": "下次 deter_review 自动照这条做"}
+    if kind == "deter_rule_remove":
+        import deter_rules as DR
+        r = DR.remove(_rules_root(ctx), args["id"])
+        return {"删了": DR.describe(r)}
     raise KeyError(kind)
 
 
-KINDS = ("deter_confirm", "deter_compare", "deter_send")
+KINDS = ("deter_confirm", "deter_compare", "deter_send", "deter_rule_add", "deter_rule_remove")
 
 
 # ============================================================================ 工具清单
@@ -697,6 +828,23 @@ def tools():
         Tool("deter_set_boxes", "改确定箱数（只改这次检查的结果，deter_confirm 时写进主订单）。一行：store + code（商品编号或条码）+ boxes；"
              "几行：changes = [{store, code, boxes}]。", _obj({"store": store, "code": {"type": "string"}, "boxes": {"type": "integer"},
                                                          "changes": {"type": "array", "items": {"type": "object"}}}), deter_set_boxes),
+        Tool("deter_review", "AI 一起审核（检查完、确认前用）：只挑要人看的行（单行 ≥ €1,000 / 订完够卖一年以上 / 用户规则管到的），"
+             "每行给建议箱数 + 一句理由（先按用户教过的规则，再按程序判断），还列出在用的规则。把结果整理成短表给用户，用户只说哪几行不对。",
+             _obj({"store": store}), deter_review),
+        Tool("deter_review_apply", "照 deter_review 的建议改箱数：accept = \"all\" 或序号列表；overrides = [{index, boxes}] 用户改的；"
+             "changes = [{store, code, boxes}] 别的行。只改这次检查的结果（内存里）。",
+             _obj({"accept": {}, "overrides": {"type": "array", "items": {"type": "object"}},
+                   "changes": {"type": "array", "items": {"type": "object"}}}), deter_review_apply),
+        Tool("deter_rules", "看用户教过的 DETERSIVO 采购规则（促销、库存不对、某类商品怎么订…）和程序本来的规矩（起订量按每家店每个供应商算）。"
+             "每次采购开始先看一遍。", _obj(), deter_rules),
+        Tool("deter_rule_add", "记下一条用户教的采购规则（存在同步文件夹，以后每次审核都用）：text = 用户的原话；管哪些商品：store / code / ean / "
+             "name_has（品名包含的字）；action = keep_list（照清单订：促销 / 铺货 / 库存不对）/ cap_days（砍到够卖 days 天）/ boxes（固定几箱）/ "
+             "zero（不订）/ note（只是提醒）；until = 到哪天（促销结束）。返回确认号，用户说出这条规律就算同意，apply_change。",
+             _obj({"text": {"type": "string"}, "store": store, "code": {"type": "string"}, "ean": {"type": "string"},
+                   "name_has": {"type": "array", "items": {"type": "string"}},
+                   "action": {"type": "string", "enum": ["keep_list", "cap_days", "boxes", "zero", "note"]},
+                   "boxes": {"type": "integer"}, "days": {"type": "number"}, "until": {"type": "string"}}, ["text", "action"]), deter_rule_add),
+        Tool("deter_rule_remove", "删掉一条采购规则（id 看 deter_rules）。返回确认号。", _obj({"id": {"type": "integer"}}, ["id"]), deter_rule_remove),
         Tool("deter_confirm", "③ 确认检查清单：各门店生成采购主订单（4 比价结果\\今天\\门店）、复制报价和扣减文件、门店间调货、门店报告。"
              "先把「金额异常的商品」给用户看。" + real, _obj({"again": {"type": "boolean"}}), deter_confirm),
         Tool("deter_compare", "④ 比价分配：各门店一家一家比价（最低价、凑起订量、方案对比按推荐），生成给批发商的订单文件、订单跟踪待登记。"

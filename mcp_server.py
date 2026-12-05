@@ -62,7 +62,9 @@ class Server:
                                        "同步文件夹里的 Excel，以及 DETERSIVO 采购全流程（deter_*：检查门店清单 → 改箱数 → 生成主订单 → 比价 → 结果 → 发订单邮件）。"
                                        "查数据都是只读的。会改共享数据 / 写文件 / 发信的操作都是两步：*_prepare（或正式模式的 deter_confirm / deter_compare）"
                                        "给出要做的事和确认号，**一定先给用户看、用户在对话里明确同意后**才 apply_change；订单跟踪的修改能 undo_change 撤销。"
-                                       "测试用 deter_test_start 开演练：在副本上跑，绝不发信、不写共享文件。确认收货不能做。"}
+                                       "测试用 deter_test_start 开演练：在副本上跑，绝不发信、不写共享文件。确认收货不能做。"
+                                       "DETERSIVO 审核和用户一起做：先 deter_rules 看用户教过的规则，检查完用 deter_review 只把要人看的几行连同你的建议和理由"
+                                       "做成短表给用户，用户只改不对的（deter_review_apply）；用户纠正时说出的规律用 deter_rule_add 记下来，下次自动照做。"}
             elif method == "ping":
                 res = {}
             elif method == "tools/list":
