@@ -619,6 +619,8 @@ def build_qss():
     QMenu#Flyout::item {{ padding: 9px 28px 9px 14px; border-radius: 8px; font-size: 13px; }}
     QMenu#Flyout::item:selected {{ background: {t['hover']}; color: {t['text']}; }}
     QMenu#Flyout::item:checked {{ color: {t['accent']}; font-weight: 600; }}
+    QLabel#FlyHead {{ color: {t['faint']}; font-size: 11px; font-weight: 700; padding: 6px 14px 2px 14px;
+                      background: transparent; letter-spacing: 0.5px; }}
     QPushButton#TopCrumb {{ background: transparent; border: none; padding: 0; color: {t['muted']}; font-size: 11px; font-weight: 500; text-align: left; min-height: 0; }}
     QPushButton#TopCrumb:hover {{ background: transparent; color: {t['accent']}; }}
     #StoreSide {{ background: {t['side'] if dark else t['surface2']}; border: none; border-right: 1px solid {t['line']}; }}

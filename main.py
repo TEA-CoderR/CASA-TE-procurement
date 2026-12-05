@@ -3021,7 +3021,7 @@ class MainWindow(QMainWindow):
     NAV_GROUPS = [
         (tr("概览"), [("home", tr("驾驶舱"))]),
         (tr("采购管理"), [("store_orders", tr("LUCAS定制采购")), ("order", tr("DETERSIVO采购")),
-                        ("tracking", tr("采购订单跟踪")), ("grid_db", tr("Griglia 商品目录"))]),
+                        ("tracking", tr("采购订单跟踪")), ("grid_db", tr("DETERSIVO 商品目录"))]),
         (tr("销售分析"), [("volantino", tr("促销分析")), ("sellout", tr("SELL OUT 分析"))]),
         (tr("分货管理"), [("distribution", tr("BMS 分货")), ("import", tr("导入 / 导出"))]),
         (tr("系统"), [("settings", tr("系统设置")), ("log", tr("运行日志"))]),
@@ -3033,8 +3033,10 @@ class MainWindow(QMainWindow):
                  "order": [("order", tr("比价处理")), ("result", tr("比价结果")), ("history", tr("历史记录")),
                            ("rules", tr("起订规则")), ("search", tr("缺失查找"))],
                  # 2026-11-24 Griglia 搬进程序（第 1 步）：图标栏「订单」下面一个入口，商品目录 + 原来的统计页
-                 "grid_db": [("grid_db", tr("Griglia 商品目录")), ("grid_sup", tr("供应商 Griglia")), ("grid_req", tr("门店申请")), ("grid_cats", tr("Griglia 分类")),
-                             ("grid_hist", tr("Griglia 改动记录")), ("griglia", tr("Griglia 统计"))]}
+                 # 2026-12-05 用户：DETERSIVO 的几页和供应商 Griglia 分开（两个入口），「Griglia 分类」页删掉
+                 "grid_db": [("grid_db", tr("DETERSIVO 商品目录")), ("grid_req", tr("门店申请")),
+                             ("grid_hist", tr("DETERSIVO 改动记录")), ("griglia", tr("DETERSIVO 统计"))],
+                 "grid_sup": [("grid_sup", tr("品牌供应商 Griglia"))]}
     SUB_PARENT = {k: parent for parent, subs in SUB_PAGES.items() for k, _ in subs}
     NAV_SIDE = [item for _, items in NAV_GROUPS for item in items]          # 侧边栏上的
     NAV = _all_pages(NAV_SIDE, SUB_PAGES)                                    # 所有页面（含标签页）
@@ -3046,13 +3048,17 @@ class MainWindow(QMainWindow):
             ("buy", tr("采购"), "cart",
              ["store_orders", "store_pdv", "order", "result", "history", "rules", "search"]),
             ("tracking", tr("订单"), "truck", ["tracking"]),
-            ("grid", tr("Griglia"), "griglia", ["grid_db", "grid_sup", "grid_req", "grid_cats", "grid_hist", "griglia"]),
+            ("grid", tr("Griglia"), "griglia", ["grid_db", "grid_req", "grid_hist", "griglia", "grid_sup"]),
             ("analysis", tr("分析"), "result", ["sellout", "volantino"]),
             ("data", tr("数据"), "db", ["distribution", "import"]),     # 2026-12-02 BMS 分货（原「分货数据处理」），用户要放在数据入口
             ("settings", tr("设置"), "rules", ["settings", "log"])]
     # 2026-11-16 用户：点图标栏弹出的小菜单只放这一级的页面——比价结果 / 历史记录 / 起订规则 / 缺失查找是 DETERSIVO采购
     # 里面的，在 DETERSIVO 页顶栏右边进；Griglia 挪到「分析」；设置不弹菜单（运行日志在系统设置里）
     RAIL_MENU = {"buy": ["store_orders", "store_pdv", "order"], "settings": ["settings"]}
+    # 2026-12-05 用户：Griglia 一个入口，里面先分「DETERSIVO | 品牌供应商」两块（小菜单里分两段，每段一个小标题）
+    RAIL_GROUPS = {"grid": [("DETERSIVO", ["grid_db", "grid_req", "grid_hist", "griglia"]),
+                            (tr("品牌供应商"), ["grid_sup"])]}
+    FLY_LABEL = {"grid_db": tr("商品目录"), "grid_hist": tr("改动记录"), "griglia": tr("统计"), "grid_sup": tr("供应商 Griglia")}
     DETER_PAGES = ("order", "result", "history", "rules", "search")
 
     def __init__(self):
@@ -3123,9 +3129,8 @@ class MainWindow(QMainWindow):
         self.griglia_page = GrigliaPage(self, settings, _UI)
         from griglia_catalog_page import GrigliaCatalogPage
         self.grid_db = GrigliaCatalogPage(self, settings, _UI)
-        from griglia_edit_page import HistoryPage, CategoryPage
+        from griglia_edit_page import HistoryPage
         self.grid_hist = HistoryPage(self, settings, _UI)
-        self.grid_cats = CategoryPage(self, settings, _UI)
         from supplier_grid_page import SupplierGridPage    # 2026-12-04 全部供应商的 SCHEDA 导入程序（第 1 步：只看）
         self.grid_sup = SupplierGridPage(self, settings, _UI)
         from request_page import RequestPage              # 2026-11-27 门店在扫码枪上问的商品，办公室在这里回复
@@ -3149,7 +3154,6 @@ class MainWindow(QMainWindow):
             "search": lambda: (self._page_missing(), True),
             "griglia": lambda: (self.griglia_page.build(), False),
             "grid_db": lambda: (self.grid_db.build(), False),
-            "grid_cats": lambda: (self.grid_cats.build(), False),
             "grid_req": lambda: (self.grid_req.build(), False),
             "grid_sup": lambda: (self.grid_sup.build(), False),
             "grid_hist": lambda: (self.grid_hist.build(), False),
@@ -3589,20 +3593,46 @@ class MainWindow(QMainWindow):
             self.go_page(pages[0])
             return
         b = self.rail_btns[rid]
-        self._flyout(pages, b.mapToGlobal(b.rect().topRight()) + QPoint(10, 0))
+        self._flyout(pages, b.mapToGlobal(b.rect().topRight()) + QPoint(10, 0), rid)
 
-    def _flyout(self, pages, pos):
+    def _group_of(self, key):
+        """Griglia 里这一页属于哪一块（DETERSIVO / 品牌供应商）；不分块的入口 None"""
+        for name, pages in self.RAIL_GROUPS.get(self._rail_of(key), ()):
+            if key in pages:
+                return name
+        return None
+
+    def _flyout(self, pages, pos, rid=None):
         from PySide6.QtWidgets import QMenu
         cur = self.NAV[self.stack.currentIndex()][0]
         m = QMenu(self)
         m.setObjectName("Flyout")
         m.setWindowFlags(m.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         m.setAttribute(Qt.WA_TranslucentBackground)
-        for k in pages:
-            label = tr("本周 DETERSIVO 采购") if (k == "order" and pages[0] == "order") else self._tab_label(k)
-            a = m.addAction(label, lambda kk=k: self.go_page(kk))
-            a.setCheckable(True)
-            a.setChecked(k == cur or (k == "order" and cur in self.DETER_PAGES and "result" not in pages))
+        groups = self.RAIL_GROUPS.get(rid) if rid else None
+        if not groups:
+            groups = [(None, pages)]
+        for gi, (gname, gpages) in enumerate(groups):
+            if gname:
+                if gi:
+                    m.addSeparator()
+                from PySide6.QtWidgets import QWidgetAction
+                head = QLabel(gname)
+                head.setObjectName("FlyHead")
+                wa = QWidgetAction(m)
+                wa.setDefaultWidget(head)
+                wa.setEnabled(False)
+                m.addAction(wa)
+            for k in gpages:
+                if k not in pages:
+                    continue
+                if k == "order" and pages[0] == "order":
+                    label = tr("本周 DETERSIVO 采购")
+                else:
+                    label = (self.FLY_LABEL.get(k) if gname else None) or self._tab_label(k)
+                a = m.addAction(label, lambda kk=k: self.go_page(kk))
+                a.setCheckable(True)
+                a.setChecked(k == cur or (k == "order" and cur in self.DETER_PAGES and "result" not in pages))
         m.exec(pos)
 
     def _rail_menu(self, rid):
@@ -3616,7 +3646,8 @@ class MainWindow(QMainWindow):
         else:
             pages = self._rail_menu(self._rail_of(cur))
         if len(pages) > 1:
-            self._flyout(pages, self.top_eyebrow.mapToGlobal(self.top_eyebrow.rect().bottomLeft()) + QPoint(0, 6))
+            self._flyout(pages, self.top_eyebrow.mapToGlobal(self.top_eyebrow.rect().bottomLeft()) + QPoint(0, 6),
+                         None if cur in self.DETER_PAGES else self._rail_of(cur))
 
     def _deter_more_menu(self):
         """DETERSIVO 页顶栏「⋯」：历史记录 / 缺失查找 / 起订规则"""
@@ -4036,7 +4067,7 @@ class MainWindow(QMainWindow):
             _wd = [tr("周一"), tr("周二"), tr("周三"), tr("周四"), tr("周五"), tr("周六"), tr("周日")][datetime.now().weekday()]
             self.top_eyebrow.setText(f"{_wd} · {datetime.now():%d/%m/%Y}")
         else:
-            sub = "DETERSIVO" if deter else self._tab_label(key)
+            sub = "DETERSIVO" if deter else (self._group_of(key) or self._tab_label(key))
             self.top_eyebrow.setText(rail[rid][0] + (f" / {sub}  ▾" if multi else ""))
         self.top_eyebrow.setCursor(Qt.PointingHandCursor if multi else Qt.ArrowCursor)
         self.top_eyebrow.setToolTip(tr("点一下换到这个入口里的别的页面") if multi else "")
@@ -4070,7 +4101,7 @@ class MainWindow(QMainWindow):
     # 每一页的「页面对象」（有 restyle()）：换颜色时只马上刷新正在看的这一页，别的页第一次切过去时再刷新
     PAGE_OBJ = {"home": "dashboard", "store_orders": "store_orders", "store_pdv": "store_pdv",
                 "settings": "settings_page", "order": "order_check", "distribution": "distribution",
-                "import": "import_page", "griglia": "griglia_page", "grid_db": "grid_db", "grid_sup": "grid_sup", "grid_req": "grid_req", "grid_cats": "grid_cats",
+                "import": "import_page", "griglia": "griglia_page", "grid_db": "grid_db", "grid_sup": "grid_sup", "grid_req": "grid_req",
                 "grid_hist": "grid_hist", "tracking": "tracking",
                 "volantino": "volantino", "sellout": "sellout"}
 

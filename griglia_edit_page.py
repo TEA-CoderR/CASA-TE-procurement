@@ -2,20 +2,18 @@
 """
 Griglia 第 2 步（2026-11-24）：在程序里改 Griglia。数据和规则见 griglia_db.py（「编辑」那一段）。
 
-  ProductDialog   改一个商品 / 新增商品：常用的几项摆在上面（名称 · 编号 · 品牌 · 箱规 · 分类三级 · 直厂 · 状态），
+  ProductDialog   改一个商品 / 新增商品：常用的几项摆在上面（名称 · 编号 · 品牌 · 箱规 · 直厂 · 状态；分类只看，跟数据库），
                   原表其余能改的列收在「更多字段」里；保存前过合理性检查（红的不让存，黄的写明改前改后再确认）
   BatchDialog     选了几行一起改一项：先预览每个商品改前 → 改后，确认才写
   HistoryPage     改动记录：谁 · 哪台电脑 · 什么时候 · 哪个商品 · 哪一项 · 改前 → 改后；每一条能撤销（撤销也记一条）
-  CategoryPage    分类表：大类 › 中类 › 小类，每个类几个商品；新加 / 改名（改成已有的名字 = 合并）
+（2026-12-05 用户：分类改用 SELL OUT 那套 ERP 大类 › 中类 › 小类，「Griglia 分类」页删掉，程序里不改分类）
 每一次保存只写这台电脑自己的改动记录（同步文件夹，和订单跟踪一样不会冲突）；写完让商品目录重新读。
 """
-import os
-
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QComboBox, QPushButton,
-                               QDialog, QGridLayout, QMessageBox, QScrollArea, QFrame, QTreeWidgetItem,
-                               QHeaderView, QInputDialog, QCheckBox)
+                               QDialog, QGridLayout, QMessageBox, QScrollArea, QFrame,
+                               QHeaderView, QCheckBox)
 
 from i18n import tr
 
@@ -87,59 +85,6 @@ def confirm_and_save(page, items_changes, title, add=None):
     return True
 
 
-# ------------------------------------------------------------------ 分类三级下拉
-class CatPicker(QWidget):
-    """大类 › 中类 › 小类：只能从分类表里选（新类在「分类」页加）"""
-
-    def __init__(self, cat, value=None, parent=None):
-        super().__init__(parent)
-        self.paths = cat.category_paths()
-        h = QHBoxLayout(self)
-        h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(6)
-        self.boxes = [QComboBox() for _ in range(3)]
-        for b in self.boxes:
-            b.setMinimumWidth(130)
-            h.addWidget(b, 1)
-        self.boxes[0].currentIndexChanged.connect(lambda _i: self._fill(1))
-        self.boxes[1].currentIndexChanged.connect(lambda _i: self._fill(2))
-        self._fill(0)
-        self.set_value(value or [])
-
-    def _opts(self, k):
-        pre = tuple(self.value()[:k]) if k else ()
-        return sorted({p[k] for p in self.paths if len(p) == k + 1 and p[:k] == pre})
-
-    def _fill(self, k):
-        if k > 0 and not self.boxes[k - 1].currentData():
-            opts = []
-        else:
-            opts = self._opts(k)
-        b = self.boxes[k]
-        cur = b.currentData()
-        b.blockSignals(True)
-        b.clear()
-        b.addItem(tr("（不选）") if k else tr("（选大类）"), "")
-        for o in opts:
-            b.addItem(o, o)
-        i = b.findData(cur)
-        b.setCurrentIndex(max(0, i))
-        b.blockSignals(False)
-        if k < 2:
-            self._fill(k + 1)
-
-    def set_value(self, v):
-        v = (list(v or []) + ["", "", ""])[:3]
-        for k in range(3):
-            i = self.boxes[k].findData(v[k])
-            self.boxes[k].setCurrentIndex(max(0, i))
-            if k < 2:
-                self._fill(k + 1)
-
-    def value(self):
-        return [b.currentData() or "" for b in self.boxes]
-
-
 # ------------------------------------------------------------------ 改一个商品 / 新增商品
 class ProductDialog(QDialog):
     def __init__(self, page, x=None, prefill=None):
@@ -195,8 +140,10 @@ class ProductDialog(QDialog):
             k += 1
         row += (k + 1) // 2
         g.addWidget(QLabel(tr("分类")), row, 0)
-        self.cats = CatPicker(cat, x["cats"] if x else (prefill or {}).get("cats"))
-        g.addWidget(self.cats, row, 1, 1, 3)
+        cl = QLabel(" › ".join(c for c in cat.ecats(x) if c) if x else tr("保存后按 Cod.Art. 从数据库读"))
+        cl.setObjectName("Faint")
+        cl.setToolTip(tr("分类跟数据库（ERP 的大类 › 中类 › 小类，和 SELL OUT 一样）；要改在 ERP 里改"))
+        g.addWidget(cl, row, 1, 1, 3)
         row += 1
         g.addWidget(QLabel(tr("状态")), row, 0)
         self.status = QComboBox()
@@ -299,8 +246,6 @@ class ProductDialog(QDialog):
         for f, (get, old, _w) in self.fields.items():
             new = self._value(f, get())
             out.append({"f": f, "old": old, "new": new})
-        cats = self.cats.value()
-        out.append({"f": "cats", "old": D.current(self.cat, self.x, "cats") if self.x else None, "new": cats})
         st = self.status.currentData()
         if st == "replaced":
             st += ":" + self.new_ean.text().strip()
@@ -308,16 +253,15 @@ class ProductDialog(QDialog):
         return out
 
     def _save(self):
-        D = _D()
         ch = self.changes()
         if self.x:
             ok = confirm_and_save(self.page, [(self.x, ch)], self.windowTitle())
         else:
             ean = self.ean.text().strip()
             values = {int(c["f"][1:]): c["new"] for c in ch if str(c["f"])[1:].isdigit() and c["new"] not in (None, "")}
-            cats = next(c["new"] for c in ch if c["f"] == "cats")
+            cats = []
             st = next(c["new"] for c in ch if c["f"] == "status")
-            checks = [c for c in ch if c["new"] not in (None, "", [])] + [{"f": "cats", "old": None, "new": cats}]
+            checks = [c for c in ch if c["new"] not in (None, "", [])]
             if not values.get(self.cat.col.get("name")):
                 QMessageBox.warning(self, self.windowTitle(), tr("没有保存：") + "\n\n• " + tr("名称不能空"))
                 return
@@ -351,7 +295,7 @@ class ProductDialog(QDialog):
 
 
 # ------------------------------------------------------------------ 批量改
-BATCH_FIELDS = (("cats", "分类"), ("direct", "直厂"), ("brand", "品牌"), ("status", "状态"), ("ruolo_promo", "RUOLO PROMOZIONE"),
+BATCH_FIELDS = (("direct", "直厂"), ("brand", "品牌"), ("status", "状态"), ("ruolo_promo", "RUOLO PROMOZIONE"),
                 ("pack", "箱规"))
 
 
@@ -414,12 +358,7 @@ class BatchDialog(QDialog):
             if w is not None:
                 w.setParent(None)
         k = self._key()
-        if k == "cats":
-            w = CatPicker(self.cat)
-            for b in w.boxes:
-                b.currentIndexChanged.connect(lambda _i: self._preview())
-            self.get = w.value
-        elif k == "status":
+        if k == "status":
             w = QComboBox()
             for s, t in STATUS_CHOICES[:3]:
                 w.addItem(tr(t), s)
@@ -496,7 +435,7 @@ class HistoryPage:
         lay = QVBoxLayout(w)
         lay.setContentsMargins(28, 22, 28, 20)
         lay.setSpacing(14)
-        self.hero = Hero(tr("Griglia 改动记录"), "",
+        self.hero = Hero(tr("DETERSIVO 改动记录"), "",
                          tip=tr("每一次改动：谁 · 哪台电脑 · 什么时候 · 哪个商品 · 哪一项 · 改前 → 改后。撤销也记一条，原来的不删"))
         self.b_undo = QPushButton(tr("撤销这一条"))
         self.b_undo.setToolTip(tr("把选中的这一次保存撤销（同一次保存里的几项一起撤销）"))
@@ -630,133 +569,3 @@ class HistoryPage:
 
 
 # ------------------------------------------------------------------ 分类表
-class CategoryPage:
-    def __init__(self, win, settings, ui):
-        self.win, self.settings, self.ui = win, settings, ui
-        self.page = None
-
-    def _cat_page(self):
-        return getattr(self.win, "grid_db", None)
-
-    def build(self):
-        from page_kit import Hero, Card
-        from griglia_catalog_page import _two_col
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(28, 22, 28, 20)
-        lay.setSpacing(14)
-        self.hero = Hero(tr("Griglia 分类"), "",
-                         tip=tr("大类 › 中类 › 小类。改名会把这个类下面所有商品一起改；改成同一级已有的名字 = 合并。商品只能从这张表里选分类"))
-        self.b_add = QPushButton(tr("新加分类"))
-        self.b_add.setToolTip(tr("在选中的类下面加一个（什么都不选 = 加大类）"))
-        self.b_add.clicked.connect(self.add)
-        self.b_ren = QPushButton(tr("改名 / 合并"))
-        self.b_ren.clicked.connect(self.rename)
-        for b in (self.b_add, self.b_ren):
-            self.hero.add(b)
-        lay.addWidget(self.hero)
-        card = Card(margins=(16, 12, 16, 12))
-        self.search = QLineEdit()
-        self.search.setPlaceholderText(tr("搜分类"))
-        self.search.setClearButtonEnabled(True)
-        self.search.setFixedWidth(300)
-        self.search.textChanged.connect(lambda _t: self.refresh())
-        card.v.addWidget(self.search)
-        self.tree = _two_col(root=True)
-        self.tree.itemSelectionChanged.connect(self._sel)
-        card.v.addWidget(self.tree, 1)
-        lay.addWidget(card, 1)
-        w.showEvent = lambda e: (QWidget.showEvent(w, e), self.refresh())
-        self.page = w
-        self._sel()
-        return w
-
-    def refresh(self):
-        from griglia_catalog_page import _row
-        cp = self._cat_page()
-        cat = cp.cat if cp else None
-        self.tree.clear()
-        if cat is None:
-            self.hero.set_sub(tr("还没有导入 Griglia"))
-            return
-        from collections import Counter
-        cnt = Counter()
-        for x in cat.items:
-            c = [s for s in (x["cats"] + ["", "", ""])[:3]]
-            for k in range(3):
-                if c[k]:
-                    cnt[tuple(c[:k + 1])] += 1
-        paths = cat.category_paths()
-        q = self.search.text().strip().lower()
-        nodes = {}
-        for p in sorted(paths, key=lambda p: (len(p), [s.upper() for s in p])):
-            if q and not any(q in s.lower() for s in p) and not any(q in s.lower() for s in
-                                                                   (pp for x in paths if x[:len(p)] == p for pp in x)):
-                continue
-            parent = nodes.get(p[:-1]) if len(p) > 1 else None
-            if len(p) > 1 and parent is None:
-                continue
-            it = _row(self.tree, parent, p[-1], cnt.get(p, 0), list(p), self.ui.T)
-            nodes[p] = it
-            if q:
-                it.setExpanded(True)
-        n1 = sum(1 for p in paths if len(p) == 1)
-        n2 = sum(1 for p in paths if len(p) == 2)
-        n3 = sum(1 for p in paths if len(p) == 3)
-        self.hero.set_sub(tr("{0} 个大类 · {1} 个中类 · {2} 个小类", n1, n2, n3))
-
-    def _path(self):
-        it = self.tree.currentItem()
-        return list(it.data(0, Qt.UserRole) or []) if it and it.isSelected() else []
-
-    def _sel(self):
-        self.b_ren.setEnabled(bool(self._path()))
-        p = self._path()
-        self.b_add.setText(tr("新加分类") if len(p) < 3 else tr("新加分类"))
-        self.b_add.setEnabled(len(p) < 3)
-
-    def add(self):
-        cp = self._cat_page()
-        if cp is None or cp.cat is None:
-            return
-        p = self._path()
-        level = [tr("大类"), tr("中类"), tr("小类")][len(p)]
-        where = (" › ".join(p) + " › ") if p else ""
-        name, ok = QInputDialog.getText(self.win, tr("新加分类"), tr("{0}{1}名称", where, level))
-        name = (name or "").strip().upper()
-        if not ok or not name:
-            return
-        path = p + [name]
-        if tuple(path) in cp.cat.category_paths():
-            QMessageBox.information(self.win, tr("新加分类"), tr("这个分类已经有了"))
-            return
-        D = _D()
-        D.save(cp._root(), [{"op": "cat_add", "id": D.new_id(), "base": cp.cat.imp.get("base"), "path": path}])
-        cp.reload(then_price=False)
-        self.win.show_toast(tr("已加分类 {0}", " › ".join(path)))
-
-    def rename(self):
-        cp = self._cat_page()
-        p = self._path()
-        if cp is None or cp.cat is None or not p:
-            return
-        name, ok = QInputDialog.getText(self.win, tr("改名 / 合并"), tr("「{0}」改成", " › ".join(p)), text=p[-1])
-        name = (name or "").strip().upper()
-        if not ok or not name or name == p[-1].upper():
-            return
-        cat = cp.cat
-        n = sum(1 for x in cat.items if [s.upper() for s in x["cats"][:len(p)]] == [s.upper() for s in p])
-        merge = tuple(p[:-1] + [name]) in {tuple(s.upper() for s in q) for q in cat.category_paths()}
-        msg = tr("「{0}」改成「{1}」：{2} 个商品的分类跟着改。", " › ".join(p), name, n)
-        if merge:
-            msg += "\n\n" + tr("同一级已经有「{0}」：两个类会合并成一个。", name)
-        msg += "\n\n" + tr("存在同步文件夹，办公室每台电脑都看得到；改动记录里能撤销。")
-        if QMessageBox.question(self.win, tr("改名 / 合并"), msg) != QMessageBox.Yes:
-            return
-        D = _D()
-        D.save(cp._root(), [{"op": "cat_rename", "id": D.new_id(), "base": cat.imp.get("base"), "path": p, "to": name}])
-        cp.reload(then_price=False)
-        self.win.show_toast(tr("已改名：{0} 个商品", n))
-
-    def restyle(self):
-        self.refresh()

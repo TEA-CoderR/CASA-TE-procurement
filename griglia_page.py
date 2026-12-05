@@ -445,7 +445,7 @@ class GrigliaPage:
         lay.setContentsMargins(28, 22, 28, 24)
         lay.setSpacing(14)
         tip = tr("我们的 DETERSIVI 总表（工作文件夹「0 Griglia」里最新的一份）和这周批发商报价对比：哪些商品停售了（批发商都不卖了）、哪些新品不在 Griglia 里（几家在做、各家价格）、Griglia 里的商品现在哪家最便宜。新品只算报价里「我们这几类」的部门（Griglia 商品所在的部门）")
-        self.hero = Hero(tr("Griglia"), tr("我们的 DETERSIVI 总表 vs 这周批发商报价"), tip=tip)
+        self.hero = Hero(tr("DETERSIVO 统计"), tr("我们的 DETERSIVI 总表 vs 这周批发商报价"), tip=tip)
         self.file_lbl = self.hero.sub
         self.b_repl = button(tr("找替代商品"), self._find_repl,
                              tip=tr("停售的商品很多是换了规格（40 洗 → 50 洗、950 ml → 1000 ml）：在这周报价里找像的商品，核对后替换进 Griglia"))
