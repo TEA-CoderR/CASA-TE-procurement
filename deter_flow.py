@@ -396,7 +396,8 @@ def result_of(store_root):
 
 
 def summarize(d, store_root=None):
-    sups = [{"供应商": s.get("name"), "商品": s.get("rows"), "箱": s.get("colli"), "金额": round(float(s.get("amount") or 0), 2)}
+    lab = d.get("supplier_labels") or (d.get("state") or {}).get("labels") or {}
+    sups = [{"供应商": lab.get(s.get("name")) or s.get("name"), "商品": s.get("rows"), "箱": s.get("colli"), "金额": round(float(s.get("amount") or 0), 2)}
             for s in d.get("suppliers") or [] if s.get("rows")]
     mo = d.get("min_order") or {}
     rules = [{"供应商": r.get("name"), "结果": r.get("status"), "箱": r.get("after_colli"),
