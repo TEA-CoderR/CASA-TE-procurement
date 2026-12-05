@@ -6328,5 +6328,12 @@ TRANSLATIONS = {
     '  {0}：{1} 个商品报价里是同一商品的另一个条码，按那个条码比价：{2}': ('  {0}: {1} items quoted under another barcode of the same product, compared with that barcode: {2}', '  {0}: {1} articoli nel listino con un altro codice dello stesso prodotto, confrontati con quello: {2}'),
     '⚠ 同一商品的其他条码没查到（数据库），只按主订单的条码找报价：{0}': ('⚠ Could not read the other barcodes of the same products (database); quotes matched on the main order barcode only: {0}', "⚠ Altri codici degli stessi prodotti non letti (database): listini abbinati solo con il codice dell'ordine principale: {0}"),
     '双击放大': ('Double-click to enlarge', 'Doppio clic per ingrandire'),
+    '「门店清单」里还没有清单。': ('There are no lists in «Store lists» yet.', 'Non ci sono ancora liste in «Liste negozi».'),
+    '这家店的清单里没有这个商品：{0}': ("This item is not in this store's list: {0}", 'Questo articolo non è nella lista del negozio: {0}'),
+    '箱数不能是负的': ('The number of boxes cannot be negative', 'Il numero di colli non può essere negativo'),
+    '{0} 里没有采购主订单（先确认检查清单）': ('No main purchase order in {0} (confirm the list check first)', "Nessun ordine principale in {0} (prima conferma il controllo delle liste)"),
+    '这家门店还没比价': ('This store has not been compared yet', 'Questo negozio non è ancora stato confrontato'),
+    '{0}：共用报价没同步过来：{1}': ('{0}: shared quotes not synced: {1}', '{0}: listini condivisi non sincronizzati: {1}'),
+    '[演练] 不存历史记录、不写回扫码枪平台': ('[Test run] History not saved, nothing written back to the scanner platform', '[Prova] Storico non salvato, niente scritto sulla piattaforma scanner'),
     # ==== B 新加的翻译写在这一行上面 ====
 }

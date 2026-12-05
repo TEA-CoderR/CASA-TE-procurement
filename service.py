@@ -1478,6 +1478,10 @@ def run_process(ordine_file, eliminare_path, distribuire_path, log, progress=Non
             log(tr("✔ 调货单：{0}", os.path.basename(tf)))
         except Exception as e:
             log(tr("⚠ 调货单生成失败：{0}", e))
+    if settings.get("_dry_run"):          # MCP 演练（deter_flow.test_settings）：不存历史、不写扫码枪平台
+        log(tr("[演练] 不存历史记录、不写回扫码枪平台"))
+        save_state(summary)
+        return summary
     _save_history(summary, log, settings.get("history_keep_days", 180))
     save_state(summary)
     _publish_store_result(summary, log, settings)
