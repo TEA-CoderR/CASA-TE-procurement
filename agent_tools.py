@@ -395,7 +395,10 @@ def bms_split_detail(ctx, args):
     if t is None:
         raise RuntimeError("找不到这张单（先用 bms_split_list 看单号）")
     lines = [x for x in t["lines"] if not args.get("only_review") or B.level(x)]
+    how = {"manual": "手动指定", "tracking": "订单跟踪", "plan": "分货单上所有门店"}.get(t.get("stores_how"), "")
     return {"单号": t["id"], "供应商": t["order"]["supplier"], "状态": B.STATE_TEXT[t["state"]],
+            "凑单门店": [B.STORE_NAMES.get(s, s) for s in t.get("stores") or []], "凑单门店来源": how,
+            "按到货推测的凑单门店": [B.STORE_NAMES.get(s, s) for s in t.get("stores_guess") or []],
             "商品": [{"编号": x["code"], "条码": x["ean"], "品名": x["desc"], "情况": B.KIND_TEXT[x["kind"]],
                     "分货单": {B.STORE_NAMES[s]: n for s, n in x["planned"].items()}, "到了": x["A"],
                     "建议": {B.STORE_NAMES[s]: n for s, n in x["alloc"].items() if n}, "留 BMS": x["bms"],

@@ -2116,6 +2116,25 @@ def bms_split_set_plan(settings, task, plan, actor=None, via="desktop", path=Non
     return pl
 
 
+def bms_split_set_stores(settings, task, stores, actor=None, via="desktop", path=None):
+    """
+    指定一张 BMS 单是哪几家店凑的（过渡期同事做的订单文件五家店都在、程序认不出来时，用户 2026-12-05 GLOBO）：
+    只记在这台电脑上（bms_split_manual.json）；stores 空 / None = 恢复程序自己认的 → 记下的门店号列表
+    """
+    import bms_split as B
+    st = sorted({str(s) for s in (stores or []) if str(s) in B.STORES})
+    data = B.load_manual(path)
+    old = data["stores"].get(str(task["id"]))
+    if st:
+        data["stores"][str(task["id"])] = st
+    else:
+        data["stores"].pop(str(task["id"]), None)
+    B.save_manual(data, path)
+    audit(actor or settings.get("user_name") or "", via, "bms_split_set_stores",
+          {"order": task["id"], "supplier": task["order"].get("supplier"), "stores": st}, {"before": old})
+    return st
+
+
 def bms_split_link(settings, task, key, yes, actor=None, via="desktop", path=None):
     """
     疑似换条码：人确认「是同一商品」（yes=True）/「不是同一商品」。记在这台电脑上（bms_split_links.json），

@@ -51,6 +51,8 @@ SWAP_MIN = 0.8           # 疑似换条码：到货认不出来的商品和「�
                          # （2026-12-03 用户「订的一个产品到的是另一个条码」；10–11 月回放：订单外 95 行里 16 行名字 ≥ 80% 像，
                          # 多数是换了颜色 / 尺寸，所以只标出来让人确认，不自动认）
 SWAP_PRICE = 0.3         # 进价差这么多以上（30%）相似度扣 0.15
+FREE_EUR = 0.1           # 进价低于这个的订单外商品（目录 / 赠品）不拿来补原款没到的店（2026-12 GLOBO：200 本圣诞目录全给了 MARLIA）
+GUESS_SHARE = 0.3        # 推测凑单门店：只订给这家店的商品到了这么多（件数）才算这家店在这张 BMS 单里
 CHUNK = 120              # IN (...) 一次最多这么多个编号（VPN 下 2 KB 以上的查询会断，见 CLAUDE.md）
 
 # 一行的情况
@@ -347,7 +349,8 @@ def manual_path():
 
 
 def load_manual(path=None):
-    """{"uploads": [{id, receipt, plan, supplier, by, at}], "plans": {单号: 换成的分货单路径}}（第一期记在这台电脑上）"""
+    """{"uploads": [{id, receipt, plan, supplier, by, at}], "plans": {单号: 换成的分货单路径},
+        "stores": {单号: [凑单门店号]}}（第一期记在这台电脑上）"""
     try:
         with open(path or manual_path(), encoding="utf-8") as f:
             d = json.load(f)
@@ -356,6 +359,7 @@ def load_manual(path=None):
     d = d if isinstance(d, dict) else {}
     d.setdefault("uploads", [])
     d.setdefault("plans", {})
+    d.setdefault("stores", {})
     return d
 
 
@@ -727,8 +731,12 @@ def checks(line):
         out.append((CHECK, f"多到 {A - P} 件：多的按各店订的比例加" if OVER_BY_PLAN else
                     f"多到 {A - P} 件：多的按最近 {SALES_DAYS} 天销量分"))
     elif k == EXTRA:
-        out.append((CHECK, "订单外商品（可能是供应商换的款）：先补原款没到的店，再按销量" if sum(alloc.values()) else
-                    "订单外商品：几家店最近都没卖过，建议留在 BMS"))
+        if float(line.get("price") or 0) < FREE_EUR:
+            out.append((CHECK, f"进价几乎为 0（€{float(line.get('price') or 0):.2f}，目录 / 赠品？）：不拿来补原款，"
+                               + ("按销量分" if sum(alloc.values()) else "建议留在 BMS，要分给门店自己填")))
+        else:
+            out.append((CHECK, "订单外商品（可能是供应商换的款）：先补原款没到的店，再按销量" if sum(alloc.values()) else
+                        "订单外商品：几家店最近都没卖过，建议留在 BMS"))
     elif k == MISSING and P > 0:
         out.append((INFO, f"订了 {P} 件没到"))
     if line.get("swap"):
@@ -775,6 +783,10 @@ def build_task(order, plan, arrivals, barcodes=None, transfers=None, cover=None,
     links: 人确认过的换条码（load_links）：到的是新编号 / 新条码，按原商品算到货
     """
     plan = plan or {"items": [], "stores": []}
+    full = plan
+    stores, stores_how = bms_stores(order, plan)
+    if stores_how != "plan":                 # 只算凑这张 BMS 的门店（过渡期同事的 5PDV 文件五家店都在，有的店是直接送门店的）
+        plan = restrict_plan(plan, stores)
     idx = PlanIndex(plan["items"], barcodes)
     edits = edits or {}
     yes = (links or {}).get("yes") or {}
@@ -803,9 +815,11 @@ def build_task(order, plan, arrivals, barcodes=None, transfers=None, cover=None,
                                          "pack": 0, "price": x.get("price") or 0.0, "planned": {}, "qty": 0})
                 e["qty"] += x["qty"]
     first = min((a["date"] for a in arrivals if a.get("date")), default=None)
-    lines = []
+    lines, zero = [], []
     for it in plan["items"]:
-        if not it["planned"] and it["key"] not in got:
+        if not it["planned"]:
+            if it["key"] in got:          # 分货单上有这一行但没订（或订的店不在这张 BMS 里）、到了 → 和订单外商品一样先补原款
+                zero.append((it, got[it["key"]], how.get(it["key"])))
             continue
         ln = _line(it, got.get(it["key"], 0), how.get(it["key"]), cover, sales, edits, transfers, first)
         if it["key"] in swapped:
@@ -818,8 +832,9 @@ def build_task(order, plan, arrivals, barcodes=None, transfers=None, cover=None,
             d = p - x["suggested"].get(s, 0)
             if d > 0:
                 gap[s] = gap.get(s, 0) + d
-    for e in sorted(extra.values(), key=lambda e: -e["qty"]):
-        ln = _line(e, e["qty"], None, cover, sales, edits, transfers, first, prefer=gap)
+    zero += [(e, e["qty"], None) for e in extra.values()]
+    for e, qty, h in sorted(zero, key=lambda z: -z[1]):
+        ln = _line(e, qty, h, cover, sales, edits, transfers, first, prefer=gap)
         for s, n in ln["suggested"].items():
             if s in gap:
                 gap[s] = max(0, gap[s] - n)
@@ -834,14 +849,60 @@ def build_task(order, plan, arrivals, barcodes=None, transfers=None, cover=None,
         m["swap_from"] = {"key": ek, "desc": ln["desc"], "score": sc}
         ln["flags"] = checks(ln)
         m["flags"] = checks(m)
-    t = {"id": order["id"], "order": order, "plan_stores": plan.get("stores") or [], "has_plan": bool(plan["items"]),
-         "arrivals": arrivals, "first_arrival": first, "lines": lines}
+    t = {"id": order["id"], "order": order, "plan_stores": full.get("stores") or [], "has_plan": bool(plan["items"]),
+         "arrivals": arrivals, "first_arrival": first, "lines": lines, "stores": stores, "stores_how": stores_how,
+         "planned_all": sum(sum(it["planned"].values()) for it in full["items"]),
+         "stores_guess": guess_stores(lines, stores) if stores_how == "plan" else []}
     t.update(summary(t))
     return t
 
 
+def bms_stores(order, plan):
+    """
+    这张 BMS 单算哪几家店 → (门店号列表, 来源)：人手动指定的（"manual"）> 订单跟踪写的凑单门店 bms_of（"tracking"，
+    比分货单上的门店少才用）> 分货单上所有门店（"plan"）。
+    """
+    ps = [str(s) for s in (plan or {}).get("stores") or []]
+    st = sorted({str(s) for s in order.get("stores_set") or [] if str(s) in STORES})
+    if st:
+        return st, "manual"
+    bo = sorted({str(s) for s in order.get("bms_of") or [] if str(s) in STORES})
+    if bo and ps and set(bo) < set(ps):
+        return bo, "tracking"
+    return ps, "plan"
+
+
+def restrict_plan(plan, stores):
+    """分货单只留这几家店的件数（别的店那几行变成没订；到了就算订单外商品）"""
+    keep = {str(s) for s in stores}
+    items = []
+    for it in plan["items"]:
+        x = dict(it)
+        x["planned"] = {s: n for s, n in it["planned"].items() if s in keep}
+        items.append(x)
+    return dict(plan, items=items, stores=[s for s in plan.get("stores") or [] if s in keep] or sorted(keep))
+
+
+def guess_stores(lines, stores):
+    """
+    分货单上的门店比实际凑这张 BMS 的多时（过渡期同事做的 5PDV 文件，有的店直接送门店），按到货推测是哪几家：
+    只订给一家店的商品到了 ≥ GUESS_SHARE（件数）→ 这家在；一件都没到 / 到得很少 → 不在。没有只订给它的商品的店照算在内。
+    → 推测的门店号列表；看不出来 / 和分货单一样 → []
+    """
+    P, A = {}, {}
+    for x in lines:
+        ks = [s for s, n in x["planned"].items() if n > 0]
+        if len(ks) == 1:
+            P[ks[0]] = P.get(ks[0], 0) + x["P"]
+            A[ks[0]] = A.get(ks[0], 0) + min(x["A"], x["P"])
+    out = sorted(str(s) for s in stores if str(s) not in P or A.get(str(s), 0) >= GUESS_SHARE * P[str(s)])
+    return out if out and len(out) < len(stores) else []
+
+
 def _line(it, arrived, how, cover, sales, edits, transfers, first, prefer=None):
     code = it.get("code") or ""
+    if not it["planned"] and float(it.get("price") or 0) < FREE_EUR:
+        prefer = None                      # 目录 / 赠品不拿来补原款没到的店
     alloc, bms, kind = suggest(it["planned"], arrived, it.get("pack"), (cover or {}).get(code), (sales or {}).get(code),
                                prefer)
     sug = dict(alloc)
@@ -886,14 +947,14 @@ def summary(t):
         state = DONE
     elif done > 0:
         state = PARTLY
-    elif review or not t.get("has_plan"):
+    elif review or not t.get("has_plan") or t.get("stores_guess"):
         state = REVIEW
     else:
         state = TODO
     value = sum(x["A"] * x["price"] for x in ls)
     diff = [x for x in ls if x["done"] and any(x["done"].get(s, 0) != x["alloc"].get(s, 0) for s in STORES)]
     return {"state": state, "arrived": arrived, "planned": sum(x["P"] for x in ls), "done_pcs": done,
-            "review": review, "blocks": blocks, "value": round(value, 2), "n_lines": len(ls),
+            "review": review + (1 if t.get("stores_guess") else 0), "blocks": blocks, "value": round(value, 2), "n_lines": len(ls),
             "n_diff_done": len(diff),
             "per_store": {s: sum(x["alloc"].get(s, 0) for x in ls) for s in STORES},
             "bms_left": sum(x["bms"] for x in ls)}
@@ -1244,7 +1305,7 @@ def load(settings, db=None, st=None, today=None, log=None, progress=None, read_p
                 continue
             claimed.add(k)
             todo.append((o, f, how))
-        man = load_manual(manual_path_fn()) if manual_path_fn else {"uploads": [], "plans": {}}
+        man = load_manual(manual_path_fn()) if manual_path_fn else {"uploads": [], "plans": {}, "stores": {}}
         for o in orders:                       # 人手动换过分货单的单子
             p = man["plans"].get(str(o["id"]))
             if p and os.path.exists(p):
@@ -1308,12 +1369,15 @@ def load(settings, db=None, st=None, today=None, log=None, progress=None, read_p
     tasks = []
     for oid, arr in by_order.items():
         info = _order_info(_row(orders, oid), paths.get(oid))
+        info["stores_set"] = list(man["stores"].get(str(oid)) or [])
         t = build_task(info, plans.get(oid), arr, barcodes, transfers, cover, sales, edits.get(str(oid)), links)
         t["sure"] = all(a["match"]["sure"] for a in arr)
         t["_plan"] = plans.get(oid)
         tasks.append(finish(t))
     for u, a, pl in manual:
-        t = build_task(manual_order(u, a), pl, [a], barcodes, transfers, cover, sales, edits.get(u["id"]), links)
+        mo = manual_order(u, a)
+        mo["stores_set"] = list(man["stores"].get(str(u["id"])) or [])
+        t = build_task(mo, pl, [a], barcodes, transfers, cover, sales, edits.get(u["id"]), links)
         t["_plan"] = pl
         tasks.append(finish(t))
     tasks.sort(key=lambda t: (t["state"] == DONE, -(t["first_arrival"] or date.min).toordinal()))

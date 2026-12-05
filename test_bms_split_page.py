@@ -135,3 +135,43 @@ def test_manual_dialog_reads_and_records(tmp_path, monkeypatch):
     d2.e_plan.setText(rc)                     # 分货单选错（选成入库记录）：报错、不记
     d2._go()
     assert d2.result_id is None
+
+
+def test_page_barcode_column_and_stores(tmp_path, monkeypatch):
+    """条码列默认显示；「凑单门店」勾 FI / SM / SC → 重算这张单，可以撤销（用户 12-05 GLOBO）"""
+    import main as M
+    import bms_split_page as P
+    from test_bms_split import _globo, _globo_arr
+    monkeypatch.setattr(B, "edits_path", lambda: str(tmp_path / "edits.json"))
+    monkeypatch.setattr(B, "manual_path", lambda: str(tmp_path / "manual.json"))
+    monkeypatch.setattr(B, "links_path", lambda: str(tmp_path / "links.json"))
+    plan = _globo(tmp_path)
+    o = {"id": "g", "date": date(2026, 11, 22), "supplier": "GLOBO"}
+    t = B.finish(B.build_task(o, plan, [_globo_arr()], {}))
+    t["_plan"] = plan
+    win = _Win()
+    acts = []
+    win.show_toast = lambda m, *a, **k: acts.append(k.get("action"))
+    pg = P.BmsSplitPage(win, {}, M._UI)
+    pg.refresh = lambda: None
+    win.setCentralWidget(pg.build())
+    pg._loaded(({"tasks": [t], "unmatched": [], "errors": [], "today": date(2026, 12, 5), "ctx": {}}, None))
+    assert not pg.t.isColumnHidden(1)
+    k = next(k for k in range(pg.t.rowCount()) if pg._cell_line(k)["code"] == "188490")
+    assert pg.t.item(k, 1).text() == "8014966411185"
+    assert "FI · SM · SC" in pg.d_sub.text()                          # 提示按到货推测的门店
+    dlg = P.StoresDialog(win, t)
+    assert [s for s, cb in dlg.boxes.items() if cb.isChecked()] == ["3", "4", "5"]
+
+    class _D:
+        def __init__(self, *_a):
+            self.chosen = ["3", "4", "5"]
+
+        def exec(self):
+            return P.QDialog.Accepted
+    monkeypatch.setattr(P, "StoresDialog", _D)
+    pg._set_stores()
+    assert pg.cur["stores"] == ["3", "4", "5"] and pg.cur["stores_how"] == "manual"
+    assert B.load_manual()["stores"]["g"] == ["3", "4", "5"]
+    acts[-1][1]()                                                      # 撤销
+    assert pg.cur["stores_how"] == "plan" and "g" not in B.load_manual()["stores"]
