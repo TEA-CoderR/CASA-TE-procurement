@@ -534,8 +534,9 @@ def _moq_text(r):
     if st == "已达标":
         return pct, "ok", tr("{0} · 已达标", need)
     if st == "已凑单达标":
+        # 2026-12-06 用户看不懂「差 €14，已凑单」（以为现在还差）：写清楚是凑单前差多少、现在已经达标
         gap = max(0.0, (a or 0) - (r.get("before_amount") or 0))
-        return pct, "warn", (tr("{0} · 差 €{1:,.0f}，已凑单", need, gap) if gap else tr("{0} · 已凑单达标", need))
+        return pct, "warn", (tr("{0} · 已凑单达标（凑单前差 €{1:,.0f}）", need, gap) if gap else tr("{0} · 已凑单达标", need))
     if st == "未达标":
         return pct, "err", tr("{0} · 没达标", need)
     return pct, "muted", tr("{0} · 这次不订", need)

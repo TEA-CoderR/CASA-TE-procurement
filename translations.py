@@ -6344,5 +6344,6 @@ TRANSLATIONS = {
     '[演练] 不存历史记录、不写回扫码枪平台': ('[Test run] History not saved, nothing written back to the scanner platform', '[Prova] Storico non salvato, niente scritto sulla piattaforma scanner'),
     '　【演练窗口 · 副本数据 · 不会发信】': ('  [Test window · copy of the data · no emails sent]', '  [Finestra di prova · copia dei dati · nessuna email inviata]'),
     '演练模式不发信': ('Test mode: no emails are sent', 'Modalità prova: nessuna email viene inviata'),
+    '{0} · 已凑单达标（凑单前差 €{1:,.0f}）': ('{0} · minimum reached by topping up (was €{1:,.0f} short)', '{0} · minimo raggiunto aggiungendo articoli (mancavano €{1:,.0f})'),
     # ==== B 新加的翻译写在这一行上面 ====
 }

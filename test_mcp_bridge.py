@@ -125,3 +125,24 @@ def test_bridge_round_trip_and_server_forwards(tmp_path, monkeypatch):
     with open(MB.bridge_path(999999), "w") as f:                 # 进程没了的登记：找的时候删掉
         json.dump({"pid": 999999, "port": 1, "token": "x"}, f)
     assert MB.find(None) is None and not os.path.exists(MB.bridge_path(999999))
+
+
+def test_step4_store_folder_for_window_show(tmp_path):
+    """window_show 第 ④ 步 + 门店：找这家店这一批的比价文件夹（设置里这一批的优先，没有用今天的）"""
+    import reorder_service as R
+    f = tmp_path / "4" / "S.FILIPPO"
+    (f / "ORDINE").mkdir(parents=True)
+    st = {"wholesale_batch": {"stores": {"3": str(f)}}}
+
+    class W:
+        order_check = types.SimpleNamespace(settings=st)
+
+        def ws_root(self):
+            return str(tmp_path)
+    lv = MB.Live(W(), None)
+    assert lv._store_result_folder(3) == str(f)
+    st["wholesale_batch"] = {}
+    day = R.batch_folder(str(tmp_path))
+    os.makedirs(os.path.join(day, "S.FILIPPO", "ORDINE"))
+    assert lv._store_result_folder(3) == os.path.join(day, "S.FILIPPO")
+    assert lv._store_result_folder(4) is None

@@ -241,6 +241,20 @@ class Live:
                 self.win.show_toast(toast)
         self.ui(go)
 
+    def _store_result_folder(self, store):
+        """这一批里这家店的比价文件夹（设置里这一批的 → 今天的文件夹）；没有 None"""
+        import reorder_service as R
+        import workspace as W
+        st = self.win_settings() or {}
+        f = ((st.get("wholesale_batch") or {}).get("stores") or {}).get(str(store))
+        if f and os.path.isdir(f):
+            return f
+        try:
+            f = os.path.join(R.batch_folder(self.win.ws_root()), W.STORES.get(int(store), str(store)))
+        except Exception:
+            return None
+        return f if os.path.isdir(os.path.join(f, "ORDINE")) else None
+
     def _focus_row(self, store, code):
         """（界面线程）第 ② 步表格里选中这一行、滚到中间、右边详情跟着换；被筛掉了就改看全部 → 错误文字或 None"""
         oc = self.oc
@@ -291,7 +305,13 @@ class Live:
             w.go_page("order")
             if step is not None:
                 w._cmp_show(int(step))
-            if store is not None and oc.rows:
+            if step == 3 and store is not None:              # 第 ④ 步：换成这家店的比价结果（和点顶上门店一样）
+                f = self._store_result_folder(store)
+                if not f:
+                    return "这家店今天还没有比价结果"
+                w._show_store_result(f)
+                w._cmp_show(3)
+            elif store is not None and oc.rows:
                 if oc._store_sel() != store:
                     oc._pick_store(store)
             if code and oc.rows:
