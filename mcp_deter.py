@@ -608,6 +608,112 @@ def deter_rule_remove(ctx, args):
     return MT._ticket(ctx, "deter_rule_remove", {"id": rid}, {"操作": "删掉一条 DETERSIVO 采购规则", "规则": DR.describe(hit[0])})
 
 
+# ============================================================================ 缺货找替代（2026-12-06）
+def _cand_view(c):
+    return {"条码": c["ean"], "名称": c["name"], "相似度": f"{round(c['score'] * 100)}%",
+            "规格": None, "最低件价": c.get("best"), "最便宜的批发商": c.get("best_sup"),
+            "几家有货": c.get("n"), "在 Griglia": bool(c.get("in_grid"))}
+
+
+def deter_replacements(ctx, args):
+    """要订、几家批发商都没报价的商品 → 这周报价里最相似的商品（和窗口「缺货找替代」页一样）"""
+    import commands as C
+    import deter_flow as DF
+    import deter_replace as DR
+    import griglia_replace as GR
+    rows, _meta = _rows(ctx)
+    root = DF.real_root(_real_settings(ctx)) or _root(ctx)            # Griglia、替代记录：演练也读真的（只读）
+    res = C.deter_replacements(_real_settings(ctx), rows, root, _price_dir(ctx))
+    S = _S(ctx)
+    S["repl"] = dict(res, root=root)
+    lv = _live(ctx)
+    if lv and hasattr(lv, "show_replacements"):
+        lv.show_replacements(res, root)
+    sugg = res["sugg"]
+    show = args.get("show") or "all"
+    lim = int(args.get("limit") or 80)
+    out = []
+    for i, r in enumerate(sugg):
+        if show != "all" and r["verdict"] != show:
+            continue
+        o = r["old"]
+        cs = []
+        for c in r["cands"][:3]:
+            v = _cand_view(c)
+            v["规格"] = GR.change(o.get("name") or "", c["name"])[0] or None
+            cs.append(v)
+        out.append({"序号": i, "原商品": o.get("name"), "条码": o["ean"], "门店": DR.stores_text(o), "箱数": o.get("boxes"),
+                    "原商品在 Griglia": bool(o.get("in_grid")), "结论": DR.VERDICT_ZH[r["verdict"]], "候选": cs})
+        if len(out) >= lim:
+            break
+    c = DR.counts(sugg)
+    return {"缺货商品": len(sugg), "可以换（相似度 ≥ 80%）": c[DR.OK], "要人看": c[DR.LOOK], "找不到": c[DR.NONE],
+            "明细": out, "在窗口里": "已经显示在「缺货找替代」页" if lv else None,
+            "下一步": "整理成短表给用户看（规格不一样的要特别说），用户定了哪些换，用 deter_replace_prepare：picks = [{index, ean（候选条码，"
+                    "不填 = 第一个候选）}]"}
+
+
+def deter_replace_prepare(ctx, args):
+    import deter_replace as DR
+    import mcp_tools as MT
+    rep = _S(ctx).get("repl")
+    if not rep:
+        raise RuntimeError("先 deter_replacements 查找")
+    if is_test(ctx):
+        raise RuntimeError("演练模式不能登记替代商品（Griglia 和替代记录是大家共用的真文件）")
+    sugg = rep["sugg"]
+    picks, view = [], []
+    for p in args.get("picks") or []:
+        i = int(p.get("index"))
+        if not 0 <= i < len(sugg):
+            raise RuntimeError(f"没有序号 {i}")
+        r = sugg[i]
+        e = str(p.get("ean") or "").strip()
+        c = next((c for c in r["cands"] if c["ean"] == e), None) if e else (r["cands"][0] if r["cands"] else None)
+        if c is None and e:
+            hit = [x for x in rep["pool"] if x["ean"] == e]
+            if hit:
+                import griglia_replace as GR
+                c = GR.rescore(r["old"], hit[0])
+        if c is None:
+            raise RuntimeError(f"序号 {i}（{r['old'].get('name')}）没有这个替代商品 {e}")
+        picks.append([i, c["ean"]])
+        view.append({"原商品": r["old"].get("name"), "替代成": c["name"], "相似度": f"{round(c['score'] * 100)}%",
+                     "怎么登记": "替换进 Griglia" if r["old"].get("in_grid") else "只记替代记录（原商品不在 Griglia）"})
+    if not picks:
+        raise RuntimeError("picks 是空的")
+    n_g = sum(1 for v in view if v["怎么登记"] == "替换进 Griglia")
+    return MT._ticket(ctx, "deter_replace", {"picks": picks}, {
+        "操作": f"登记 {len(picks)} 个替代商品", "明细": view,
+        "改完会": (f"{n_g} 个替换进 Griglia（同步文件夹里的原件，先备份、逐格核对，同事都看得到）；" if n_g else "")
+                + "其余只记替代记录。以后门店清单里再有这些商品，检查清单时自动换成替代商品去比价；这次要重新 deter_check。"})
+
+
+def _do_replace(ctx, args):
+    import commands as C
+    rep = _S(ctx).get("repl")
+    if not rep:
+        raise RuntimeError("查找结果没了，重新 deter_replacements")
+    picks = []
+    for i, e in args["picks"]:
+        r = rep["sugg"][i]
+        c = next((c for c in r["cands"] if c["ean"] == e), None)
+        if c is None:
+            hit = [x for x in rep["pool"] if x["ean"] == e]
+            import griglia_replace as GR
+            c = GR.rescore(r["old"], hit[0]) if hit else None
+        if c:
+            picks.append((r["old"], c))
+    res = C.deter_apply_replacements(_real_settings(ctx), rep["grid"], picks, root=rep["root"],
+                                     by=(ctx["settings"].get("user_name") or "") + " · Claude", via="mcp")
+    g = res.get("griglia") or {}
+    if _live(ctx):
+        _live(ctx).log(f"登记了 {len(picks) - len(res.get('skipped') or [])} 个替代商品")
+    return {"替换进 Griglia": len(g.get("written") or []), "只记替代记录": res.get("recorded"),
+            "Griglia 里没找到（没登记）": res.get("skipped") or None, "Griglia 备份": g.get("backup"),
+            "下一步": "重新 deter_check（窗口里会重新检查门店清单），替代商品才换进去"}
+
+
 # ============================================================================ ③ 确认 → 生成主订单
 def _confirm_preview(ctx):
     import deter_flow as DF
@@ -881,6 +987,10 @@ def apply(ctx, kind, args):
         import deter_rules as DR
         r = DR.add(_rules_root(ctx), args["rule"], by=(ctx["settings"].get("user_name") or "") + " · Claude")
         return {"记下了": DR.describe(r), "说明": "下次 deter_review 自动照这条做"}
+    if kind == "deter_replace":
+        if is_test(ctx):
+            raise RuntimeError("演练模式不能登记替代商品")
+        return _do_replace(ctx, args)
     if kind == "deter_rule_remove":
         import deter_rules as DR
         r = DR.remove(_rules_root(ctx), args["id"])
@@ -888,7 +998,7 @@ def apply(ctx, kind, args):
     raise KeyError(kind)
 
 
-KINDS = ("deter_confirm", "deter_compare", "deter_send", "deter_rule_add", "deter_rule_remove")
+KINDS = ("deter_confirm", "deter_compare", "deter_send", "deter_rule_add", "deter_rule_remove", "deter_replace")
 
 
 # ============================================================================ 工具清单
@@ -937,6 +1047,14 @@ def tools():
                    "action": {"type": "string", "enum": ["keep_list", "cap_days", "boxes", "zero", "note"]},
                    "boxes": {"type": "integer"}, "days": {"type": "number"}, "until": {"type": "string"}}, ["text", "action"]), deter_rule_add),
         Tool("deter_rule_remove", "删掉一条采购规则（id 看 deter_rules）。返回确认号。", _obj({"id": {"type": "integer"}}, ["id"]), deter_rule_remove),
+        Tool("deter_replacements", "缺货找替代（检查完、确认前用）：要订、几家批发商都没报价的商品，在这周报价里找最相似的（和 Griglia「找替代商品」"
+             "同一套打分）。每个给结论（可以换 = 相似度 ≥ 80% / 要人看 / 找不到）和前 3 个候选；连着窗口时结果也显示在「缺货找替代」页。"
+             "show = ok / look / none / all。只读。", _obj({"show": {"type": "string", "enum": ["ok", "look", "none", "all"]},
+                                                        "limit": {"type": "integer"}}), deter_replacements),
+        Tool("deter_replace_prepare", "登记替代商品：picks = [{index（deter_replacements 的序号）, ean（替代商品条码，不填 = 第一个候选）}]。"
+             "原商品在 Griglia 里的替换进 Griglia（备份、逐格核对），不在的只记替代记录；以后检查清单自动换。返回确认号，用户同意后 apply_change，"
+             "然后重新 deter_check。演练模式不能登记。", _obj({"picks": {"type": "array", "items": {"type": "object"}}}, ["picks"]),
+             deter_replace_prepare),
         Tool("deter_confirm", "③ 确认检查清单：各门店生成采购主订单（4 比价结果\\今天\\门店）、复制报价和扣减文件、门店间调货、门店报告。"
              "先把「金额异常的商品」给用户看。" + real, _obj({"again": {"type": "boolean"}}), deter_confirm),
         Tool("deter_compare", "④ 比价分配：各门店一家一家比价（最低价、凑起订量、方案对比按推荐），生成给批发商的订单文件、订单跟踪待登记。"

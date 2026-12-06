@@ -18,11 +18,13 @@ from i18n import tr
 from theme import T
 
 # (字段, 表头, 宽)。old_ean / new_ean 默认藏着（小图从这两列取条码；右键表头「显示哪些列」能打开）
-COLS = [("pick", "", 34), ("old", "原商品", 260), ("new", "替代成", 260), ("size", "规格", 120),
+COLS = [("pick", "", 34), ("old", "原商品", 260), ("stores", "门店", 150), ("boxes", "箱数", 56),
+        ("new", "替代成", 260), ("size", "规格", 120),
         ("score", "相似度", 76), ("n", "几家有货", 72), ("best", "最低价", 76),
         ("old_ean", "条码", 120), ("new_ean", "新条码", 120)]
 F = {f: c for c, (f, _h, _w) in enumerate(COLS)}
-NUM = (F["n"], F["best"])
+NUM = (F["n"], F["best"], F["boxes"])
+DETER_ONLY = ("stores", "boxes")          # 缺货找替代（deter=True）才有的列：门店要几箱
 THUMB = 36
 ROW_H = 46
 
@@ -458,8 +460,11 @@ class _Card(QFrame):
 
 
 class ReplaceDialog(QDialog):
-    def __init__(self, parent, settings, grid, sugg, pool, pick=False):
+    def __init__(self, parent, settings, grid, sugg, pool, pick=False, deter=False):
         """
+        deter=True（2026-12-06 DETERSIVO「缺货找替代」页）：放进页面里当一块（不是弹窗），左边多「门店」「箱数」两列，
+        底下「登记替代」→ commands.deter_apply_replacements（Griglia 里有的替换进 Griglia，没有的只记替代记录），
+        做完调 self.on_applied(结果)；页头标题 / 关闭按钮由页面管。
         pick=True（2026-12-05 门店申请「换成别的商品」，用户：要和 Griglia 统计里的找替代商品一模一样）：
         只有一个原商品（门店问的），不显示左边表格；右边原商品 → 替代成两张卡 + 候选（Griglia + 这周报价）照旧，
         底下「换成这个」= 选好的放进 self.picked 关窗口（回复门店那一步由门店申请页做），不改 Griglia 文件
@@ -468,6 +473,8 @@ class ReplaceDialog(QDialog):
         import griglia_replace as GR
         self.GR = GR
         self.pick = pick
+        self.deter = deter
+        self.on_applied = None
         self.picked = None
         self.settings, self.grid, self.rows, self.pool = settings, grid, sugg, pool
         self.result_info = None
@@ -476,9 +483,12 @@ class ReplaceDialog(QDialog):
         self.checked = {i for i, r in enumerate(sugg) if r["cands"] and r["cands"][0]["score"] >= GR.SURE}
         self._filling = False
         self.setWindowTitle(tr("找替代商品"))
-        self.setWindowFlags(Qt.Window | Qt.WindowTitleHint | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
+        if deter:
+            self.setWindowFlags(Qt.Widget)
+        else:
+            self.setWindowFlags(Qt.Window | Qt.WindowTitleHint | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 16, 20, 14)
+        lay.setContentsMargins(*((0, 0, 0, 0) if deter else (20, 16, 20, 14)))
         lay.setSpacing(12)
         # 头
         head = QHBoxLayout()
@@ -505,7 +515,10 @@ class ReplaceDialog(QDialog):
         self.search.setClearButtonEnabled(True)
         head.addWidget(self.search)
         self.show_cb = QComboBox()
-        for text, k in ((tr("全部"), "all"), (tr("有相似商品"), "found"), (tr("没有相似商品"), "none"), (tr("已勾选"), "on")):
+        shows = ((tr("全部"), "all"), (tr("可以换"), "v_ok"), (tr("要人看"), "v_look"), (tr("找不到"), "none"),
+                 (tr("已勾选"), "on")) if deter else \
+            ((tr("全部"), "all"), (tr("有相似商品"), "found"), (tr("没有相似商品"), "none"), (tr("已勾选"), "on"))
+        for text, k in shows:
             self.show_cb.addItem(text, k)
         head.addWidget(self.show_cb)
         self.count = QLabel("")
@@ -542,8 +555,13 @@ class ReplaceDialog(QDialog):
         self.ctl = TableSortFilter(self.t, lambda: len(self.rows), self._text, self._fill, key=self._key,
                                    hide=self._hidden, numeric=NUM)
         self.ctl.rendered.connect(lambda n, tot: self.count.setText(tr("{0:,} / {1:,}", n, tot)))
-        self.ctl.remember(settings.setdefault("griglia_cols", {}), "replace", lambda: ST.save_settings(settings),
-                          [f for f, _h, _w in COLS], default_hidden=["old_ean", "new_ean"], ver=5)
+        self.ctl.remember(settings.setdefault("griglia_cols", {}), "deter_replace" if deter else "replace",
+                          lambda: ST.save_settings(settings), [f for f, _h, _w in COLS],
+                          default_hidden=["old_ean", "new_ean", "n"] if deter else ["old_ean", "new_ean", *DETER_ONLY],
+                          ver=6)
+        if not deter:
+            for f in DETER_ONLY:
+                self.t.setColumnHidden(F[f], True)
         self.t.viewport().installEventFilter(self)
         self.t.itemChanged.connect(self._item_changed)
         self.t.itemSelectionChanged.connect(self._show)
@@ -648,17 +666,25 @@ class ReplaceDialog(QDialog):
         cancel = QPushButton(tr("关闭"))
         cancel.clicked.connect(self.reject)
         foot.addWidget(cancel)
+        cancel.setVisible(not deter)
         self.b_add = __import__("erp_widgets").CountButton("")
         self.b_add.setObjectName("Primary")
         self.b_add.clicked.connect(self._add)
         foot.addWidget(self.b_add)
         lay.addLayout(foot)
-        self.resize(1320, 780)
+        if deter:
+            title.hide()                         # 页面的页头已经有标题
+            sub.hide()
+            self.b_add.setToolTip(tr("Griglia 里有的商品：替换进 Griglia（和「找替代商品」一样，先备份、逐格核对）；\n"
+                                     "Griglia 里没有的：只记替代记录。\n登记以后再检查一次门店清单，就换成替代商品去比价"))
+        else:
+            self.resize(1320, 780)
         if pick:
             self._pick_mode(title, sub, foot)
-        from erp_widgets import fit_to_screen
-        fit_to_screen(self)
-        self.ctl.set_sort(F["score"], desc=True)
+        if not deter:
+            from erp_widgets import fit_to_screen
+            fit_to_screen(self)
+        self.ctl.set_sort(F["boxes"] if deter else F["score"], desc=True)
         self.ctl.render()
         if self.rows:
             self.t.selectRow(0)
@@ -710,6 +736,10 @@ class ReplaceDialog(QDialog):
             return "✓" if i in self.checked else ""
         if f == "old":
             return old.get("name") or old["ean"]
+        if f == "stores":
+            return " · ".join(f"{k} {v}" for k, v in sorted((old.get("need") or {}).items()))
+        if f == "boxes":
+            return str(old["boxes"]) if old.get("boxes") is not None else ""
         if f == "new":
             return ch["name"] if ch else (tr("— 不替代") if r["cands"] else tr("— 没找到像的"))
         if f == "size":
@@ -735,6 +765,8 @@ class ReplaceDialog(QDialog):
             return (ch or {}).get("n", 0)
         if f == "best":
             return (ch or {}).get("best") or 0
+        if f == "boxes":
+            return self.rows[i]["old"].get("boxes") or 0
         if f == "pick":
             return 0 if i in self.checked else 1
         return self._text(i, c).lower()
@@ -748,6 +780,8 @@ class ReplaceDialog(QDialog):
             if q not in hay:
                 return True
         k = self.show_cb.currentData()
+        if k in ("v_ok", "v_look"):
+            return r.get("verdict") != k[2:]
         return (k == "found" and not r["cands"]) or (k == "none" and r["cands"]) or (k == "on" and i not in self.checked)
 
     def _fill(self, i, k):
@@ -764,7 +798,7 @@ class ReplaceDialog(QDialog):
                     it.setCheckState(Qt.Checked if i in self.checked else Qt.Unchecked)
                     if not ch:
                         it.setToolTip(tr("先在右边选一个替代品"))
-                elif f in ("n", "best"):
+                elif f in ("n", "best", "boxes"):
                     it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 elif f == "score":
                     it.setData(Qt.UserRole + 1, pct(ch) if ch else None)
@@ -836,7 +870,7 @@ class ReplaceDialog(QDialog):
             self.status.setText(tr("选一个替代商品") if not c else "")
             return
         n = len(self.checked)
-        self.b_add.setText(tr("替换进 Griglia"))
+        self.b_add.setText(tr("登记替代") if self.deter else tr("替换进 Griglia"))
         self.b_add.set_count(n)
         self.b_add.setEnabled(n > 0)
         changed = sum(1 for i in self.checked if self._chg(i)[1])
@@ -857,6 +891,8 @@ class ReplaceDialog(QDialog):
         meta = " · ".join(str(b) for b in bits)
         if old.get("supplier"):
             meta += "\n" + str(old["supplier"])
+        if self.deter and old.get("need"):
+            meta += "\n" + tr("要订：{0}", " · ".join(f"{k} {v}" for k, v in sorted(old["need"].items())))
         self.c_old.set(old["ean"], old.get("name") or "", meta)
         self._show_new(i)
         self.q.blockSignals(True)
@@ -896,6 +932,8 @@ class ReplaceDialog(QDialog):
         if self.pick:
             parts.append(f"<span style='color:{T('muted') if ch.get('in_grid') else T('warn')}; font-weight:600'>"
                          f"{tr('在 Griglia') if ch.get('in_grid') else tr('不在 Griglia')}</span>")
+        elif self.deter and not self.rows[i]["old"].get("in_grid"):
+            parts.append(f"<span style='color:{T('muted')}; font-weight:600'>{tr('原商品不在 Griglia · 只记替代')}</span>")
         elif ch.get("in_grid"):
             parts.append(f"<span style='color:{T('warn')}; font-weight:600'>{tr('Griglia 里已有 · 只把旧行移到最下面')}</span>")
         self.sum.setText(f"&nbsp;&nbsp;<span style='color:{T('faint')}'>·</span>&nbsp;&nbsp;".join(parts))
@@ -1020,6 +1058,8 @@ class ReplaceDialog(QDialog):
             if self.picked:
                 self.accept()
             return
+        if self.deter:
+            return self._add_deter()
         import os
         import commands as CMD
         from erp_widgets import BusyDialog, excel_call
@@ -1055,6 +1095,49 @@ class ReplaceDialog(QDialog):
             QMessageBox.information(self, tr("替换进 Griglia"),
                                     tr("替换了 {0} 个；{1} 个在 Griglia 里找不到旧条码（可能被人改过），没改", len(res["written"]), skipped))
         self.accept()
+
+    def _add_deter(self):
+        """缺货找替代：登记替代（Griglia 里有的替换进 Griglia，没有的只记录）"""
+        import os
+        import commands as CMD
+        from erp_widgets import BusyDialog, excel_call
+        picks = [(self.rows[i]["old"], self.choice[i]) for i in sorted(self.checked) if self.choice.get(i)]
+        if not picks:
+            return
+        name = os.path.basename((self.grid or {}).get("path") or "") or "Griglia"
+        if QMessageBox.question(self, tr("登记替代"), _deter_confirm_text(picks, name)) != QMessageBox.Yes:
+            return
+        import product_images as PI
+        url = self.settings.get("image_url") or PI.DEFAULT_URL
+        root = getattr(self, "root", None)
+        res, err = BusyDialog.run(self, tr("登记替代"), tr("正在登记替代商品…（要改 Griglia 的会用 Excel，请等一下）"),
+                                  lambda: excel_call(lambda: CMD.deter_apply_replacements(
+                                      self.settings, self.grid, picks, root=root, url=url)))
+        if err:
+            QMessageBox.warning(self, tr("登记替代"), tr("没登记：{0}", err))
+            return
+        self.result_info = res
+        if res.get("skipped"):
+            QMessageBox.information(self, tr("登记替代"),
+                                    tr("{0} 个在 Griglia 里找不到原商品的条码（可能被人改过），没登记", len(res["skipped"])))
+        if self.on_applied:
+            self.on_applied(res, picks)
+
+
+def _deter_confirm_text(picks, grid_name):
+    in_g = [p for p in picks if p[0].get("in_grid")]
+    out_g = [p for p in picks if not p[0].get("in_grid")]
+    lines = "\n".join(f"· {o.get('name') or o['ean']}  →  {c['name']}" for o, c in picks[:12])
+    if len(picks) > 12:
+        lines += "\n" + tr("…还有 {0} 个", len(picks) - 12)
+    msg = tr("登记 {0} 个替代商品：\n{1}\n\n", len(picks), lines)
+    if in_g:
+        msg += tr("其中 {0} 个在 Griglia 里：替换进 Griglia（{1}，同步文件夹里同事都看得到）。先备份、在副本上改、逐格核对，"
+                  "核对不过原文件不动；Excel / WPS 要关着，可能要几分钟。\n", len(in_g), grid_name)
+    if out_g:
+        msg += tr("其中 {0} 个不在 Griglia 里：只记替代记录，Griglia 文件不动。\n", len(out_g))
+    msg += tr("登记以后，门店清单里再有这些商品，检查清单时自动换成替代商品去比价（这次的要重新检查一次）。确定登记？")
+    return msg
 
 
 def open_replace(page):

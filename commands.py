@@ -1522,6 +1522,63 @@ def griglia_add_replacements(grid, picks, by=None, via="desktop", excel=None, lo
     return {"written": written, "backup": bk, "file": target, "checked": n_cells}
 
 
+def deter_replacements(settings, rows, root, price_dir, log=None, quotes=None, grid=False):
+    """
+    DETERSIVO 缺货找替代（2026-12-06）：检查清单里要订、几家批发商都没报价的商品 → 这周报价里最相似的商品。
+    rows = 检查清单的行（窗口里的 / MCP 的）；root = DETERSIVO 工作文件夹（读 Griglia、替代记录）；quotes 不给就现在读。
+    返回 {"grid", "sugg": deter_replace.find 的结果, "pool": 这周报价全部商品（手动搜用）}。只读，可以在后台线程里跑
+    """
+    import deter_replace as DR
+    import griglia_replace as GR
+    log = log or (lambda *_a: None)
+    if grid is False:
+        import griglia as G
+        try:
+            grid = G.load_for(root) if root else None
+        except Exception as e:
+            grid = None
+            log(tr("⚠ Griglia 读不了：{0}", e))
+    GR.set_shared((settings.get("griglia") or {}).get("source") or "")
+    if quotes is None:
+        quotes = read_quotes(settings, price_dir, log) or {}
+    sugg = DR.find(rows, grid, quotes)
+    pool = GR.pool(grid or {"items": {}}, quotes)
+    return {"grid": grid, "sugg": sugg, "pool": pool}
+
+
+def deter_apply_replacements(settings, grid, picks, root=None, by=None, via="desktop", excel=None, log=None, url=None):
+    """
+    缺货找替代选好的 → 登记替代（下次检查门店清单自动换成替代商品去采购）：
+      原商品在 Griglia 里的：照「找替代商品」替换进 Griglia（griglia_add_replacements：备份、副本上改、逐格核对、替代记录）；
+      不在 Griglia 里的：只记替代记录（deter_replace.record），Griglia 文件不动。
+    演练模式不登记（Griglia 和替代记录都是真的）。picks = [(原商品, 候选)]。
+    返回 {"griglia": griglia_add_replacements 的结果 或 None, "recorded": 只记录的个数, "skipped": Griglia 里没找到的旧条码}
+    """
+    import deter_flow as DF
+    import deter_replace as DR
+    import griglia_replace as GR
+    if DF.is_dry(settings):
+        raise RuntimeError(tr("演练模式不能登记替代商品（Griglia 和替代记录是大家共用的真文件）"))
+    by = by or os.environ.get("USERNAME") or os.environ.get("USER") or ""
+    source = (settings.get("griglia") or {}).get("source") or ""
+    GR.set_shared(source)
+    picks = [(o, {k: v for k, v in c.items() if not k.startswith("_")}) for o, c in picks if c]
+    in_g, out_g = DR.split(picks)
+    if in_g and not grid:
+        raise RuntimeError(tr("读不到 Griglia，替换不了 Griglia 里的商品"))
+    res, skipped = None, []
+    if in_g:
+        res = griglia_add_replacements(grid, in_g, by=by, via=via, excel=excel, log=log, source=source, url=url)
+        ok = {w[0] for w in res["written"]}
+        skipped = [o["ean"] for o, _c in in_g if o["ean"] not in ok]
+        DR.alias(DR.grid_dir_of(grid, root), res["written"], in_g, by)
+    n = DR.record(DR.grid_dir_of(grid, root), out_g, by)
+    audit(by, via, "deter_apply_replacements",
+          {"griglia": len(res["written"]) if res else 0, "recorded": n,
+           "pairs": [[o["ean"], c["ean"]] for o, c in picks]}, None)
+    return {"griglia": res, "recorded": n, "skipped": skipped}
+
+
 def griglia_restore_old(grid, olds, by=None, via="desktop", excel=None, log=None, source=None, url=None,
                         backup_dir=None):
     """

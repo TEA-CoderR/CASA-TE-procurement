@@ -57,12 +57,6 @@ def run_process(*a, **k):
 from order_check import OrderCheck
 from store_order_page import StoreOrderPage
 import history
-def find_missing_items(*a, **k):
-    """缺失查找（matcher 要加载 openpyxl：用到时才加载）"""
-    from matcher import find_missing_items as _f
-    return _f(*a, **k)
-
-
 from settings import load_settings, save_settings, match_rules, SETTINGS_PATH, app_dir
 from i18n import tr, kind_of, set_language, get_language, LANGS
 from config import (ORDINE_FOLDER, ELIMINARE_FOLDER, DISTRIBUTUIRE_FOLDER,
@@ -676,10 +670,8 @@ class Bridge(QObject):
     log = Signal(str)
     progress = Signal(int, str)
     done = Signal(object)
-    missing_done = Signal(object, object, bool)
     decide = Signal(object)
     choose = Signal(object)
-    web_done = Signal(object)
     rewrite_done = Signal(object)
     order_edits = Signal(object)
     db_state = Signal(bool)
@@ -3031,7 +3023,7 @@ class MainWindow(QMainWindow):
     # 直送 / 并 BMS）；门店采购 = 门店自己采购的供应商（PDV 文件夹，一张单一家店）
     SUB_PAGES = {"store_orders": [("store_orders", tr("总仓采购")), ("store_pdv", tr("门店采购"))],
                  "order": [("order", tr("比价处理")), ("result", tr("比价结果")), ("history", tr("历史记录")),
-                           ("rules", tr("起订规则")), ("search", tr("缺失查找"))],
+                           ("rules", tr("起订规则")), ("search", tr("缺货找替代"))],
                  # 2026-11-24 Griglia 搬进程序（第 1 步）：图标栏「订单」下面一个入口，商品目录 + 原来的统计页
                  # 2026-12-05 用户：DETERSIVO 的几页和供应商 Griglia 分开（两个入口），「Griglia 分类」页删掉
                  "grid_db": [("grid_db", tr("DETERSIVO 商品目录")), ("grid_req", tr("门店申请")),
@@ -3052,7 +3044,7 @@ class MainWindow(QMainWindow):
             ("analysis", tr("分析"), "result", ["sellout", "volantino"]),
             ("data", tr("数据"), "db", ["distribution", "import"]),     # 2026-12-02 BMS 分货（原「分货数据处理」），用户要放在数据入口
             ("settings", tr("设置"), "rules", ["settings", "log"])]
-    # 2026-11-16 用户：点图标栏弹出的小菜单只放这一级的页面——比价结果 / 历史记录 / 起订规则 / 缺失查找是 DETERSIVO采购
+    # 2026-11-16 用户：点图标栏弹出的小菜单只放这一级的页面——比价结果 / 历史记录 / 起订规则 / 缺货找替代是 DETERSIVO采购
     # 里面的，在 DETERSIVO 页顶栏右边进；Griglia 挪到「分析」；设置不弹菜单（运行日志在系统设置里）
     RAIL_MENU = {"buy": ["store_orders", "store_pdv", "order"], "settings": ["settings"]}
     # 2026-12-05 用户：Griglia 一个入口，里面先分「DETERSIVO | 品牌供应商」两块（小菜单里分两段，每段一个小标题）
@@ -3074,8 +3066,6 @@ class MainWindow(QMainWindow):
         self.bridge.log.connect(self._on_log)
         self.bridge.progress.connect(self._on_progress)
         self.bridge.done.connect(self._on_done)
-        self.bridge.missing_done.connect(self._on_missing_done)
-        self.bridge.web_done.connect(self._on_web_done)
         self.bridge.decide.connect(self._on_decide)
         self.bridge.choose.connect(self._on_choose)
         self.bridge.rewrite_done.connect(self._on_rewrite_done)
@@ -3650,7 +3640,7 @@ class MainWindow(QMainWindow):
                          None if cur in self.DETER_PAGES else self._rail_of(cur))
 
     def _deter_more_menu(self):
-        """DETERSIVO 页顶栏「⋯」：历史记录 / 缺失查找 / 起订规则"""
+        """DETERSIVO 页顶栏「⋯」：历史记录 / 缺货找替代 / 起订规则"""
         from PySide6.QtWidgets import QMenu
         m = QMenu(self)
         for k in ("history", "search", "rules"):
@@ -3768,7 +3758,7 @@ class MainWindow(QMainWindow):
         self.top_set_btn.setToolTip(tr("比价开关、起订规则、供应商名称、门店间调货、检查用的订货周期和算法"))
         self.top_set_btn.clicked.connect(lambda: (self._ensure_all(), self.open_cmp_settings()))
         self.top_set_btn.hide()
-        # DETERSIVO 里面的几页（2026-11-16 用户：不跟总仓 / 门店采购排在一起）：比价结果 · ⋯（历史记录 / 缺失查找 / 起订规则）
+        # DETERSIVO 里面的几页（2026-11-16 用户：不跟总仓 / 门店采购排在一起）：比价结果 · ⋯（历史记录 / 缺货找替代 / 起订规则）
         self.top_deter_back = QPushButton("←  " + tr("本周采购"))
         self.top_deter_back.setMinimumHeight(36)
         self.top_deter_back.setCursor(Qt.PointingHandCursor)
@@ -3782,7 +3772,7 @@ class MainWindow(QMainWindow):
         self.top_deter_more = QPushButton("⋯")
         self.top_deter_more.setFixedSize(40, 36)
         self.top_deter_more.setCursor(Qt.PointingHandCursor)
-        self.top_deter_more.setToolTip(tr("历史记录 · 缺失查找 · 起订规则"))
+        self.top_deter_more.setToolTip(tr("历史记录 · 缺货找替代 · 起订规则"))
         self.top_deter_more.clicked.connect(self._deter_more_menu)
         for b in (self.top_deter_back, self.top_deter_res, self.top_deter_more):
             b.hide()
@@ -4171,14 +4161,14 @@ class MainWindow(QMainWindow):
             self.btn_folder.setIcon(icon("folder", T("text")))
             self.gauge.update()
         mods = {"result": ("_res_qss_page", "result_page"), "history": ("_hist_page", "history_page"),
-                "search": ("_miss_page", "missing_page"), "log": ("_log_page", "log_page")}
+                "search": ("_miss_page", "deter_replace_page"), "log": ("_log_page", "log_page")}
         if key in mods:
             pg = getattr(self, mods[key][0], None)
             if pg is not None:
                 from page_kit import set_qss
                 set_qss(pg, __import__(mods[key][1]).qss())
-        if key == "search" and hasattr(self, "_miss_items"):
-            __import__("missing_page")._render_list(self)
+        if key == "search":
+            __import__("deter_replace_page").restyle(self)
         if key == "log":
             self._render_log()
         if key == "result" and self.last_summary:
@@ -4963,59 +4953,9 @@ class MainWindow(QMainWindow):
             file_logger.warning(f"purge history failed: {e}")
             return 0
 
-    # ---------- 页面：缺失查找 ----------
+    # ---------- 页面：缺货找替代（2026-12-06 换掉旧的「缺失查找」） ----------
     def _page_missing(self):
-        """缺失查找（2026-11-16 重排）：页头（结果一句话）+ 右边 开始查找 · ⋯；卡片标题行放 搜索 · 匹配阈值 · 网络搜索"""
-        from page_kit import Hero, Card, button, more_menu
-        tip = tr("对没有供应商报价的商品，在供应商文件里按条码前缀和品名找可能的替代品。需要先完成一次订单处理。")
-        w, lay = self._page(tr("缺失查找"), tip)
-        hero = Hero(tr("缺失查找"), tr("还没有查找结果。"), tip=tip)
-        self.miss_status = hero.sub
-        self.btn_find = button(tr("开始查找"), self.run_missing, primary=True)
-        self.btn_web = button(tr("网络搜索选中行"), self.run_web, tip=tr("只搜表里选中的几行（网络搜索比较慢）"))
-        hold = QWidget(w)
-        hold.hide()
-        hero.setParent(hold)
-
-        p = Card(tr("没有报价的商品"))
-        self.miss_filter = QLineEdit()
-        self.miss_filter.setPlaceholderText(tr("筛选 EAN 或品名"))
-        self.miss_filter.setFixedWidth(220)
-        self.miss_filter.setClearButtonEnabled(True)
-        self.miss_filter.textChanged.connect(self._filter_missing)
-        p.add_head(self.miss_filter)
-        lt = QLabel(tr("匹配阈值") + "  ⓘ")
-        lt.setObjectName("Muted")
-        lt.setToolTip(tr("0 到 1，越大越严格"))
-        p.add_head(lt)
-        self.thr = QDoubleSpinBox()
-        self.thr.setFixedWidth(80)
-        self.thr.setRange(0.1, 1.0)
-        self.thr.setSingleStep(0.05)
-        self.thr.setValue(float(settings.get("match_threshold", 0.6)))
-        self.thr.setToolTip(tr("0 到 1，越大越严格"))
-        p.add_head(self.thr)
-        self.t_web = Toggle(tr("网络搜索"), settings.get("use_web", False))
-        self.t_web.setToolTip(tr("开始查找时同时上网搜（较慢）"))
-        p.add_head(self.t_web)
-        self.miss_table = make_table(["EAN", "ARTICOLO", tr("数量"), tr("综合匹配"), tr("品名匹配"), tr("网络搜索结果"),
-                                      tr("搜索时间"), tr("可能的替代品")], stretch_col=7, numeric_cols=(2, 3, 4))
-        self.miss_table.setMinimumHeight(460)
-        self.miss_table.setWordWrap(True)
-        from erp_widgets import RowSorter, HeaderFilter
-        self.miss_sorter = RowSorter(self.miss_table)
-        self.miss_hf = HeaderFilter(self.miss_table, apply=lambda: self._filter_missing(self.miss_filter.text()),
-                                    sorter=self.miss_sorter, base_hidden=lambda r: self._miss_base(r))
-        p.v.addWidget(self.miss_table, 1)
-        from erp_widgets import EmptyState
-        self.miss_empty = EmptyState("search", tr("还没有查找结果"), tip)
-        b = button(tr("开始查找"), self.run_missing, primary=True)
-        self.miss_empty.buttons.addWidget(b)
-        p.v.addWidget(self.miss_empty, 1)
-        self.miss_table.hide()
-        p.setParent(hold)
-        __import__("missing_page").build(self, lay, hold)
-        return w
+        return __import__("deter_replace_page").build(self)
 
     # ---------- 页面：起订量 ----------
     def _page_rules(self):
@@ -6882,7 +6822,7 @@ class MainWindow(QMainWindow):
             kind = "err"
         if s.get("missing"):
             msgs.insert(len(msgs) - (1 if lost else 0),
-                        tr("有 {0} 个商品没有采购，可以到「缺失查找」页找替代品。", s['missing']))
+                        tr("有 {0} 个商品没有采购，可以到「缺货找替代」页找替代商品。", s['missing']))
             kind = "warn" if kind == "ok" else kind
         if kind == "ok" and s.get("history_id") and not current:
             kind = "info"
@@ -7081,148 +7021,6 @@ class MainWindow(QMainWindow):
             settings["rules"].pop(i)
             self._rule_sel = min(i, len(settings["rules"]) - 1) if settings["rules"] else None
             self._save_rules(tr("已删除规则"))
-
-    # ---------- 缺失查找 ----------
-    def run_missing(self):
-        root_path = self.folder_edit.text().strip()
-        dist = os.path.join(root_path, DISTRIBUTUIRE_FOLDER)
-        if not root_path or not os.path.isdir(dist):
-            QMessageBox.information(self, tr("缺失查找"), tr("先完成一次比价（DETERSIVO采购页点「开始」）。"))
-            return
-        if not os.path.exists(os.path.join(dist, "缺失报告.xlsx")):
-            QMessageBox.information(self, tr("缺失查找"), tr("还没有缺失报告。先完成一次订单处理，再来查找。"))
-            return
-        thr, use_web = self.thr.value(), self.t_web.isChecked()
-        settings.update(match_threshold=thr, use_web=use_web)
-        save_settings(settings)
-        self.btn_find.setEnabled(False)
-        self.btn_find.setText(tr("查找中…"))
-        self.miss_status.setText(tr("正在查找，网络搜索会比较慢…") if use_web else tr("正在查找…"))
-
-        def work():
-            try:
-                self.log(tr("开始缺失查找（阈值 {0:.2f}，网络搜索{1}）", thr, tr("开") if use_web else tr("关")))
-                results, error = find_missing_items(dist, thr, use_web, self.log)
-                self.bridge.missing_done.emit(results, error, use_web)
-            except Exception as e:
-                self.log(tr("❌ 查找失败：{0}", e))
-                self.bridge.missing_done.emit(None, str(e), use_web)
-
-        __import__("erp_widgets").run_excel_job(work)      # 用 Excel 的活排进同一条线程（一批门店比价不再卡死）
-
-    def _on_missing_done(self, results, error, use_web):
-        self.btn_find.setEnabled(True)
-        self.btn_find.setText(tr("开始查找"))
-        if error:
-            self.miss_status.setText(tr(error))
-            return
-        if not results:
-            self.miss_status.setText(tr("没有缺失的商品。"))
-            __import__("missing_page").render(self, [])
-            return
-        t = self.miss_table
-        t.setUpdatesEnabled(False)            # 几百上千行：填完再一次画出来
-        QTimer.singleShot(0, lambda: t.setUpdatesEnabled(True))     # 万一中途出错也会恢复
-        t.setRowCount(len(results))
-        t.show()
-        self.miss_empty.hide()
-        found = web_found = 0
-        for i, (ean, art, count, matches, web_source, web_art, st) in enumerate(results):
-            if not matches:
-                table_set_row(t, i, [ean, art, count or "", "", "", web_art or "", st or "", tr("没有找到")],
-                              color=T("muted"))
-            else:
-                bt, be, ba, bs, bas, bwa = matches[0]
-                found += 1
-                web_info = bwa or web_art or ""
-                if web_source:
-                    web_found += 1
-                table_set_row(t, i, [ean, art, count or "", f"{bt:.0%}", f"{bas:.0%}", web_info, st or "",
-                                     f"{ba}　EAN {be}　{bs}"])
-                t.item(i, 7).setToolTip(tr("EAN: {0}\nARTICOLO: {1}\n供应商: {2}", be, ba, bs) +
-                                        (tr("\n来源: {0}", web_source) if web_source and "http" in str(web_source) else ""))
-        t.setUpdatesEnabled(True)
-        msg = tr("{0} 个缺失商品，本地找到可能的替代品 {1} 个", len(results), found)
-        if use_web and web_found:
-            msg += tr("，网络找到 {0} 个", web_found)
-        self.miss_status.setText(msg + "。")
-        self.log(tr("✔ 缺失查找完成：{0}", msg))
-        self.miss_sorter.apply()
-        self._filter_missing(self.miss_filter.text())
-        __import__("missing_page").render(self, results)
-        self.go_page("search")
-
-    def _miss_base(self, r):
-        text = self.miss_filter.text().strip().lower()
-        t = self.miss_table
-        row_text = " ".join((t.item(r, c).text() if t.item(r, c) else "") for c in (0, 1, 7)).lower()
-        return bool(text) and text not in row_text
-
-    def _filter_missing(self, text):
-        t = self.miss_table
-        hf = getattr(self, "miss_hf", None)
-        from erp_widgets import frozen
-        with frozen(t):
-            for r in range(t.rowCount()):
-                t.setRowHidden(r, self._miss_base(r) or (hf is not None and not hf.accepts(r)))
-
-    def run_web(self):
-        from matcher import search_web_ean
-        cur = __import__("missing_page").selected(self)
-        if not cur:
-            QMessageBox.information(self, tr("网络搜索"), tr("先在左边选一个商品。"))
-            return
-        ean, art = cur
-        self.btn_web.setEnabled(False)
-        self.btn_web.setText(tr("搜索中…"))
-
-        def work():
-            try:
-                self.log(tr("网络搜索 EAN {0}：{1}", ean, art))
-                res = search_web_ean(ean, art, self.log)
-            except Exception as e:
-                self.log(tr("❌ 搜索失败：{0}", e))
-                res = (None, str(e), None)
-            self.bridge.web_done.emit((ean, res))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _on_web_done(self, payload):
-        ean, (result, source, st) = payload
-        self.btn_web.setEnabled(True)
-        self.btn_web.setText(tr("网络搜索这个商品"))
-        if result:
-            QMessageBox.information(self, tr("网络搜索"), tr("EAN {0}\n\n{1}\n\n来源：{2}", ean, result, source))
-        else:
-            QMessageBox.information(self, tr("网络搜索"), tr("没有找到 EAN {0} 的信息。{1}", ean, source or ''))
-
-    def export_missing(self):
-        t = self.miss_table
-        if t.rowCount() == 0:
-            QMessageBox.information(self, tr("导出"), tr("还没有查找结果。"))
-            return
-        path, _ = QFileDialog.getSaveFileName(self, tr("导出缺失查找结果"),
-                                              tr("缺失查找结果_{0:%Y%m%d_%H%M%S}.xlsx", datetime.now()), tr("Excel 文件 (*.xlsx)"))
-        if not path:
-            return
-        try:
-            from openpyxl import Workbook
-            wb = Workbook()
-            ws = wb.active
-            ws.title = tr("缺失查找结果")
-            from erp_widgets import header_text
-            ws.append([header_text(t, c) for c in range(t.columnCount())])
-            for r in range(t.rowCount()):
-                ws.append([tr(t.item(r, c).text()) if t.item(r, c) else "" for c in range(t.columnCount())])
-            for col in ws.columns:
-                width = max((len(str(c.value)) for c in col if c.value), default=8)
-                ws.column_dimensions[col[0].column_letter].width = min(width + 2, 60)
-            wb.save(path)
-            self.log(tr("✔ 已导出：{0}", path))
-            from erp_widgets import open_file                  # 导出完直接打开（2026-11-07 用户）
-            open_file(self, path, tr("导出"))
-        except Exception as e:
-            QMessageBox.critical(self, tr("导出"), tr("导出失败：{0}", e))
 
     def closeEvent(self, e):
         if self.running and QMessageBox.question(
