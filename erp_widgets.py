@@ -3076,8 +3076,11 @@ class TableSortFilter(QObject):
 
     # ---- 排序 / 筛选 ----
     def _clicked(self, c):
-        if self.sort_col == c:
-            self.sort_desc = not self.sort_desc
+        """点表头：升序 → 降序 → 原来的顺序（2026-12-06 用户：检查清单怎么变回按门店清单的顺序）"""
+        if self.sort_col == c and self.sort_desc:
+            self.sort_col, self.sort_desc = None, False
+        elif self.sort_col == c:
+            self.sort_desc = True
         else:
             self.sort_col, self.sort_desc = c, False
         self.render()
@@ -3279,6 +3282,9 @@ class TableSortFilter(QObject):
         m = QMenu(self.t)
         a_up = m.addAction(tr("升序排序"))
         a_down = m.addAction(tr("降序排序"))
+        a_orig = m.addAction(tr("原来的顺序"))
+        a_orig.setToolTip(tr("不排序：照数据原来的顺序（检查清单 = 门店清单的顺序）"))
+        a_orig.setEnabled(self.sort_col is not None)
         m.addSeparator()
         box = QWidget()
         bv = QVBoxLayout(box)
@@ -3362,6 +3368,8 @@ class TableSortFilter(QObject):
             self.set_sort(c, False)
         elif got == a_down:
             self.set_sort(c, True)
+        elif got == a_orig:
+            self.set_sort(None)
         elif got == a_clear:
             self.filters.pop(c, None)
             self.render()
