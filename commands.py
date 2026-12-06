@@ -402,7 +402,8 @@ def apply_quotes(settings, rows, price_dir, log, files=False):
     best = PC.best_quotes(files)
     # 同一个商品几个条码：报价里没有这个条码、有同一商品的另一个 → 也算有报价（比价时按那个条码订，2026-12-01）
     eans = [str(x.get("ean") or "").strip() for x in rows]
-    lack = [e for e in eans if e and e not in best]
+    bare = {str(k).lstrip("0") for k in best}
+    lack = [e for e in eans if e and e not in best and e.lstrip("0") not in bare]      # 前面多几个 0 的不算没有
     via = {}
     if lack:
         import service as SV

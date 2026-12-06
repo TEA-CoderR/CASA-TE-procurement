@@ -263,8 +263,18 @@ def apply_quotes(rows, quotes):
     返回改了几行
     """
     n = 0
+    bare = None
     for x in rows:
-        q = quotes.get(str(x.get("ean") or "").strip())
+        e = str(x.get("ean") or "").strip()
+        q = quotes.get(e)
+        if not q and e:
+            # 门店清单 / 数据库的条码前面多了 0（0810170060021），报价里没有（810170060021）：比价本来就按去掉前面 0 的对，
+            # 检查清单也要这样对，不然算成「几家都没报价」（2026-12-06 用户：FISSAN、GOURMET 十几个其实有报价）
+            if bare is None:
+                bare = {}
+                for k, v in quotes.items():
+                    bare.setdefault(str(k).lstrip("0"), v)
+            q = bare.get(e.lstrip("0"))
         if not q:
             continue
         x["db_pack"], x["db_price"] = x.get("pack"), x.get("price")
