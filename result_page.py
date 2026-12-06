@@ -680,8 +680,11 @@ def fill(win, s):
     oe = win.order_edits_for(s) if current and hasattr(win, "order_edits_for") else []
     if oe:                                        # 订单文件和程序对不上（2026-11-22：人手改了 / 以前比价留下的）
         n_old = sum(1 for e in oe if e.get("kind") == "stale")
-        sub = tr("人手改 {0} 行", len(oe) - n_old) + (tr(" · 以前留下的 {0} 行（会重复订货）", n_old) if n_old else "")
-        rows.append((str(len(oe)), tr("订单文件和程序对不上"), sub, "err" if n_old else "warn", win.open_order_edits))
+        n_dup = sum(1 for e in oe if e.get("kind") == "dup")
+        sub = tr("人手改 {0} 行", len(oe) - n_old - n_dup) + (tr(" · 以前留下的 {0} 行（会重复订货）", n_old) if n_old else "") \
+            + (tr(" · 同一条码多行 {0} 个（订单文件只写一行）", n_dup) if n_dup else "")
+        rows.append((str(len(oe)), tr("订单文件和程序对不上"), sub, "err" if n_old or n_dup else "warn",
+                     win.open_order_edits))
     if miss:
         rows.append((str(miss), tr("{0} 个商品没有报价", miss), tr("哪家批发商都没有 → 找替代商品"), "warn",
                      lambda: (win.go_page("search"))))

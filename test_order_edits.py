@@ -19,7 +19,7 @@ def _quote(path, rows):
     wb.save(path)
 
 
-def _setup(tmp_path, monkeypatch):
+def _setup(tmp_path, monkeypatch, dup=False):
     import reorder_service as RS
     import service
     from config import SUPPLIER_RESULT_COL
@@ -36,16 +36,23 @@ def _setup(tmp_path, monkeypatch):
     ws = wb.active
     ws.append(RS.ORDER_HEADERS)
     ws.append(["8000000000011", "SAPONE", 2, None, "1", 6, "S.CONCORDIO"])
+    if dup:                                            # 同一个条码第二行（门店清单两个编号是同一个商品）
+        ws.append(["8000000000011", "SAPONE BIS", 1, None, "1", 6, "S.CONCORDIO"])
     ws.cell(1, 31).value = "MEGA.xlsx"
     ws.cell(2, SUPPLIER_RESULT_COL).value = "MEGA.xlsx"
+    if dup:
+        ws.cell(3, SUPPLIER_RESULT_COL).value = "MEGA.xlsx"
     wb.save(main)
     dist = root / "distribuire"
     _quote(dist / "MEGA.xlsx", [["8000000000011", "SAPONE", 6, 1.0, 2],
                                 ["8000000000028", "DETERSIVO", 4, 2.0, None],
                                 ["8000000000035", "VECCHIO", 12, 0.5, 1],        # 以前比价留下的
                                 [None, "TANICA OLIO LT.5", 16, 1.9, None]])      # 没条码（MEGA 有的商品是这样）
-    row = service._price_row(2, 2, {"MEGA.xlsx": 1.0}, {"MEGA.xlsx": 6}, "8000000000011", "SAPONE")
-    data = {"state": {"rows": [row], "rules": [], "baseline": {2: "MEGA.xlsx"}, "assignment": {2: "MEGA.xlsx"},
+    rows = [service._price_row(2, 2, {"MEGA.xlsx": 1.0}, {"MEGA.xlsx": 6}, "8000000000011", "SAPONE")]
+    if dup:
+        rows.append(service._price_row(3, 1, {"MEGA.xlsx": 1.0}, {"MEGA.xlsx": 6}, "8000000000011", "SAPONE BIS"))
+    asg = {r["row"]: "MEGA.xlsx" for r in rows}
+    data = {"state": {"rows": rows, "rules": [], "baseline": dict(asg), "assignment": asg,
                       "sources": {}, "ordine_file": str(main), "distribuire_path": str(dist),
                       "labels": {"MEGA.xlsx": "MEGA CASH"}},
             "suppliers": [{"name": "MEGA.xlsx", "colli": 2, "amount": 12, "rows": 1}]}
@@ -229,3 +236,28 @@ def test_compare_and_rewrite_with_other_barcode_of_same_product(tmp_path, monkey
     w = load_workbook(root / "distribuire" / "MEGA.xlsx").active
     assert [w.cell(r, 5).value for r in (2, 3)] == [3, 1]
     assert OE.find(out, check_all=True) == []
+
+
+def test_same_barcode_in_two_rows_blocks_send_until_merged(tmp_path, monkeypatch):
+    """主订单里同一个条码两行都分给 MEGA（2 + 1 箱），订单文件只写得下一行（2026-12-06 MARLIA PETRILLO 少了 1 箱）。
+    这里的订单文件是 2 箱（报价文件原来的数量），程序里两行合计 3 箱"""
+    import pytest
+    import commands as CMD
+    data, root, order = _setup(tmp_path, monkeypatch, dup=True)
+    assert set(OE.dup_rows(data["state"], "MEGA.xlsx")) == {"8000000000011"}
+    got = {e["key"]: e for e in OE.find(data)}                   # 订单文件没动过也要列出来
+    d = got["8000000000011"]
+    assert d["kind"] == "dup" and d["old"] == 3 and d["new"] == 2 and d["dup_rows"] == [2, 3] and d["row"] == 3
+    with pytest.raises(RuntimeError) as e:
+        CMD._check_attachments([(str(order), "Ordine.xlsx")])
+    assert "2 行" in str(e.value) and "SAPONE" in str(e.value)
+    _edit(order, {2: 3})                                         # 要订合计的 3 箱：先在订单文件里改好，再同步
+    es = [x for x in OE.find(data, check_all=True) if x["kind"] in ("dup", "stale")]
+    assert {x["kind"] for x in es} == {"dup", "stale"}
+    out, _n = OE.apply(data, es, lambda *a: None)
+    q = {r["row"]: r["qty"] for r in out["state"]["rows"]}
+    assert q[2] == 0 and q[3] == 3                               # 合并成一行，箱数照订单文件
+    assert OE.dup_rows(out["state"], "MEGA.xlsx") == {}
+    assert OE.find(out, check_all=True) == []
+    CMD._check_attachments([(str(order), "Ordine.xlsx")])        # 合并以后能发
+    assert load_workbook(order).active.cell(2, 5).value == 3

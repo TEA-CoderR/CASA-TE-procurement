@@ -297,12 +297,35 @@ def expected(st, f):
     return want
 
 
+def dup_rows(st, f):
+    """
+    主订单里同一个条码有好几行都分给供应商 f、而且都有数量 → {条码: [(行号, 品名, 箱数)…]}。
+    回写订单文件时同一个条码只能写一行（取最后一行），前面几行的数量就没了
+    （2026-12-06 MARLIA PETRILLO：两行各 1 箱，订单文件只写了 1 箱，发前核对没发现）
+    """
+    import service as SV
+    asg = st.get("assignment") or {}
+    by = {}
+    for r in st.get("rows") or []:
+        if asg.get(r["row"]) != f or not r.get("ean"):
+            continue
+        try:
+            q = float(SV._order_qty(r, f) or 0)
+        except (TypeError, ValueError):
+            q = 0.0
+        if q > 0:
+            by.setdefault(r["ean"], []).append((r["row"], r.get("articolo") or "", q))
+    return {k: v for k, v in by.items() if len(v) > 1}
+
+
 def find(data, log=None, check_all=False, paths=None, strict=False):
     """
     订单文件和程序对不上的行：[{kind, file 供应商文件, supplier 名称, path 订单文件, key, ean, desc,
     old 程序里的箱数, new 订单文件里的箱数, pack, price, row 主订单行号 或 None}]
       kind "manual"：订单文件被人手改过（和程序的工作副本不一样）→ 同步 = 照订单文件写进程序
       kind "stale" ：工作副本里本来就有、程序这次没分给这家（以前比价留下的数量，发出去会重复订货）→ 同步 = 清掉
+      kind "dup"   ：主订单里同一个条码有好几行分给这家，订单文件只能写一行（old = 几行合计，new = 订单文件里的，
+                     dup_rows = 主订单行号）→ 同步 = 合并成一行（照订单文件的箱数，其他几行改成 0）
     生成后没存过的订单文件不读（快）；check_all = 全部都读；check_all="old" = 以前生成的（没有记录）全部读
     （那时候还会留下以前比价的数量，要找出来）
     """
@@ -317,7 +340,9 @@ def find(data, log=None, check_all=False, paths=None, strict=False):
     for f, name, path, rec in files_of(data):
         if want_paths is not None and os.path.normcase(os.path.abspath(path)) not in want_paths:
             continue
-        if not (check_all is True or (check_all == "old" and rec is None)) and not _changed_since(path, rec, smt):
+        dups = dup_rows(st, f)                             # 同一条码好几行：订单文件没动过也要列出来
+        if not dups and not (check_all is True or (check_all == "old" and rec is None)) \
+                and not _changed_since(path, rec, smt):
             continue
         try:
             _l1, a = read_boxes(SV._supplier_work_path(os.path.join(dist, f)))
@@ -334,7 +359,9 @@ def find(data, log=None, check_all=False, paths=None, strict=False):
         for k in sorted(set(a) | set(b) | set(exp), key=lambda k: ((b.get(k) or a.get(k) or {"row": 10 ** 9})["row"], k)):
             x, y = a.get(k), b.get(k)
             work, new, want = (x or {}).get("box", 0.0), (y or {}).get("box", 0.0), exp.get(k, 0.0)
-            if abs(work - new) > 1e-9:
+            if k in dups:                                  # 同一条码好几行：不管别的，先要合并
+                kind, old = "dup", sum(q for _r, _n, q in dups[k])
+            elif abs(work - new) > 1e-9:
                 kind, old = "manual", work
             elif abs(new - want) > 1e-9:
                 kind, old = "stale", want
@@ -348,6 +375,9 @@ def find(data, log=None, check_all=False, paths=None, strict=False):
                 hit = [r for r in rows if r.get("ean") == e["ean"] and asg.get(r["row"]) == f]
                 if hit:
                     e["row"] = hit[-1]["row"]
+            if kind == "dup":
+                e["dup_rows"] = [r for r, _n, _q in dups[k]]
+                e["row"] = e["dup_rows"][-1]
             out.append(e)
     return out
 
@@ -401,6 +431,14 @@ def plan(data, edits, store=None):
     manual = {f: dict(v) for f, v in (st.get("manual") or {}).items()}
     qty, new_rows = {}, []
     for e in edits:
+        if e.get("kind") == "dup":                   # 同一条码好几行：最后一行 = 订单文件的箱数，其他几行改成 0
+            f, n = e["file"], float(e["new"] or 0)
+            rs = [x for x in e.get("dup_rows") or [] if x in by_row]
+            for x in rs[:-1]:
+                qty[x] = 0.0
+            if rs:
+                qty[rs[-1]] = qty_for(by_row[rs[-1]], f, n)
+            continue
         if e.get("kind", "manual") != "manual":
             continue
         f, n = e["file"], float(e["new"] or 0)
@@ -438,7 +476,8 @@ def apply(data, edits, log, progress=None, store=None):
     log("\n" + "=" * 50)
     log(tr("[同步订单文件] {0} 行箱数和程序不一样", len(edits)))
     for e in edits:
-        how = tr("人手改") if e.get("kind", "manual") == "manual" else tr("以前留下的，清掉")
+        kind = e.get("kind", "manual")
+        how = tr("人手改") if kind == "manual" else tr("同一条码多行，合并成一行") if kind == "dup" else tr("以前留下的，清掉")
         log(tr("  {0} · {1}：{2:g} → {3:g} 箱（{4}）", e["supplier"], e["desc"] or e["ean"], e["old"], e["new"], how))
     st["manual"] = manual
     sources = dict(st.get("sources") or {})
@@ -453,7 +492,8 @@ def send_check(paths, log=None):
     """
     发订单邮件之前最后一道检查（2026-11-22：发出去的单里多了以前比价留下的 93 行、€2,889）：
     附件是 DETERSIVO 比价结果的订单文件（…\\门店\\Ordini\\…）→ 每一行都要和程序这次的分配对得上。
-    返回 [对不上的行]（kind stale = 程序没分给这家的数量；manual = 人手改的）；不是比价订单文件的附件不管
+    返回 [对不上的行]（kind stale = 程序没分给这家的数量；dup = 同一条码好几行、订单文件只写了一行；
+    manual = 人手改的）；不是比价订单文件的附件不管
     """
     import service as SV
     by_store = {}
