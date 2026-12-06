@@ -23,6 +23,7 @@ import os
 import re
 import secrets
 import time
+import sys
 from datetime import date, datetime
 
 MAX_ROWS = 500
@@ -564,7 +565,8 @@ def _apply_deter(ctx, kind, a):
     return MD.apply(ctx, kind, a)
 
 
-EXTRA_KINDS = {"agent": _apply_agent, "deter_confirm": _apply_deter, "deter_compare": _apply_deter, "deter_send": _apply_deter}
+EXTRA_KINDS = {"agent": _apply_agent, "deter_confirm": _apply_deter, "deter_compare": _apply_deter, "deter_send": _apply_deter,
+               "deter_rule_add": _apply_deter, "deter_rule_remove": _apply_deter}
 AGENT_WRITE = ("store_generate_orders", "order_mail_send")      # orders_update / mail_apply 已经有 MCP 自己的 *_prepare
 
 
@@ -618,6 +620,11 @@ def build_tools():
              _obj({"path": {"type": "string"}, "sheet": {"type": "string"}, "rows": {"type": "integer"},
                    "start_row": {"type": "integer"}}, ["path"]), excel_peek),
     ]
+    try:
+        import mcp_bridge
+        tools += mcp_bridge.tools()
+    except Exception as e:                      # noqa: BLE001
+        print(f"mcp_bridge 没加载：{e}", file=sys.stderr)
     try:
         import agent_tools as AT
         for t in AT.build_tools():

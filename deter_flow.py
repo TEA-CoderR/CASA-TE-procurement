@@ -252,6 +252,41 @@ def big_lines(rows, moves=None):
     return sorted(out, key=lambda t: -t[1])
 
 
+def ai_review(rows, moves=None, rules=(), review_cfg=None, today=None):
+    """
+    AI 一起采购（2026-12-05 用户：「每次让你采购、我再去改你的处理结果这么复杂，就没有意义了」）：
+    只把要人看的行（big_lines：单行 ≥ €1,000 / 订完够卖一年以上）+ 用户规则管到的行挑出来，每行给建议箱数和一句理由
+    （先按用户教过的规则 deter_rules，再按程序判断）。→ [{"x": 行, "amount", "days", "boxes", "reason", "by",
+    "new_amount", "new_days"}]，金额大的在前
+    """
+    import deter_rules as DR
+    mi, mo = move_maps(moves)
+    seen, out = set(), []
+    cands = [(x, a, v) for x, a, v in big_lines(rows, moves)]
+    for x in rows:
+        if id(x) in {id(c[0]) for c in cands}:
+            continue
+        r, _n = DR.rule_for(list(rules), x, today)
+        if r and (x.get("fbox") or x.get("lbox")):
+            cands.append((x, line_amount(x, mi), arrive_days(x, mi, mo)))
+    for x, a, v in cands:
+        if id(x) in seen:
+            continue
+        seen.add(id(x))
+        p = DR.propose(x, a, v, list(rules), today, review_cfg)
+        cur = int(x.get("fbox") or 0)
+        b = p["boxes"]
+        if b == cur:
+            na, nv = a, v
+        else:
+            pk = CR._pk(x)
+            unit = (a / (cur * pk)) if cur and pk else float(x.get("price") or 0)
+            na = unit * b * pk
+            nv = _cover(x, b * pk + float(x.get("transit_pcs") or 0))
+        out.append(dict(p, x=x, amount=a, days=v, new_amount=na, new_days=nv))
+    return sorted(out, key=lambda t: -t["amount"])
+
+
 def set_boxes(rows, store, code, boxes):
     """改一行的确定箱数（只改内存里的检查结果）→ (这一行, 原来几箱)"""
     hit = [x for x in rows if x.get("store") == int(store) and str(x.get("code")) == str(code)]
@@ -407,7 +442,11 @@ def summarize(d, store_root=None):
            for x in d.get("big_lines") or []]
     miss = d.get("missing_items") or []
     return {"门店": os.path.basename(store_root) if store_root else None, "文件夹": store_root,
-            "方案": d.get("scenario"), "合计金额": round(float(d.get("final_cost") or sum(s["金额"] for s in sups) or 0), 2),
+            "方案": d.get("scenario"),
+            # 合计 = 各供应商订单文件的金额（凑成批发商整箱以后，和窗口第 ④ 步一样）；凑整箱前按主订单箱数算的另列（2026-12-06 两个数对不上）
+            "合计金额": round(sum(s["金额"] for s in sups) or float(d.get("final_cost") or 0), 2),
+            "凑成批发商整箱前的金额": round(float(d.get("final_cost") or 0), 2),
+            "没达起订量的供应商（送不了货，不能发）": [r["供应商"] for r in rules if r.get("结果") == "未达标"] or None,
             "只按最低价的金额": round(float(d.get("baseline_cost") or 0), 2),
             "各供应商": sups, "起订量": rules, "起订量提醒": mo.get("warning"),
             "金额异常的商品（发前一定核对）": big, "缺失（几家都没报价）": d.get("missing"),
@@ -509,6 +548,7 @@ def ui_prepare(settings, sandbox, real_cred_path=None, day=None):
     ui = os.path.join(root, "_演练窗口")
     os.makedirs(ui, exist_ok=True)
     s = test_settings(settings, sandbox)
+    s["_real_wholesale_root"] = real_root(settings)          # 演练窗口连 MCP 时：采购规则、报价读真的工作文件夹
     s["wholesale_root"] = root
     stores = {}
     day_dir = R.batch_folder(root, day)

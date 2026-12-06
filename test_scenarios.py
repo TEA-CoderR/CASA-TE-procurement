@@ -156,3 +156,26 @@ def test_missing_items_carry_supplier_and_unit():
     m = SC.missing_items(rows, {}, ())
     assert m[0]["sup_code"] == "AM1" and m[0]["sup_name"] == "WOLSEN" and m[0]["unit"] == "colli"
     assert "sup_code" not in m[1] and m[1]["unit"] == "pcs"
+
+
+def test_no_unmet_supplier_in_recommended_plan():
+    """2026-12-06 用户：比价分配里不能有没达起订量的供应商（直送门店，送不了货）→ 自动再排除它重算，推荐没有没达标的方案"""
+    rules = [dict(target=MEGA, name="MEGA", min_colli=0, min_amount=1000, mode="all", allow_drop=False,
+                  manual_extra=0, drop_extra=0)]
+    defs = [{"name": "全部供应商", "exclude": []}, {"name": "排除 NEW GRIECO", "exclude": ["grieco"]}]
+    res = SC.compute_scenarios(ROWS, H, rules, defs)
+    assert all(SC.unmet(r) for r in res[:2])                  # 设好的两个方案 MEGA 都没达标
+    extra = [r for r in res if r.get("auto")]
+    assert extra and MEGA in extra[0]["excluded"] and not SC.unmet(extra[0])
+    assert "没达起订量" in extra[0]["name"]
+    i = SC.recommend(res)
+    assert res[i].get("auto") and not SC.unmet(res[i])
+    assert [c.get("auto") for c in SC.compact(res, i)][-1] is True
+
+
+def test_plan_without_unmet_preferred_even_if_dearer():
+    rules = [dict(target=MEGA, name="MEGA", min_colli=0, min_amount=1000, mode="all", allow_drop=False,
+                  manual_extra=0, drop_extra=0)]
+    res = SC.compute_scenarios(ROWS, H, rules, SC.DEFAULT_SCENARIOS)
+    assert not any(r.get("auto") for r in res)                # 「排除 MEGA」本来就没有没达标的：不用再加
+    assert res[SC.recommend(res)]["name"] == "排除 MEGA"

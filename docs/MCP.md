@@ -45,9 +45,24 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
 - **演练**：`deter_test_start`（可 `stores`、`lists_from`）把门店清单、扣减文件、订单跟踪（修改记录 + 供应商通讯录）复制到程序文件夹 `mcp_sandbox\DETERSIVO_时间`，
   之后每一步直接在副本上做；报价 / Griglia / 数据库读真的（只读）；`settings["_dry_run"]`：不写扫码枪平台、不存历史；**所有发信都挡住**
   （`deter_send_prepare` 只显示会发什么、`order_mail_send_prepare` 报错）。演练期间所有工具看到的订单跟踪都是副本。`deter_test_stop` 换回正式。
+- `deter_test_ui`：另开一个程序窗口看演练（标题【演练窗口 · 副本数据 · 不会发信】；设置、比价历史、Griglia 都指向副本，见 `deter_flow.ui_prepare`）。
+- **AI 一起审核 + 用户教的规则**（2026-12-05 用户：「前期需要我跟你一起采购，告诉你要注意哪些问题…起订量是每个供应商每家店单独算的」）：
+  `deter_rules`（看规则）→ 检查完 `deter_review`（只挑单行 ≥ €1,000 / 订完够卖一年以上 / 规则管到的行，每行给建议箱数 + 一句理由，先按规则再按程序判断）
+  → 用户只说哪几行不对 → `deter_review_apply`（accept / overrides）。用户纠正时说出的规律 `deter_rule_add`（两步）记进
+  真 DETERSIVO 工作文件夹 `_AI采购规则.json`（同步文件夹，几台电脑共用；演练也写这一份），`deter_rule_remove` 删。规则：`deter_rules.py`。
 - 采购助手里会改数据的另两个也接进来了（两步）：`store_generate_orders_prepare`（总仓 / 门店采购生成订单）、`order_mail_send_prepare`（发订单邮件）。
 - 还没接的（以后照 CLAUDE.md「每个新功能都要同时接进 MCP」补）：Griglia 编辑 / 替代商品、门店申请、扫码枪、预约平台、SELLOUT、BMS 分货的修改、订单文件改动同步、邮件核对之外的邮箱操作、设置修改。
 - 界面里的 `order_check.confirm` 还是自己那份写法（和 `deter_flow.write_batch` 一样）；以后界面改调 deter_flow。MCP 正式模式不写 settings.json（`wholesale_batch`、审核记录不存），界面「批发商比价」按文件夹认最新结果。
+
+## 第 4 期：程序窗口和 MCP 连在一起（2026-12-06 用户：「我们不能一起调用同一个程序窗口？」）
+- 采购程序打开时起一个本机小服务（`mcp_bridge.Bridge`：127.0.0.1 随机端口 + 口令，登记在 `%LOCALAPPDATA%\CASATE_mcp\<进程号>.json`；
+  设置 `mcp_bridge: false` 可关）。MCP 服务（`mcp_server.Server.call_tool`）找到活着的窗口就把工具调用转给窗口执行，窗口没开 / 没回答才自己做。
+- 窗口里执行时 `ctx["live"]`（`mcp_bridge.Live`）：检查结果就是窗口第 ② 步那张表（用户在窗口里改的 AI 读得到）；改箱数后窗口表格马上重画、
+  日志写「[AI] …」；`deter_check` = 窗口里点「开始」；`deter_confirm` = 窗口里点「确认，开始比价」（金额异常弹窗要用户在窗口里点，确认后窗口自己比价）；
+  `deter_compare` = 窗口 `run_batch`；`window_show`（step / store / code）把窗口切到某一步、某家店、选中某个商品。
+- `window_status` / `window_use`（auto 正式优先 · real · test · none）、`deter_test_*` 一律在 MCP 服务里做；`deter_test_ui` 打开演练窗口后自动改连演练窗口
+  （演练窗口的 ctx 当演练：只改副本、不发信；规则和报价读真的工作文件夹 `_real_wholesale_root`）。
+- 测试 test_mcp_bridge.py。
 
 ## 代码
 - `mcp_server.py`：JSON-RPC 2.0 一行一条（MCP stdio），initialize / tools/list / tools/call / ping；stdout 只写协议，别的 print 都改到 stderr。
