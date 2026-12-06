@@ -121,3 +121,43 @@ def test_mcp_tools_listed_and_prepare_needs_ticket(tmp_path, monkeypatch):
     i = next(d["序号"] for d in out["明细"] if d["条码"] == "8007777000019")
     t = MD.deter_replace_prepare(ctx, {"picks": [{"index": i}]})
     assert t["确认号"] and "只记替代记录" in t["明细"][0]["怎么登记"]
+
+
+def test_size_check_only_clear_replacements():
+    """2026-12-06 用户：只要非常明确的，400 g 换 2000 g 完全不行，规格出入不要太大"""
+    ok = [("SVELTO PIATTI PUMP 450ML LIMONE VERDE", "SVELTO PIATTI PUMP MENTA ML.450"),
+          ("COCCOLINO AMMORBIDENTE 40 LAV", "COCCOLINO AMMORBIDENTE 50LAV"),
+          ("SVELTO PIATTI LIMONE 980 ML", "SVELTO PIATTI LIMONE 1000 ML"),
+          ("JUST FOR MEN BARBA&BAFFI NERO", "JUST FOR MEN BARBA&BAFFI NERO"),
+          ("MASCHERA ELVIVE 300 COLORVIVE", "ELVIVE MASCHERA COLORVIVE ML.300"),
+          ("DIXAN DISCS 21 LAV.4IN1 CLASSICO", "DIXAN DISCS X 21 CLASSICO"),
+          ("SVELTO 980 ML X 3", "SVELTO 1000 ML X 3")]
+    bad = [("SIMBA CROCCANTINI GATTO MANZO 400", "SIMBA GATTO CROCC.MANZO GR.2000"),
+           ("SOFT MORBIDO 2750 ML PASSIONE", "SOFT MORBIDO CONC 2LT 95L PASSION"),
+           ("FINISH GEL POWER 90 LAV. 3X600ML EG", "FINISH GEL POWER 600ML LIMONE"),
+           ("FINISH GEL POWER 90 LAV.ML 600X3PZ.REG", "FINISH GEL POWER 600ML LIMONE"),
+           ("SALVIETTE MILLEUSI 80PZ", "CLENDY SALVIETTE X 15 MILLEUSI"),
+           ("SUPERFIVE CATTURACOLORE X 10", "SUPERFIVE CATTURACOLORE X 100"),
+           ("DASH PODS LAVANDA PZ.44", "DASH PODS LAVANDA PZ.30"),
+           ("ACE WC GEL DISINCROSTANTE 2*700ML", "ACE WC GEL 750ML DISINCROSTANTE"),
+           ("FINISH ULTIMATE 34 CAPS", "FINISH ULTIMATE 25 CAPS")]
+    assert all(GR.size_check(a, b)[0] for a, b in ok), [(a, b) for a, b in ok if not GR.size_check(a, b)[0]]
+    assert not any(GR.size_check(a, b)[0] for a, b in bad), [(a, b) for a, b in bad if GR.size_check(a, b)[0]]
+
+
+def test_verdict_needs_size_and_prefers_clear_candidate():
+    c_big = {"ean": "1", "name": "SIMBA GATTO CROCC.MANZO GR.2000", "score": 0.95}
+    c_ok = {"ean": "2", "name": "SIMBA GATTO CROCC.MANZO GR.400", "score": 0.85}
+    r = {"old": {"name": "SIMBA CROCCANTINI GATTO MANZO 400 GR"}, "cands": [c_big]}
+    assert DR.verdict(r) == DR.LOOK
+    r["cands"] = [c_ok]
+    assert DR.verdict(r) == DR.OK
+
+
+def test_sure_needs_same_brand_and_same_code():
+    c = lambda n: {"name": n, "score": 0.9}
+    assert DR.sure("EXCELLENCE 4.54 CAST.MOG.RAMAT", c("EXCELLENCE 4.54 CAST MOG RAMATO"))
+    assert not DR.sure("BELLE COLOR 001 BIONDO CHIARO", c("BELLE COLOR 8.01 BIONDO CHIARO NATURALE"))     # 另一个色号
+    assert not DR.sure("AMACASA CANDEGGINA DELICATA 2 LT", c("ALBA CANDEGGINA 2LT DELICATA"))              # 另一个牌子
+    assert DR.sure("NEKATARM CANFORA 20 TAVOLETTE", c("NEKATARM PIU' CANFORA TAVOLETTE PZ.20"))
+    assert not DR.sure("FINISH GEL POWER 600ML", {"name": "FINISH GEL POWER 600ML LIMONE", "score": 0.7})     # 不够像
