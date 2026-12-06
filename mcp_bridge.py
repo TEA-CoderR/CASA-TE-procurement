@@ -94,6 +94,11 @@ def candidates(_app_dir=None):
     """本机登记过的窗口 → [(种类 正式 / 演练, 路径)]，新开的在前；进程已经没了的登记顺手删掉"""
     import glob
     out = []
+    for p in glob.glob(os.path.join(reg_dir(), "*.json.tmp")):         # 以前版本留下的
+        try:
+            os.remove(p)
+        except OSError:
+            pass
     for p in sorted(glob.glob(os.path.join(reg_dir(), "*.json")), key=os.path.getmtime, reverse=True):
         info = _read(p)
         if not info or not _pid_alive(info.get("pid")):
@@ -216,7 +221,8 @@ class Live:
             self.win.start_check()
         self.ui(go, wait=False)
 
-    def refresh(self, toast=None):
+    def refresh(self, toast=None, focus=None):
+        """AI 改了箱数 → 表格重画；focus = (门店, 编号)：改完的那一行选中、滚到中间（按判断排序时它会换位置）"""
         def go():
             oc = self.oc
             if not oc.rows:
@@ -229,9 +235,34 @@ class Live:
                 oc._plan_timer.start()
             except Exception:
                 pass
+            if focus:
+                self._focus_row(focus[0], focus[1])
             if toast:
                 self.win.show_toast(toast)
         self.ui(go)
+
+    def _focus_row(self, store, code):
+        """（界面线程）第 ② 步表格里选中这一行、滚到中间、右边详情跟着换；被筛掉了就改看全部 → 错误文字或 None"""
+        oc = self.oc
+        hit = [i for i, x in enumerate(oc.rows) if (store is None or x.get("store") == store)
+               and str(code) in (str(x.get("code") or ""), str(x.get("ean") or ""))]
+        if not hit:
+            return "这家店的清单里没有这个商品"
+        i = hit[0]
+        if store is not None and oc._store_sel() not in (None, store):
+            oc._pick_store(store)
+        if oc.ctl.pos.get(i) is None and hasattr(oc, "view"):          # 被筛掉了：看全部
+            oc.view.setCurrentIndex(max(0, oc.view.findData("all")))
+        k = oc.ctl.pos.get(i)
+        if k is None:
+            return "表格里找不到这一行（可能被列筛选筛掉了）"
+        from PySide6.QtWidgets import QAbstractItemView
+        oc.ctl.ensure(k)
+        oc.table.setCurrentCell(k, 0)
+        oc.table.scrollTo(oc.table.model().index(k, 0), QAbstractItemView.PositionAtCenter)
+        oc._cur_i = i
+        oc._show_drawer(i)
+        return None
 
     def confirm(self):
         def go():
@@ -264,21 +295,9 @@ class Live:
                 if oc._store_sel() != store:
                     oc._pick_store(store)
             if code and oc.rows:
-                hit = [i for i, x in enumerate(oc.rows) if (store is None or x.get("store") == store)
-                       and str(code) in (str(x.get("code") or ""), str(x.get("ean") or ""))]
-                if not hit:
-                    return "这家店的清单里没有这个商品"
-                i = hit[0]
-                if oc.ctl.pos.get(i) is None and hasattr(oc, "view"):          # 被筛掉了：看全部
-                    oc.view.setCurrentIndex(max(0, oc.view.findData("all")))
-                k = oc.ctl.pos.get(i)
-                if k is None:
-                    return "表格里找不到这一行（可能被列筛选筛掉了）"
-                from PySide6.QtWidgets import QAbstractItemView
-                oc.ctl.ensure(k)
-                oc.table.setCurrentCell(k, 0)
-                oc.table.scrollTo(oc.table.model().index(k, 0), QAbstractItemView.PositionAtCenter)
-                oc._select(k)
+                err = self._focus_row(store, code)
+                if err:
+                    return err
             w.showNormal() if w.isMinimized() else None
             w.raise_()
             w.activateWindow()
@@ -393,11 +412,11 @@ class Bridge:
         self.worker = _Worker()
         threading.Thread(target=self.server.serve_forever, name="mcp-bridge-server", daemon=True).start()
         port = self.server.server_address[1]
-        tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="") as f:
+        # 直接写（2026-12-06 用户电脑上 %LOCALAPPDATA% 的文件带加密属性，临时文件改名会报 WinError 17）；
+        # 读的那边读到写了一半的文件只会当成没开（下次再找）
+        with open(self.path, "w", encoding="utf-8", newline="") as f:
             json.dump({"port": port, "token": self.token, "pid": os.getpid(),
                        "started": time.strftime("%Y-%m-%d %H:%M:%S"), "dry": bool(self.settings.get("_dry_run"))}, f)
-        os.replace(tmp, self.path)
         return self
 
     def stop(self):

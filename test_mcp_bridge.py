@@ -38,8 +38,8 @@ class FakeLive:
     def check(self):
         self.did.append(("check",))
 
-    def refresh(self, toast=None):
-        self.did.append(("refresh", toast))
+    def refresh(self, toast=None, focus=None):
+        self.did.append(("refresh", toast, focus))
 
     def confirm(self):
         self.did.append(("confirm",))
@@ -66,9 +66,12 @@ def test_live_tools_use_window_rows_and_buttons(tmp_path, monkeypatch):
     MD.deter_set_boxes(ctx, {"store": "S.MARCO", "code": "B", "boxes": 1})
     assert rows[1]["fbox"] == 1                                  # 改的就是窗口那张表
     assert any(d[0] == "refresh" for d in lv.did) and any("B" in str(d) for d in lv.did if d[0] == "log")
-    rows[0]["fbox"] = 7                                          # 用户在窗口里改的 AI 读得到
+    rows[0]["fbox"] = 7                                          # 用户在窗口里改的 AI 读得到（窗口只改 fbox，不打 edited）
     lines = MD.deter_check_lines(ctx, {"show": "all"})["行"]
-    assert any(l["确定箱数"] == 7 for l in lines)
+    assert any(l["确定箱数"] == 7 and l["判断"] == "多订 5 箱" for l in lines)
+    ed = MD.deter_check_lines(ctx, {"show": "edited"})["行"]
+    assert {l["编号"] for l in ed} == {"A", "B"}
+    assert any(d[0] == "refresh" and d[2] == (4, "B") for d in lv.did if len(d) > 2)   # 改完那一行在窗口里选中
     with pytest.raises(RuntimeError):                            # 连着窗口不开演练
         MD.deter_test_start(ctx, {})
     MD.window_show(ctx, {"step": 2, "store": "MARLIA", "code": "A"})

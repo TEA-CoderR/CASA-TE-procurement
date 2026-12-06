@@ -442,7 +442,10 @@ def summarize(d, store_root=None):
            for x in d.get("big_lines") or []]
     miss = d.get("missing_items") or []
     return {"门店": os.path.basename(store_root) if store_root else None, "文件夹": store_root,
-            "方案": d.get("scenario"), "合计金额": round(float(d.get("final_cost") or sum(s["金额"] for s in sups) or 0), 2),
+            "方案": d.get("scenario"),
+            # 合计 = 各供应商订单文件的金额（凑成批发商整箱以后，和窗口第 ④ 步一样）；凑整箱前按主订单箱数算的另列（2026-12-06 两个数对不上）
+            "合计金额": round(sum(s["金额"] for s in sups) or float(d.get("final_cost") or 0), 2),
+            "凑成批发商整箱前的金额": round(float(d.get("final_cost") or 0), 2),
             "只按最低价的金额": round(float(d.get("baseline_cost") or 0), 2),
             "各供应商": sups, "起订量": rules, "起订量提醒": mo.get("warning"),
             "金额异常的商品（发前一定核对）": big, "缺失（几家都没报价）": d.get("missing"),

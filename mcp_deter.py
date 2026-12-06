@@ -376,20 +376,31 @@ def _big(x, a, v):
             "每箱": x.get("pack"), "金额": round(a, 2), "到货后够卖天数": round(v) if v not in (None, float("inf")) else None}
 
 
+def _verdict_text(x):
+    """和窗口「判断」列一样，按现在的确定箱数算（人在窗口里改了箱数，存着的 verdict 不会跟着变）"""
+    try:
+        import reorder_service as R
+        return R.review_verdict(x.get("lbox"), x.get("fbox"), False, x.get("in_db", True), None, "照清单订")[1]
+    except Exception:
+        return VERDICT_ZH.get(x.get("verdict"), x.get("verdict"))
+
+
 def _line(x, a=None):
     import check_rules as CR
     out = {"编号": x.get("code"), "条码": x.get("ean"), "商品": x.get("name"), "门店": _sname(x.get("store")),
            "清单箱数": x.get("lbox"), "系统建议箱数": x.get("sbox"), "确定箱数": x.get("fbox"), "每箱件数": x.get("pack"),
-           "件价": x.get("price"), "最便宜的报价": x.get("quote_sup"), "判断": VERDICT_ZH.get(x.get("verdict"), x.get("verdict")),
+           "件价": x.get("price"), "最便宜的报价": x.get("quote_sup"), "判断": _verdict_text(x),
            "库存": x.get("inv0"), "日均": round(float(x["daily0"]), 2) if x.get("daily0") is not None else None,
            "在途件数": x.get("transit_pcs"), "等级": x.get("tier") or x.get("abc"),
            "在 Griglia": x.get("in_grid"), "有报价": x.get("in_quote"), "数据库有": x.get("in_db", True)}
     if a is not None:
         out["金额"] = round(a, 2)
     for k, name in (("protect", "保护"), ("list_reason", "门店写的原因"), ("stock_report", "门店报库存不对"),
-                    ("deter_missing", "上次没到"), ("edited", "人改过")):
+                    ("deter_missing", "上次没到")):
         if x.get(k):
             out[name] = x.get(k)
+    if x.get("edited") or CR._edited(x):
+        out["改过"] = "AI / 人改过" if x.get("ai_reason") or x.get("edited") else "人在窗口里改过"
     try:
         r = CR.store_reason(x)
         if r:
@@ -400,6 +411,7 @@ def _line(x, a=None):
 
 
 def deter_check_lines(ctx, args):
+    import check_rules as CR
     import deter_flow as DF
     rows, meta = _rows(ctx)
     sid = _sid(args.get("store"))
@@ -419,8 +431,8 @@ def deter_check_lines(ctx, args):
     elif show == "big":
         big = {id(x) for x, _a, _v in DF.big_lines(rows, moves)}
         xs = [x for x in xs if id(x) in big]
-    elif show == "edited":
-        xs = [x for x in xs if x.get("edited")]
+    elif show == "edited":                              # 人在窗口里改的（只改了确定箱数）也算
+        xs = [x for x in xs if x.get("edited") or CR._edited(x)]
     if q:
         xs = [x for x in xs if q in str(x.get("name") or "").lower() or q in str(x.get("code") or "") or q in str(x.get("ean") or "")]
     xs = sorted(xs, key=lambda x: -DF.line_amount(x, mi))
@@ -551,7 +563,8 @@ def _live_edited(ctx, done):
         return
     for d in done[:20]:
         lv.log(f"改箱数 {d.get('门店')} · {d.get('商品')}：{d.get('原来')} → {d.get('现在')}")
-    lv.refresh(f"Claude 改了 {len(done)} 个商品的箱数（日志里有明细）")
+    last = done[-1]
+    lv.refresh(f"Claude 改了 {len(done)} 个商品的箱数（日志里有明细）", focus=(_sid(last.get("门店")), last.get("编号")))
 
 
 def window_show(ctx, args):
