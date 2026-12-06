@@ -291,6 +291,17 @@ class Live:
         self.ui(lambda: (self.win.go_page("order"), self.win.run_batch(list(roots), "", False)), wait=False)
         return {"在窗口里": f"已经在程序窗口里开始比价（{len(roots)} 家门店，进度在窗口里）。用 deter_results 看结果。"}
 
+    def show_replacements(self, res, root):
+        """MCP 查完缺货找替代：窗口的「缺货找替代」页也显示同一份结果"""
+        def go():
+            import deter_replace_page as P
+            w = self.win
+            w._ensure_all()
+            w._repl_res = dict(res, root=root, settings=self.win_settings())
+            P.show(w)
+            w.go_page("search")
+        self.ui(go, wait=False)
+
     def after_send(self):
         def go():
             try:

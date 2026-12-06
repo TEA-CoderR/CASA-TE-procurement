@@ -587,14 +587,19 @@ def substitutes(done, grid, extra=None):
         items.setdefault(e, it or {})
     out = {}
     for old in done or {}:
-        cur, seen = old, {old}
+        cur, seen, free = old, {old}, False
         while (done.get(cur) or {}).get("new") and done[cur]["new"] not in seen:
+            free = free or bool(done[cur].get("no_grid"))
             cur = done[cur]["new"]
             seen.add(cur)
         if cur != old and cur in items:
             it = items[cur]
             out[old] = {"ean": cur, "name": it.get("name") or (done.get(old) or {}).get("name") or "",
                         "code": str(it.get("code") or "").strip()}
+        elif cur != old and free:
+            # 缺货找替代（deter_replace，2026-12-06）：原商品本来就不在 Griglia 里，替代商品也不用在 Griglia 里
+            last = next((r for r in done.values() if (r or {}).get("new") == cur), {}) or {}
+            out[old] = {"ean": cur, "name": last.get("name") or "", "code": "", "in_grid": False}
     return out
 
 
@@ -661,7 +666,7 @@ def apply_substitutes(rows, subs, clean=None):
         x["repl"] = {"old_ean": e, "old_name": x.get("name") or "", "old_code": str(x.get("code") or ""),
                      "new_code": s.get("code") or ""}
         x["ean"], x["name"] = s["ean"], s.get("name") or x.get("name")
-        x["in_grid"] = True
+        x["in_grid"] = s.get("in_grid", True)
         n += 1
     return n
 

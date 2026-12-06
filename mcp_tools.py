@@ -566,7 +566,7 @@ def _apply_deter(ctx, kind, a):
 
 
 EXTRA_KINDS = {"agent": _apply_agent, "deter_confirm": _apply_deter, "deter_compare": _apply_deter, "deter_send": _apply_deter,
-               "deter_rule_add": _apply_deter, "deter_rule_remove": _apply_deter}
+               "deter_rule_add": _apply_deter, "deter_rule_remove": _apply_deter, "deter_replace": _apply_deter}
 AGENT_WRITE = ("store_generate_orders", "order_mail_send")      # orders_update / mail_apply 已经有 MCP 自己的 *_prepare
 
 

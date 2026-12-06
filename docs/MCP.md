@@ -64,6 +64,13 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
   （演练窗口的 ctx 当演练：只改副本、不发信；规则和报价读真的工作文件夹 `_real_wholesale_root`）。
 - 测试 test_mcp_bridge.py。
 
+## 第 5 期：缺货找替代（2026-12-06 用户：「直接把之前的缺失查找换成这个功能」）
+- `deter_replacements`（只读）：检查结果里要订、几家批发商都没报价的商品 → 这周报价里最相似的（和 Griglia「找替代商品」同一套打分），
+  结论 可以换（≥ 80%）/ 要人看 / 找不到 + 前 3 个候选；连着窗口时结果也显示在窗口的「缺货找替代」页。
+- `deter_replace_prepare`（两步）：picks = [{index, ean}] → 确认号 → `apply_change`：原商品在 Griglia 里的替换进 Griglia（备份、逐格核对），
+  不在的只记替代记录（`no_grid`）；之后重新 `deter_check` 才换进去。演练模式不能登记（Griglia 和替代记录是真的）。
+- 业务：`deter_replace.py` + `commands.deter_replacements / deter_apply_replacements`；测试 test_deter_replace.py。
+
 ## 代码
 - `mcp_server.py`：JSON-RPC 2.0 一行一条（MCP stdio），initialize / tools/list / tools/call / ping；stdout 只写协议，别的 print 都改到 stderr。
 - `mcp_tools.py`：工具（不依赖界面）。以后加工具：写一个 `fn(ctx, args)` → 放进 `build_tools()`；会改数据的先和用户商量怎么确认。
