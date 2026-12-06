@@ -6382,5 +6382,7 @@ TRANSLATIONS = {
     '勾上明确的': ('Tick clear matches', 'Spunta i sicuri'),
     '相似度 ≥ 80%、规格和品牌都对得上的都勾上': ('Tick every item with similarity ≥ 80% and the same size and brand', 'Spunta tutti con somiglianza ≥ 80% e stesso formato e marca'),
     '规格对不上：{0}': ('Size does not match: {0}', 'Formato non corrispondente: {0}'),
+    '原来的顺序': ('Original order', 'Ordine originale'),
+    '不排序：照数据原来的顺序（检查清单 = 门店清单的顺序）': ('No sorting: original order of the data (list check = order of the store list)', 'Nessun ordinamento: ordine originale dei dati (controllo lista = ordine della lista del negozio)'),
     # ==== B 新加的翻译写在这一行上面 ====
 }
