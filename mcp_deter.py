@@ -700,7 +700,7 @@ def _do_compare(ctx, stores=None):
                 out.append({"门店": _sname(sid), "出错": sm.get("error")})
             else:
                 res = DF.summarize(sm, r)
-                out.append({k: res[k] for k in ("门店", "方案", "合计金额", "各供应商", "起订量提醒", "金额异常的商品（发前一定核对）",
+                out.append({k: res[k] for k in ("门店", "方案", "合计金额", "没达起订量的供应商（送不了货，不能发）", "各供应商", "起订量提醒", "金额异常的商品（发前一定核对）",
                                                  "缺失（几家都没报价）", "订单文件")})
         return {"各门店": out, "下一步": "deter_results 看详细，deter_send_list 看要发的订单邮件"}
     return start_job(ctx, "比价分配", work)

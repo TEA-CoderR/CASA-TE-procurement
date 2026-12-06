@@ -168,8 +168,45 @@ def run_scenario(rows, headers, rules, d, labels=None):
     }
 
 
+UNMET = "未达标"
+AUTO_TRIES = 4
+
+
+def unmet(s):
+    """这个方案里没达起订量、却还要在它那里下单的供应商（起订规则）"""
+    return [ru for ru in (s or {}).get("rules") or [] if ru.get("status") == UNMET]
+
+
+def _fix_unmet(rows, headers, rules, out, labels=None):
+    """
+    2026-12-06 用户：「最后的比价分配里面，不能存在没达标的供应商，你可以选择排除 MEGA 或者其他方案，没达到起订量送不了货」
+    （DETERSIVO 都是批发商直送门店：起订量按每家店 × 每个供应商算）。
+    设好的方案全都有没达标的供应商 → 从推荐的那个方案开始，再排除没达标的供应商重算，直到没有没达标的（最多 AUTO_TRIES 次）
+    → 加出来的方案（auto = True）
+    """
+    if not out or any(not unmet(s) for s in out):
+        return []
+    labels = labels or {}
+    extra = []
+    cur = out[_pick(out)]
+    for _ in range(AUTO_TRIES):
+        bad = [ru["target"] for ru in unmet(cur)]
+        if not bad:
+            break
+        excl = list(cur.get("exclude") or []) + [h for h in bad if h not in (cur.get("exclude") or [])]
+        names = [labels.get(h) or ru_name for h, ru_name in ((ru["target"], ru.get("name") or ru["target"]) for ru in unmet(cur))]
+        base = cur["name"] if not cur.get("auto") else cur["name"].split("，")[0]
+        d = {"name": f"{base}，再排除 {'、'.join(names)}（没达起订量）", "exclude": excl}
+        nxt = run_scenario(rows, headers, rules, d, labels)
+        nxt["auto"] = True
+        extra.append(nxt)
+        cur = nxt
+    return extra
+
+
 def compute_scenarios(rows, headers, rules, defs, labels=None):
     out = [run_scenario(rows, headers, rules, d, labels) for d in defs]
+    out += _fix_unmet(rows, headers, rules, out, labels)
     # 和第一个方案（一般是「全部供应商」）比
     if out:
         ref = out[0]
@@ -234,13 +271,18 @@ def urgent_count(items, days=URGENT_DAYS):
 
 def recommend(results):
     """
-    建议：先看会不会断货（买不到、店里库存又不够卖一周的商品最少），再看缺的商品最少，
+    建议：先排除有没达起订量供应商的方案（送不了货，2026-12-06 用户定），再看会不会断货（买不到、店里库存又不够卖一周的商品最少），再看缺的商品最少，
     最后才比采购总额（没有库存数据时就是：缺的最少里最便宜的）
     """
     if not results:
         return None
-    return min(range(len(results)), key=lambda i: (urgent_count(results[i]["missing"]), len(results[i]["missing"]),
-                                                   results[i]["total"]))
+    return _pick(results)
+
+
+def _pick(results):
+    # 2026-12-06 用户：有没达起订量的供应商的方案不能用（送不了货）→ 先排除这种方案，再按断货 / 缺货 / 金额
+    return min(range(len(results)), key=lambda i: (bool(unmet(results[i])), urgent_count(results[i]["missing"]),
+                                                   len(results[i]["missing"]), results[i]["total"]))
 
 
 def compact(results, chosen=None):
@@ -251,6 +293,6 @@ def compact(results, chosen=None):
                                       "need", "colli", "n_suppliers", "missing", "missing_qty", "changes",
                                       "extra_cost", "suppliers", "vs_first", "missing_vs_first", "price_diff",
                                       "lost_value", "lost_rows", "gained_value", "gained_rows", "switched",
-                                      "same_as") if k in s})
+                                      "same_as", "auto") if k in s})
         out[-1]["chosen"] = (i == chosen)
     return out

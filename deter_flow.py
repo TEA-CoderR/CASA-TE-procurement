@@ -446,6 +446,7 @@ def summarize(d, store_root=None):
             # 合计 = 各供应商订单文件的金额（凑成批发商整箱以后，和窗口第 ④ 步一样）；凑整箱前按主订单箱数算的另列（2026-12-06 两个数对不上）
             "合计金额": round(sum(s["金额"] for s in sups) or float(d.get("final_cost") or 0), 2),
             "凑成批发商整箱前的金额": round(float(d.get("final_cost") or 0), 2),
+            "没达起订量的供应商（送不了货，不能发）": [r["供应商"] for r in rules if r.get("结果") == "未达标"] or None,
             "只按最低价的金额": round(float(d.get("baseline_cost") or 0), 2),
             "各供应商": sups, "起订量": rules, "起订量提醒": mo.get("warning"),
             "金额异常的商品（发前一定核对）": big, "缺失（几家都没报价）": d.get("missing"),
