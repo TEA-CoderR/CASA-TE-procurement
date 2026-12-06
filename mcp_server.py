@@ -43,6 +43,32 @@ class Server:
             self.tools = mcp_tools.build_tools()
         return self.tools
 
+    def call_tool(self, name, args):
+        """
+        采购程序窗口开着（mcp_bridge）→ 转给窗口做（用户看得到每一步）；没开 / 断了 → 在这里做。
+        window_* 和演练开关（deter_test_*）一律在这里做；开了演练窗口以后自动改连演练窗口。→ (文字, 是不是出错)
+        """
+        import mcp_bridge as MB
+        import mcp_tools
+        if name not in MB.LOCAL:
+            info = None
+            try:
+                info = MB.find(HERE, self.ctx.get("window") or "auto")
+            except Exception:
+                print(traceback.format_exc(), file=sys.stderr)
+            if info:
+                try:
+                    return MB.call(info, name, args)
+                except (OSError, ValueError) as e:
+                    print(f"程序窗口没回答，改在 MCP 里做：{e}", file=sys.stderr)
+        txt = mcp_tools.call(self._tools(), self.ctx, name, args)
+        if name == "deter_test_ui":
+            self.ctx["window"] = "test"             # 演练窗口几秒后打开：以后的工具都在演练窗口里做
+            txt += "\n（以后的工具会转给演练窗口执行：窗口打开后 window_status 确认连上了；看完 window_use(\"auto\") 换回去）"
+        elif name == "deter_test_stop" and self.ctx.get("window") == "test":
+            self.ctx["window"] = "auto"
+        return txt, False
+
     def send(self, msg):
         self.out.write(json.dumps(msg, ensure_ascii=False, default=str) + "\n")
         self.out.flush()
@@ -64,7 +90,9 @@ class Server:
                                        "给出要做的事和确认号，**一定先给用户看、用户在对话里明确同意后**才 apply_change；订单跟踪的修改能 undo_change 撤销。"
                                        "测试用 deter_test_start 开演练：在副本上跑，绝不发信、不写共享文件。确认收货不能做。"
                                        "DETERSIVO 审核和用户一起做：先 deter_rules 看用户教过的规则，检查完用 deter_review 只把要人看的几行连同你的建议和理由"
-                                       "做成短表给用户，用户只改不对的（deter_review_apply）；用户纠正时说出的规律用 deter_rule_add 记下来，下次自动照做。"}
+                                       "做成短表给用户，用户只改不对的（deter_review_apply）；用户纠正时说出的规律用 deter_rule_add 记下来，下次自动照做。"
+                                       "用户开着采购程序时，工具自动在那个窗口里执行（window_status 看）：用户看得到每一步，"
+                                       "讨论某个商品先 window_show 切过去；检查 / 确认 / 比价都是窗口里点按钮，弹窗要用户在窗口里点。"}
             elif method == "ping":
                 res = {}
             elif method == "tools/list":
@@ -75,8 +103,8 @@ class Server:
                 p = msg.get("params") or {}
                 self._settings()
                 try:
-                    txt = mcp_tools.call(self._tools(), self.ctx, p.get("name"), p.get("arguments") or {})
-                    res = {"content": [{"type": "text", "text": txt}], "isError": False}
+                    txt, err = self.call_tool(p.get("name"), p.get("arguments") or {})
+                    res = {"content": [{"type": "text", "text": txt}], "isError": err}
                 except Exception as e:                     # 工具自己出错：照 MCP 规矩放进结果里，Claude 看得到原因
                     print(traceback.format_exc(), file=sys.stderr)
                     res = {"content": [{"type": "text", "text": f"出错：{type(e).__name__}: {e}"}], "isError": True}

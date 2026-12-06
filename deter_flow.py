@@ -544,6 +544,7 @@ def ui_prepare(settings, sandbox, real_cred_path=None, day=None):
     ui = os.path.join(root, "_演练窗口")
     os.makedirs(ui, exist_ok=True)
     s = test_settings(settings, sandbox)
+    s["_real_wholesale_root"] = real_root(settings)          # 演练窗口连 MCP 时：采购规则、报价读真的工作文件夹
     s["wholesale_root"] = root
     stores = {}
     day_dir = R.batch_folder(root, day)

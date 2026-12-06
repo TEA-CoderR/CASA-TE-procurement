@@ -7634,6 +7634,14 @@ def main():
     win = MainWindow()
     win.show()
     win._boot_shown = time.perf_counter() - _BOOT_T0
+    # 和 Claude 的 MCP 连在一起（2026-12-06 用户：「我们不能一起调用同一个程序窗口？」）：AI 的工具在这个窗口里执行
+    if settings.get("mcp_bridge", True):
+        try:
+            import mcp_bridge
+            win._mcp_bridge = mcp_bridge.Bridge(win, settings).start()
+            app.aboutToQuit.connect(win._mcp_bridge.stop)
+        except Exception as e:
+            file_logger.warning(f"mcp bridge not started: {e}")
     sys.exit(app.exec())
 
 

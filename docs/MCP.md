@@ -54,6 +54,16 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
 - 还没接的（以后照 CLAUDE.md「每个新功能都要同时接进 MCP」补）：Griglia 编辑 / 替代商品、门店申请、扫码枪、预约平台、SELLOUT、BMS 分货的修改、订单文件改动同步、邮件核对之外的邮箱操作、设置修改。
 - 界面里的 `order_check.confirm` 还是自己那份写法（和 `deter_flow.write_batch` 一样）；以后界面改调 deter_flow。MCP 正式模式不写 settings.json（`wholesale_batch`、审核记录不存），界面「批发商比价」按文件夹认最新结果。
 
+## 第 4 期：程序窗口和 MCP 连在一起（2026-12-06 用户：「我们不能一起调用同一个程序窗口？」）
+- 采购程序打开时起一个本机小服务（`mcp_bridge.Bridge`：127.0.0.1 随机端口 + 口令，登记在 `%LOCALAPPDATA%\CASATE_mcp\<进程号>.json`；
+  设置 `mcp_bridge: false` 可关）。MCP 服务（`mcp_server.Server.call_tool`）找到活着的窗口就把工具调用转给窗口执行，窗口没开 / 没回答才自己做。
+- 窗口里执行时 `ctx["live"]`（`mcp_bridge.Live`）：检查结果就是窗口第 ② 步那张表（用户在窗口里改的 AI 读得到）；改箱数后窗口表格马上重画、
+  日志写「[AI] …」；`deter_check` = 窗口里点「开始」；`deter_confirm` = 窗口里点「确认，开始比价」（金额异常弹窗要用户在窗口里点，确认后窗口自己比价）；
+  `deter_compare` = 窗口 `run_batch`；`window_show`（step / store / code）把窗口切到某一步、某家店、选中某个商品。
+- `window_status` / `window_use`（auto 正式优先 · real · test · none）、`deter_test_*` 一律在 MCP 服务里做；`deter_test_ui` 打开演练窗口后自动改连演练窗口
+  （演练窗口的 ctx 当演练：只改副本、不发信；规则和报价读真的工作文件夹 `_real_wholesale_root`）。
+- 测试 test_mcp_bridge.py。
+
 ## 代码
 - `mcp_server.py`：JSON-RPC 2.0 一行一条（MCP stdio），initialize / tools/list / tools/call / ping；stdout 只写协议，别的 print 都改到 stderr。
 - `mcp_tools.py`：工具（不依赖界面）。以后加工具：写一个 `fn(ctx, args)` → 放进 `build_tools()`；会改数据的先和用户商量怎么确认。
