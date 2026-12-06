@@ -481,6 +481,8 @@ class ReplaceDialog(QDialog):
         self.choice = {i: (r["cands"][0] if r["cands"] else None) for i, r in enumerate(sugg)}
         # 默认勾相似度 ≥ 80% 的（2026-11-11 用户：停售就是停售，Griglia 里划没划线只影响怎么改那一行）
         self.checked = {i for i, r in enumerate(sugg) if r["cands"] and r["cands"][0]["score"] >= GR.SURE}
+        if deter:                                 # 缺货找替代：规格也要对得上才先勾（2026-12-06 用户：400 g → 2000 g 完全不行）
+            self.checked = {i for i, r in enumerate(sugg) if r.get("verdict") == "ok"}
         self._filling = False
         self.setWindowTitle(tr("找替代商品"))
         if deter:
@@ -656,7 +658,8 @@ class ReplaceDialog(QDialog):
         self.status.setObjectName("Faint")
         foot.addWidget(self.status, 1)
         for text, fn, tip in ((tr("全部不勾"), lambda: self._check_all(False), ""),
-                              (tr("勾上 ≥ 80%"), lambda: self._check_all(True), tr("相似度 ≥ 80% 的都勾上"))):
+                              (tr("勾上明确的") if deter else tr("勾上 ≥ 80%"), lambda: self._check_all(True),
+                               tr("相似度 ≥ 80%、规格和品牌都对得上的都勾上") if deter else tr("相似度 ≥ 80% 的都勾上"))):
             b = QPushButton(text)
             if tip:
                 b.setToolTip(tip)
@@ -816,7 +819,11 @@ class ReplaceDialog(QDialog):
                         it.setForeground(QColor(T("faint")))
                 elif f == "size":
                     txt, changed = self._chg(i)
-                    if changed:
+                    bad = self._size_bad(i)
+                    if bad:
+                        it.setForeground(QColor(T("err")))           # 缺货找替代：规格对不上，红字
+                        it.setToolTip(tr("规格对不上：{0}", bad))
+                    elif changed:
                         it.setForeground(QColor(T("accent")))       # 规格变了（40 → 50 洗）：蓝字
                     elif txt:
                         it.setForeground(QColor(T("muted")))
@@ -825,6 +832,15 @@ class ReplaceDialog(QDialog):
                 self.t.setItem(k, c, it)
         finally:
             self._filling = False
+
+    def _size_bad(self, i, c=None):
+        """缺货找替代：规格对不上的原因（对得上 / 不是缺货找替代 → ""）"""
+        c = c if c is not None else self.choice.get(i)
+        if not self.deter or not c:
+            return ""
+        if "size_ok" not in c:
+            c["size_ok"], c["size_why"] = self.GR.size_check(self.rows[i]["old"].get("name") or "", c["name"])
+        return "" if c["size_ok"] else (c.get("size_why") or tr("规格对不上"))
 
     def _row_of(self, k):
         it = self.t.item(k, 0)
@@ -853,7 +869,10 @@ class ReplaceDialog(QDialog):
             self._fill(i, k)
 
     def _check_all(self, on):
-        if on:
+        if on and self.deter:
+            import deter_replace as DR
+            self.checked |= {i for i, c in self.choice.items() if DR.sure(self.rows[i]["old"].get("name") or "", c, self.rows[i]["old"].get("brand"))}
+        elif on:
             self.checked |= {i for i, c in self.choice.items() if c and c["score"] >= self.GR.SURE}
         else:
             self.checked.clear()
@@ -927,6 +946,9 @@ class ReplaceDialog(QDialog):
         if txt:
             parts.append(f"<span style='color:{T('accent') if changed else T('muted')}; font-weight:600'>{txt}</span>")
         parts.append(f"<span style='color:{T(tone(v))}; font-weight:700'>{tr('相似度')} {v}%</span>")
+        bad = self._size_bad(i)
+        if bad:
+            parts.append(f"<span style='color:{T('err')}; font-weight:700'>{tr('规格对不上')}（{bad}）</span>")
         if ch.get("fresh"):
             parts.append(f"<span style='color:{T('info')}'>{tr('这周新上架的')}</span>")
         if self.pick:

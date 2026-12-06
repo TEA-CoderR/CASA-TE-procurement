@@ -99,18 +99,41 @@ def find(rows, grid, quotes, fresh=None):
     pg = {"items": items, "struck": (grid or {}).get("struck") or {}}
     sugg = GR.suggest(pg, quotes or {}, fresh=fresh)
     for r in sugg:
+        name = r["old"].get("name") or ""
         for c in r["cands"]:
             c["in_grid"] = c["ean"] in real
+            c["size_ok"], c["size_why"] = GR.size_check(name, c["name"])
+        # 默认选的：相似度够、规格也对得上的排第一（2026-12-06 用户：400 g 换 2000 g 完全不行）
+        good = [c for c in r["cands"] if sure(name, c, r["old"].get("brand"))]
+        if good and r["cands"][0] is not good[0]:
+            r["cands"] = good[:1] + [c for c in r["cands"] if c is not good[0]]
         r["verdict"] = verdict(r)
     sugg.sort(key=lambda r: ({OK: 0, LOOK: 1, NONE: 2}[r["verdict"]], -r["old"]["boxes"], r["old"].get("name") or ""))
     return sugg
 
 
+def sure(old_name, c, brand=None):
+    """
+    这个候选能不能直接换（2026-12-06 用户：只要非常明确的）：相似度 ≥ 80%，
+    规格对得上（几个装一样、同一种单位相差不超过 25%），品牌一样，名字里的编号（染发 4.54 / 8.01、型号）不冲突
+    """
+    if not c or c["score"] < GR.SURE:
+        return False
+    ok = c.get("size_ok")
+    if ok is None:
+        ok = GR.size_check(old_name, c["name"])[0]
+    if not ok or not GR.same_brand(old_name, c["name"], brand):
+        return False
+    ca, cb = GR.codes(old_name), GR.codes(c["name"])
+    return not (ca and cb and not ca & cb)
+
+
 def verdict(r):
+    """可以换 = 第一个候选能直接换（sure）；有候选但不够明确 = 要人看；没有 = 找不到"""
     cs = r.get("cands") or []
     if not cs:
         return NONE
-    return OK if cs[0]["score"] >= GR.SURE else LOOK
+    return OK if sure(r["old"].get("name") or "", cs[0], r["old"].get("brand")) else LOOK
 
 
 def counts(sugg):

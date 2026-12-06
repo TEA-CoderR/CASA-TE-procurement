@@ -298,6 +298,77 @@ def size_adj(old, new):
     return max(-0.25, min(0.25, adj))
 
 
+# ===================================================================== 规格能不能直接换（2026-12-06 用户）
+# 「找缺失产品我只要那种非常明确的，像这种 400g 换成 2000 的是完全不行的，规格出入不要太大」
+SIZE_TOL = 1.25            # 同一种单位最多差 25%（40 → 50 洗、950 → 1000 ml 可以；400 g → 2 kg、34 → 25 caps 不行）
+_M = r"(?:ML|LT|L|CL|GR|G|KG)"
+_PACK_LEAD = re.compile(r"(?<![0-9.,])(\d{1,2})\s*[X*]\s*\d+(?:\.\d+)?\s*" + _M + r"(?![A-Z])")     # 3X600ML、2*700ML
+_PACK_TAIL = re.compile(_M + r"\.?\s*[X*]\s*(\d{1,2})(?![0-9])")                                    # 980 ML X 3、1100 MLx2
+_PACK_X = re.compile(r"(?<![A-Z0-9])X\s*(\d{1,3})(?![0-9.]|\s*" + _M + r"(?![A-Z]))")                 # SUPERFIVE X 10、X100
+
+
+def pack_count(name):
+    """几个装：3X600ML → 3、980 ML X 3 → 3、X 10 → 10、PZ.44 / 80PZ → 44 / 80；没写 = 1"""
+    s = _norm(str(name or ""))
+    for rx in (_PACK_LEAD, _PACK_TAIL, _PACK_X):
+        m = rx.search(s)
+        if m:
+            return int(m.group(1))
+    pz = [v for v, u in sizes(name) if u == "pz"]
+    return int(pz[0]) if pz else 1
+
+
+def size_check(old, new):
+    """
+    规格对得上、可以直接换吗：(True / False, 为什么不行)。
+    · 几个装不一样（3X600 ML → 600 ML、PZ.44 → PZ.30、X 10 → X 100）→ 不行；
+    · 同一种单位相差超过 SIZE_TOL → 不行；一边写了规格、另一边看不出（SIMBA … 400 → GR.2000）→ 不行；
+    · 两边都没写规格（JUST FOR MEN BARBA&BAFFI NERO）→ 可以
+    """
+    old, new = str(old or ""), str(new or "")
+    ca, cb = pack_count(old), pack_count(new)
+    same_n = ({v for v, _u in sizes(old)} | _bare(old)) & {float(cb)} or ({v for v, _u in sizes(new)} | _bare(new)) & {float(ca)}
+    if ca != cb and not same_n:              # NEKATARM 20 TAVOLETTE ↔ TAVOLETTE PZ.20：同一个数，只是写法不一样
+        return False, f"{ca} → {cb} 个装"        # DIXAN DISCS 21 LAV ↔ X 21：「X 21」就是 21 洗，不算几个装
+    da, db = {}, {}
+    for v, u in sizes(old):
+        if u in _DIMS:
+            da.setdefault(u, v)
+    for v, u in sizes(new):
+        if u in _DIMS:
+            db.setdefault(u, v)
+    if not da and not db:
+        return True, ""
+    if not da or not db:
+        known, bare = (db, _bare(old)) if db else (da, _bare(new))
+        if any(v in bare for v in known.values()):
+            return True, ""                       # SVELTO PIATTI 1030 ↔ 1030 ML：没写单位但数一样
+        return False, "一边没写规格"
+    common = [u for u in da if u in db]
+    if not common:
+        return False, "规格单位不一样"
+    for u in common:
+        a, b = da[u], db[u]
+        if max(a, b) > SIZE_TOL * min(a, b):
+            return False, f"{_one(a, u)[0]} → {_one(b, u)[0]} {_one(b, u)[1]}"
+    return True, ""
+
+
+_CODE = re.compile(r"(?<![0-9.,])(\d{1,2}[.,]\d{1,2})(?![0-9])")
+
+
+def codes(name):
+    """名字里没写单位的编号 / 数（染发 4.54、8.01、001，FAIRY GEL 504）：两边都有、又没有一个一样的 → 多半是另一款"""
+    s = SIZE2.sub(" ", SIZE.sub(" ", _norm(str(name or ""))))
+    return {float(x.replace(",", ".")) for x in _CODE.findall(s)} | set(_bare(str(name or "")))
+
+
+def same_brand(old, new, brand=None):
+    """原商品的品牌（Griglia 的 Marca，没有就用名字第一个词）在新商品名字里有没有"""
+    b = brand_of({"name": old, "brand": brand or ""})
+    return not b or has_word({"name": new}, b[1])
+
+
 def score(old, new, e_old, e_new, idf):
     """(分, 规格前, 规格后)"""
     wa, wb = _words(str(old or "")), _words(str(new or ""))
