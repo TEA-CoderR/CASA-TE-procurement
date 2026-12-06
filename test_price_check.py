@@ -123,3 +123,13 @@ def test_check_list_counts_other_barcode_quote(monkeypatch):
     assert rows[0]["in_quote"] and rows[0]["quote_sup"] == "NEW GRIECO" and rows[0]["quote_ean"] == "8058664138333"
     assert rows[0]["price"] == 2.3
     assert rows[1]["in_quote"] is False and "quote_ean" not in rows[1]
+
+
+def test_apply_quotes_matches_barcode_with_leading_zeros():
+    """2026-12-06：门店清单 0810170060021，报价 810170060021（比价本来就去掉前面的 0 对）→ 检查清单也算有报价"""
+    rows = [{"ean": "0810170060021", "pack": 6, "price": 2.0}, {"ean": "0000080393320", "pack": 24, "price": 0.6},
+            {"ean": "8001111000014", "pack": 6, "price": 1.0}]
+    quotes = {"810170060021": {"price": 2.1, "pack": 6, "supplier": "MEGA"},
+              "80393320": {"price": 0.55, "pack": 24, "supplier": "MELONI"}}
+    assert P.apply_quotes(rows, quotes) == 2
+    assert rows[0]["quote_sup"] == "MEGA" and rows[1]["quote_sup"] == "MELONI" and "quote_sup" not in rows[2]
