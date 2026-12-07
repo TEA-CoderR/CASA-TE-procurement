@@ -1184,21 +1184,34 @@ def send_reminder(settings, st, ids, frm, to, cc, subject, body, files, reply_to
 def _check_attachments(files):
     """
     发信前最后一道检查（2026-11-22：发出去的单里多了以前比价留下的 93 行、€2,889）：DETERSIVO 订单文件里有
-    程序这次没分给这家的数量 → 不发，列出来。人手改的（AMBROSIO 那种）不拦，是有人特意改的
+    程序这次没分给这家的数量 → 不发，列出来。主订单里同一个条码有好几行分给这家（订单文件只写得下一行，
+    2026-12-06 MARLIA PETRILLO 少了 1 箱）→ 也不发。人手改的（AMBROSIO 那种）不拦，是有人特意改的
     """
     import order_edits as OE
     try:
-        bad = [e for e in OE.send_check([p for p, _n in files]) if e.get("kind") == "stale"]
+        bad = [e for e in OE.send_check([p for p, _n in files]) if e.get("kind") in ("stale", "dup")]
     except Exception as e:                                   # 检查本身出错：照样不发，说清楚
         raise RuntimeError(tr("发信前核对订单文件没做成，先不发：{0}", e))
     if not bad:
         return
-    lines = [tr("{0} · {1}：订单文件 {2:g} 箱，程序这次 {3:g} 箱", e["supplier"], e["desc"] or e["ean"], e["new"], e["old"])
-             for e in bad[:12]]
-    if len(bad) > 12:
-        lines.append(tr("还有 {0} 行", len(bad) - 12))
-    raise RuntimeError(tr("订单文件里有程序这次没分给这家的数量（以前比价留下的），没有发送。先到比价结果点「订单文件和程序对不上」→「同步进程序」清掉，再发：")
-                       + "\n" + "\n".join(lines))
+    old = [e for e in bad if e["kind"] == "stale"]
+    dup = [e for e in bad if e["kind"] == "dup"]
+    parts = []
+    if old:
+        lines = [tr("{0} · {1}：订单文件 {2:g} 箱，程序这次 {3:g} 箱", e["supplier"], e["desc"] or e["ean"], e["new"], e["old"])
+                 for e in old[:12]]
+        if len(old) > 12:
+            lines.append(tr("还有 {0} 行", len(old) - 12))
+        parts.append(tr("订单文件里有程序这次没分给这家的数量（以前比价留下的）：") + "\n" + "\n".join(lines))
+    if dup:
+        lines = [tr("{0} · {1}：主订单里有 {2} 行（合计 {3:g} 箱），订单文件只写了 {4:g} 箱",
+                    e["supplier"], e["desc"] or e["ean"], len(e.get("dup_rows") or []), e["old"], e["new"])
+                 for e in dup[:12]]
+        if len(dup) > 12:
+            lines.append(tr("还有 {0} 行", len(dup) - 12))
+        parts.append(tr("主订单里同一个条码有好几行分给同一家，订单文件只写得下一行：") + "\n" + "\n".join(lines))
+    raise RuntimeError(tr("没有发送。先到比价结果点「订单文件和程序对不上」，核对箱数后「同步进程序」，再发。")
+                       + "\n\n" + "\n\n".join(parts))
 
 
 def mail_apply(st, sugs, via="desktop"):

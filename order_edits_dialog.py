@@ -11,9 +11,11 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushB
 from i18n import tr
 from theme import T
 
-KIND_TEXT = {"manual": "人手改的", "stale": "以前留下的"}
+KIND_TEXT = {"manual": "人手改的", "stale": "以前留下的", "dup": "同一条码多行"}
 KIND_TIP = {"manual": "订单文件被人手改过，和程序算的不一样。同步 = 照订单文件写进程序（主订单、工作副本、比价结果、订单跟踪）",
-            "stale": "程序这次没分给这家，是以前几次比价留在供应商文件里的数量；订单文件里有，发出去会重复订货。同步 = 清掉"}
+            "stale": "程序这次没分给这家，是以前几次比价留在供应商文件里的数量；订单文件里有，发出去会重复订货。同步 = 清掉",
+            "dup": "主订单里同一个条码有好几行分给这家，订单文件只写得下一行（程序里 = 几行合计）。"
+                   "同步 = 合并成一行，照订单文件的箱数；要订合计的箱数，先在订单文件里改好再同步"}
 
 
 def _eur(v):
@@ -33,12 +35,14 @@ class OrderEditsDialog(QDialog):
         v.setContentsMargins(20, 16, 20, 16)
         v.setSpacing(10)
         n_man = sum(1 for e in self.edits if e.get("kind") == "manual")
-        n_old = len(self.edits) - n_man
+        n_dup = sum(1 for e in self.edits if e.get("kind") == "dup")
+        n_old = len(self.edits) - n_man - n_dup
         head = QLabel(tr("{0} · {1} 行箱数和程序不一样", store, len(self.edits)) + "  ⓘ")
         head.setObjectName("Section")
         head.setToolTip(tr("订单文件 = 比价结果文件夹 Ordini 里发给供应商的那份。\n人手改的：{0} 行；以前比价留下的：{1} 行。\n"
                            "同步以后订单文件按程序重新生成（箱数和同步后的一样），之后修改分配、换方案不会再盖掉。"
-                           "写之前自动备份。", n_man, n_old))
+                           "写之前自动备份。", n_man, n_old)
+                        + (tr("\n同一条码多行：{0} 个（同步 = 合并成一行，照订单文件的箱数）", n_dup) if n_dup else ""))
         v.addWidget(head)
         heads = [tr("类型"), tr("供应商"), tr("商品"), tr("条码"), tr("程序里（箱）"), tr("订单文件里（箱）"), tr("金额变化")]
         t = QTableWidget(0, len(heads))
@@ -71,7 +75,7 @@ class OrderEditsDialog(QDialog):
                 if c >= 4:
                     it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 if c == 0:
-                    it.setForeground(QColor(T("accent") if kind == "manual" else T("err")))
+                    it.setForeground(QColor(T("accent") if kind == "manual" else T("warn") if kind == "dup" else T("err")))
                     it.setToolTip(tr(KIND_TIP.get(kind, "")))
                 t.setItem(k, c, it)
 
@@ -115,11 +119,14 @@ class OrderEditsDialog(QDialog):
 
     def _sync(self):
         n_man = sum(1 for e in self.edits if e.get("kind") == "manual")
-        n_old = len(self.edits) - n_man
+        n_dup = sum(1 for e in self.edits if e.get("kind") == "dup")
+        n_old = len(self.edits) - n_man - n_dup
         files = sorted({e["supplier"] for e in self.edits})
         msg = tr("要同步 {0} 行：\n· 人手改的 {1} 行：照订单文件写进主订单和比价结果\n· 以前留下的 {2} 行：从供应商文件里清掉\n\n"
                  "会重新生成这几家的订单文件：{3}。订单跟踪的箱数、金额跟着变（同事也看得到）。写之前自动备份。",
                  len(self.edits), n_man, n_old, "、".join(files))
+        if n_dup:
+            msg += tr("\n\n同一条码多行 {0} 个：主订单里合并成一行，箱数照订单文件。", n_dup)
         if n_old:
             msg += tr("\n\n注意：已经发给供应商的订单里如果有「以前留下的」，要另外通知供应商取消。")
         if QMessageBox.question(self, tr("同步进程序"), msg) == QMessageBox.Yes:
