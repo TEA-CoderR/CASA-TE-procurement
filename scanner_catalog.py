@@ -382,7 +382,9 @@ def stock_suspect(stock, s30, s90, last_days):
 def store_row(ean, m, transit_boxes, cost, price, promo, sys_box=None, pack=None, hist=None):
     """一个商品在一家店的数据行（扫码枪 StoreInfo 的顺序）：
     [条码, 库存, 30 天销量, 在途箱数, 建议箱数, 进价, 卖价, 打折价, 打折到, 每箱件数, 几天没卖, 库存可能不准 0/1,
-     到货记录, 每月销量]（store_history；后面 add_others 加第 14 项别的门店库存，publish 加第 15 项 VOLANTINO）
+     到货记录, 每月销量, 别的门店库存（先空着，add_others 填）, VOLANTINO（先空着，publish 填）, [60 天销量, 90 天销量],
+     去年同月每月销量]
+    （store_history；第 16 项 2026-12-07 用户：扫码结果页「Venduti」点一下换 30 / 60 / 90 天）
     m = 门店数字 {stock, s30, s90, last_days, pack}；sys_box = 给门店的建议箱数（store_advice，已经扣过在途；
     只有 Griglia 商品 + 替代商品有）；pack = 审核时用的每箱件数（数据库箱规和批发商差太多时是批发商的），
     在途箱数也按它折（在途件数 ÷ pack）"""
@@ -394,7 +396,15 @@ def store_row(ean, m, transit_boxes, cost, price, promo, sys_box=None, pack=None
             _r2(cost), _r2(price), _r2((promo or {}).get("price")), _promo_end(promo), pk,
             None if last is None else int(last),
             1 if stock_suspect(m.get("stock"), m.get("s30"), m.get("s90"), last) else 0,
-            (hist or {}).get("arr") or None, (hist or {}).get("months")]
+            (hist or {}).get("arr") or None, (hist or {}).get("months"), None, None, sold_more(m), (hist or {}).get("prev")]
+
+
+def sold_more(m):
+    """[60 天销量, 90 天销量]（扫码枪「Venduti」切换用）；两个都没有（没查到）就 None"""
+    s60, s90 = (m or {}).get("s60"), (m or {}).get("s90")
+    if s60 is None and s90 is None:
+        return None
+    return [_r2(s60), _r2(s90)]
 
 
 def _promo_end(promo):
@@ -442,25 +452,26 @@ def _days(d, today):
 
 
 def light_numbers(db, sid, codes, today=None):
-    """一家店这些商品的 库存 / 30 天和 90 天销量 / 最后卖出（几天前），只读、三条查询（不算建议量，几千个商品也快）
-    → {编号: {stock, s30, s90, last_days}}"""
+    """一家店这些商品的 库存 / 30、60、90 天销量 / 最后卖出（几天前），只读、三条查询（不算建议量，几千个商品也快）
+    → {编号: {stock, s30, s60, s90, last_days}}"""
     import reorder_service as R
     from datetime import date, timedelta
     today = today or date.today()
     sid = int(sid)
-    out = {str(c): {"stock": 0.0, "s30": 0.0, "s90": 0.0, "last_days": None} for c in codes}
-    d30, d90, d365 = (today - timedelta(days=k) for k in (30, 90, 365))
+    out = {str(c): {"stock": 0.0, "s30": 0.0, "s60": 0.0, "s90": 0.0, "last_days": None} for c in codes}
+    d30, d60, d90, d365 = (today - timedelta(days=k) for k in (30, 60, 90, 365))
     for chunk, ph in _chunks(codes):
         df = R.read_sql_retry(f"SELECT CodArticolo, G{sid} AS g FROM giacenza WHERE CodArticolo IN ({ph})", db,
                               tuple(chunk))
         for r in df.to_dict("records"):
             out[str(int(r["CodArticolo"]))]["stock"] = float(r["g"] or 0)
-        df = R.read_sql_retry(f"SELECT CodArticolo, SUM(CASE WHEN Data >= %s THEN Qta ELSE 0 END) AS q30, SUM(Qta) AS q90 "
+        df = R.read_sql_retry(f"SELECT CodArticolo, SUM(CASE WHEN Data >= %s THEN Qta ELSE 0 END) AS q30, "
+                              f"SUM(CASE WHEN Data >= %s THEN Qta ELSE 0 END) AS q60, SUM(Qta) AS q90 "
                               f"FROM vendite_list_{sid} WHERE CodArticolo IN ({ph}) AND Data >= %s GROUP BY CodArticolo",
-                              db, (d30, *chunk, d90))
+                              db, (d30, d60, *chunk, d90))
         for r in df.to_dict("records"):
             x = out[str(int(r["CodArticolo"]))]
-            x["s30"], x["s90"] = float(r["q30"] or 0), float(r["q90"] or 0)
+            x["s30"], x["s60"], x["s90"] = float(r["q30"] or 0), float(r["q60"] or 0), float(r["q90"] or 0)
         df = R.read_sql_retry(f"SELECT CodArticolo, MAX(Data) AS d FROM vendite_list_{sid} WHERE CodArticolo IN ({ph}) "
                               f"AND Qta > 0 AND Data >= %s GROUP BY CodArticolo", db, (*chunk, d365))
         for r in df.to_dict("records"):
@@ -491,7 +502,8 @@ def store_history(db, sid, codes, today=None, sup_names=None):
                caricolistalist 这家店 Quantita > 0 的 CA（供应商送货）/ CI（调入，Fornitore = 调出的门店号，0 = 仓库 BMS），
                一年内、而且 HIST_SINCE 以后（更早的记录是错的）；同一天同一来源几行合在一起
       months = 最近 HIST_MONTHS 个月每个月卖了几件（从旧到新，最后一个是本月，还没过完）
-    → {编号: {"arr": [...], "months": [...]}}（没到过货也没卖过的不在里面）。只读。
+      prev   = 去年同样这 HIST_MONTHS 个月（和 months 一一对应；2026-12-07 用户：看看去年对应月份卖得怎样）
+    → {编号: {"arr": [...], "months": [...], "prev": [...]}}（没到过货也没卖过的不在里面）。只读。
     """
     import reorder_service as R
     from datetime import date, timedelta
@@ -499,7 +511,7 @@ def store_history(db, sid, codes, today=None, sup_names=None):
     sid = int(sid)
     names = sup_names or {}
     since = max(date.fromisoformat(HIST_SINCE), today - timedelta(days=365))
-    keys = R.month_keys(HIST_MONTHS, today)
+    keys = R.month_keys(2 * HIST_MONTHS, today)         # 前一半 = 去年同月（prev），后一半 = months
     m_since = date(keys[0][0], keys[0][1], 1)
     pos = {k: i for i, k in enumerate(keys)}
     out, sold_since = {}, {}
@@ -542,11 +554,17 @@ def store_history(db, sid, codes, today=None, sup_names=None):
             if k not in pos:
                 continue
             x = out.setdefault(c, {"arr": [], "months": None})
-            if x["months"] is None:
-                x["months"] = [0] * len(keys)
+            if x.get("all") is None:
+                x["all"] = [0] * len(keys)
             q = float(r["q"] or 0)
-            x["months"][pos[k]] = int(q) if q == int(q) else round(q, 1)
+            x["all"][pos[k]] = int(q) if q == int(q) else round(q, 1)
     for c, x in out.items():
+        a = x.pop("all", None)
+        if a is not None:
+            x["prev"], now = a[:HIST_MONTHS], a[HIST_MONTHS:]
+            x["months"] = now if any(now) else None          # 今年一件没卖：和以前一样不发
+            if not any(x["prev"]):
+                x["prev"] = None
         x["arr"].sort(key=lambda a: -a[0])
         del x["arr"][HIST_ARRIVALS:]
         if x["arr"]:                       # 第一次（最近的）到货后面加第 5 项：那天起卖了几件
