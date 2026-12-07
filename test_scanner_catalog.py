@@ -95,7 +95,10 @@ def test_store_data_row_advice_and_prices():
     from datetime import date
     m = {"stock": 9.0, "s30": 22, "s90": 60, "last_days": 1, "pack": 6.0}
     r = SC.store_row("8001", m, 1, 1.104, 2.49, {"price": 1.99, "end": date(2026, 11, 30)}, sys_box=3)
-    assert r == ["8001", 9.0, 22.0, 1.0, 3, 1.1, 2.49, 1.99, "30/11", 6.0, 1, 0, None, None]   # 建议已经扣过在途（store_advice）
+    assert r == ["8001", 9.0, 22.0, 1.0, 3, 1.1, 2.49, 1.99, "30/11", 6.0, 1, 0, None, None,
+                 None, None, [None, 60.0]]   # 建议已经扣过在途（store_advice）；最后是 [60 天, 90 天] 销量
+    assert SC.store_row("8001", {"s30": 2, "s60": 5, "s90": 7}, 0, None, None, None)[16] == [5.0, 7.0]
+    assert SC.store_row("8001", {}, 0, None, None, None)[16] is None             # 没查到：不发
     assert SC.store_row("8001", {}, 0, None, None, None)[4] is None              # 不在 Griglia：没有建议箱数，价格照样有
     assert SC.store_row("8001", {"pack": 56}, 0, None, None, None, sys_box=1, pack=1)[9] == 1   # 审核用的箱规（批发商的）
     assert SC.cheapest(QUOTES, "8001") == 1.1 and SC.cheapest(QUOTES, "8002") is None
@@ -244,7 +247,7 @@ def test_store_history_arrivals_months_and_other_stores(monkeypatch):
     assert "2" not in h                                                       # 只有错的老记录
     assert h["3"]["arr"] == [] and h["3"]["months"][-1] == 1
     row = SC.store_row("8001", {"stock": 6, "s30": 5}, 0, None, 2.5, None, hist=h["1"])
-    assert len(row) == 14 and row[12][0][0] == 20261112 and row[13][-1] == 5
+    assert len(row) == 17 and row[12][0][0] == 20261112 and row[13][-1] == 5
     stores = {1: [list(row)], 2: [["8001", 30.0], ["8002", 0.0]], 4: [["8001", 0.0]]}
     SC.add_others(stores)
     assert stores[1][0][14] == [["MARLIA", 30.0], ["S.MARCO", 0.0]]
