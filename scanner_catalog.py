@@ -149,6 +149,9 @@ def fingerprint(meta, rows):
     return h.hexdigest()
 
 
+OLD_ROW_MAX = 16       # 旧版平台服务器每行最多收 16 项（扫码枪第 0–15 项）
+
+
 def publish(settings, meta, rows, by, session=None, progress=None, stores=None, vol=True):
     """分几次上传，最后一次服务器合成新目录。stores = {门店号: 门店数据行}（每家店只发给它自己的扫码枪）。返回 {"id", "items"}
     vol：带上正在发布的 VOLANTINO（with_volantino；publish_if_changed 自己先带过了传 False）"""
@@ -159,7 +162,10 @@ def publish(settings, meta, rows, by, session=None, progress=None, stores=None, 
     for sid, srows in sorted((stores or {}).items()):
         parts += [(int(sid), srows[i:i + PART]) for i in range(0, len(srows), PART)]
     res = None
+    trim = False
     for k, (sid, part) in enumerate(parts, 1):
+        if trim and sid is not None:
+            part = [r[:OLD_ROW_MAX] for r in part]
         body = {"upload": upload, "part": k, "parts": len(parts), "items": part, "by": by or "?"}
         if k == 1:      # 图片地址模板跟着目录发（扫码枪按条码取商品图片）
             import product_images as PI
@@ -167,7 +173,16 @@ def publish(settings, meta, rows, by, session=None, progress=None, stores=None, 
                                 imageBackupUrl=PI.backup_url(settings) or "")     # 主图没有时的备用图（"" = 设置里关了）
         if sid is not None:
             body["store"] = sid
-        res = BA._call(settings, "POST", "/api/erp/catalog", body=body, session=session)
+        try:
+            res = BA._call(settings, "POST", "/api/erp/catalog", body=body, session=session)
+        except BA.BookingApiError as e:
+            # 平台服务器还是旧版（每行最多 16 项）：门店数据行去掉新加的几项（60 / 90 天、去年同月销量）再发，
+            # 目录照样发得出去；服务器更新以后自动发完整的（2026-12-07「没发布：填的内容不完整」）
+            if e.code != "VALIDATION" or trim or sid is None or not any(len(r) > OLD_ROW_MAX for r in part):
+                raise
+            trim = True
+            body["items"] = [r[:OLD_ROW_MAX] for r in part]
+            res = BA._call(settings, "POST", "/api/erp/catalog", body=body, session=session)
         if progress:
             progress(k, len(parts))
     if not (res or {}).get("complete"):

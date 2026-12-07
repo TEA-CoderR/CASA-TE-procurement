@@ -133,6 +133,36 @@ def test_publish_sends_each_store_its_own_parts(monkeypatch, tmp_path):
     assert len(calls) > n
 
 
+def test_publish_trims_store_rows_when_server_is_old(monkeypatch):
+    # 旧版平台服务器每行最多 16 项：门店数据行去掉后面新加的几项再发，目录照样发出去
+    BA.set_token("k" * 40)
+    calls = []
+
+    from test_booking_api import _Resp
+
+    class S:
+        def __init__(self, bad=False):
+            self.bad = bad
+
+        def request(self, method, url, params=None, json=None, timeout=None, headers=None):
+            if self.bad or any(len(r) > 16 for r in json["items"]):
+                return _Resp(400, {"error": "VALIDATION", "message": "Too big"})
+            calls.append(json)
+            return _Resp(200, {"complete": json["part"] == json["parts"]})
+    s = S()
+    meta, rows = SC.build(GRID, QUOTES, {}, None)
+    long = ["8001"] + [None] * 15 + [[5, 7], [1] * 12]
+    res = SC.publish({}, meta, rows, "M", session=s, stores={1: [list(long)], 2: [list(long)]})
+    assert res["complete"]
+    st = [c for c in calls if c.get("store")]
+    assert [c["store"] for c in st] == [1, 2] and all(len(r) == 16 for c in st for r in c["items"])
+    # 别的错（或目录本身的错）照样报出来
+    s2 = S(bad=True)
+    import pytest
+    with pytest.raises(BA.BookingApiError):
+        SC.publish({}, meta, rows, "M", session=s2, stores={1: [list(long)]})
+
+
 def test_store_data_cached_for_a_few_hours(monkeypatch, tmp_path):
     runs = []
     monkeypatch.setattr(SC, "store_data", lambda *a, **k: runs.append(1) or {1: [["8001", 9]]})
