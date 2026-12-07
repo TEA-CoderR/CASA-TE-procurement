@@ -4,7 +4,7 @@
 """
 import json
 
-COMPANY_DEFAULTS_VER = 51          # v3.3.57 发布时同步
+COMPANY_DEFAULTS_VER = 52          # v3.3.58 发布时同步
 
 COMPANY_DEFAULTS = json.loads(r'''
 {
@@ -97,6 +97,39 @@ COMPANY_DEFAULTS = json.loads(r'''
   "lines_columns_ver": 1
  },
  "griglia_cols": {
+  "deter_replace_cols_hidden": [
+   "old_ean",
+   "new_ean",
+   "n"
+  ],
+  "deter_replace_cols_hidden_ver": 6,
+  "deter_replace_columns": [
+   "pick",
+   "old",
+   "stores",
+   "boxes",
+   "new",
+   "size",
+   "score",
+   "n",
+   "best",
+   "old_ean",
+   "new_ean"
+  ],
+  "deter_replace_columns_ver": 6,
+  "deter_replace_widths": {
+   "best": 76,
+   "boxes": 56,
+   "n": 0,
+   "new": 432,
+   "new_ean": 0,
+   "old": 432,
+   "old_ean": 0,
+   "pick": 39,
+   "score": 76,
+   "size": 120,
+   "stores": 150
+  },
   "gone_cols_hidden": [
    3,
    4
@@ -238,12 +271,16 @@ COMPANY_DEFAULTS = json.loads(r'''
   },
   "replace_cols_hidden": [
    "old_ean",
-   "new_ean"
+   "new_ean",
+   "stores",
+   "boxes"
   ],
-  "replace_cols_hidden_ver": 5,
+  "replace_cols_hidden_ver": 6,
   "replace_columns": [
    "pick",
    "old",
+   "stores",
+   "boxes",
    "new",
    "size",
    "score",
@@ -252,7 +289,7 @@ COMPANY_DEFAULTS = json.loads(r'''
    "old_ean",
    "new_ean"
   ],
-  "replace_columns_ver": 5,
+  "replace_columns_ver": 6,
   "replace_log_cols_hidden": [],
   "replace_log_cols_hidden_ver": 3,
   "replace_log_columns_ver": 3,
@@ -269,6 +306,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   },
   "replace_widths": {
    "best": 76,
+   "boxes": 0,
    "n": 72,
    "new": 425,
    "new_ean": 0,
@@ -276,7 +314,8 @@ COMPANY_DEFAULTS = json.loads(r'''
    "old_ean": 0,
    "pick": 39,
    "score": 76,
-   "size": 120
+   "size": 120,
+   "stores": 0
   }
  },
  "griglia_db_cols": {
@@ -1078,9 +1117,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "check_cols_hidden_ver": 8,
   "check_columns": [
    3,
-   16,
    4,
-   31,
    28,
    11,
    15,
@@ -1088,14 +1125,16 @@ COMPANY_DEFAULTS = json.loads(r'''
    20,
    0,
    30,
-   29,
    22,
    27,
    9,
+   31,
    10,
+   29,
    24,
    2,
    26,
+   16,
    17,
    18,
    5,
@@ -1113,18 +1152,17 @@ COMPANY_DEFAULTS = json.loads(r'''
   "check_columns_ver": 10,
   "check_fit2": 10,
   "check_fit3": 10,
-  "check_prod_user": true,
   "check_transit_shown": true,
   "check_widths": {
    "0": 132,
    "1": 0,
    "10": 0,
-   "11": 52,
+   "11": 50,
    "12": 0,
    "13": 0,
-   "14": 76,
+   "14": 69,
    "15": 106,
-   "16": 73,
+   "16": 102,
    "17": 0,
    "18": 0,
    "19": 0,
@@ -1138,8 +1176,8 @@ COMPANY_DEFAULTS = json.loads(r'''
    "26": 0,
    "27": 0,
    "28": 65,
-   "29": 94,
-   "3": 437,
+   "29": 146,
+   "3": 191,
    "30": 201,
    "31": 56,
    "4": 60,
@@ -1174,7 +1212,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "list_columns_ver": 1,
   "list_widths": {
    "0": 120,
-   "1": 4246,
+   "1": 4986,
    "2": 134,
    "3": 130,
    "4": 56,
@@ -1807,6 +1845,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "FillItemsDialog|名称|EAN|在订单里|日均 ↓|本店库存|库存够卖（天）|已订（箱）|每箱件数|一箱 €|加（箱） ✎|订后够卖（天）|加的金额 €": {
    "1": 145,
    "10": 109,
+   "2": 167,
    "4": 79,
    "5": 107,
    "6": 97
@@ -1993,7 +2032,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "transit_dlg_cols_hidden_ver": 1,
   "transit_dlg_columns_ver": 1,
   "write_excel": true,
-  "written_at": "12-05 11:05"
+  "written_at": "12-06 16:36"
  },
  "update_auto": true,
  "volantino": {
