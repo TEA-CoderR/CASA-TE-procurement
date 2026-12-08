@@ -1130,7 +1130,10 @@ class SelloutPage:
         self.b_moves = QPushButton(tr("调货建议"))
         self.b_moves.setToolTip(tr("压货的店里够卖很久的商品，调给同一个商品快卖断的店（要看两家以上门店）"))
         self.b_moves.clicked.connect(self.open_transfer_suggest)
-        for b in (self.b_act_set, self.b_acts, self.b_moves):
+        self.b_trs = CountButton(tr("门店调货"))
+        self.b_trs.setToolTip(tr("调货单：审批、门店拣货 / 收货、DDT、差异（数字 = 要你处理的：待审批、有差异、超时）"))
+        self.b_trs.clicked.connect(self.open_transfers)
+        for b in (self.b_act_set, self.b_acts, self.b_moves, self.b_trs):
             b.setMinimumHeight(32)
             ab.addWidget(b)
         ab.addStretch()
@@ -1786,8 +1789,29 @@ class SelloutPage:
         except Exception:
             act = due = 0
         self.b_acts.set_count(act or None)
+        self._paint_trs()
         self.b_acts.setToolTip(tr("现在生效的采销动作（全部门的）：到复查日的解除或延长") +
                                ("\n" + tr("{0} 个到复查日了", due) if due else ""))
+
+    def _paint_trs(self):
+        """「门店调货」按钮上的数字：待审批 + 有差异 + 超时没动的"""
+        try:
+            import transfer_flow as TF
+            n = TF.todo_count(TF.load(self.settings)) if TF.folder_of(self.settings) else 0
+        except Exception:
+            n = 0
+        if hasattr(self, "b_trs"):
+            self.b_trs.set_count(n or None)
+
+    def open_transfers(self, focus=None, undo=None):
+        from store_transfer_dialog import StoreTransferDialog
+        try:
+            dlg = StoreTransferDialog(self.win, self.ui, self.settings, focus=focus, undo=undo)
+        except Exception as e:
+            QMessageBox.warning(self.win, tr("门店调货"), str(e))
+            return
+        dlg.exec()
+        self._paint_trs()
 
     def _now_bal(self):
         """这次 SELL OUT 的 {(门店, 供应商): (采销平衡, 等级)}"""
@@ -1890,7 +1914,12 @@ class SelloutPage:
             QMessageBox.information(self.win, tr("调货建议"), tr("压货的店里没有能调给别的店的商品（或者货值太小）"))
             return
         period = f"{res['start']:%d/%m/%Y} – {res['end']:%d/%m/%Y}"
-        TransferSuggestDialog(self.win, self.ui, rows, self.settings, tr("销量按 {0}（{1} 天）", period, nd), period).exec()
+        dlg = TransferSuggestDialog(self.win, self.ui, rows, self.settings, tr("销量按 {0}（{1} 天）", period, nd), period)
+        dlg.exec()
+        if dlg.created:                       # 生成了调货单：接着打开「门店调货」审批
+            self.open_transfers(focus=dlg.created, undo=dlg.created_undo)
+        else:
+            self._paint_trs()
 
     def set_bal_pick(self, k):
         import sellout as SO

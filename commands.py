@@ -572,6 +572,101 @@ def portal_publish_orders(settings, rows, transit, via="desktop", session=None, 
     return {"written": res.get("written", 0), "closed": res.get("closed", 0), "skipped": skipped, "sent": True}
 
 
+# ===================================================================== 门店调货（第 1 期，2026-12-05）
+def transfer_book(settings, me=None):
+    """打开共享的调货单记录（订单跟踪文件夹里的 Trasferimenti (programma)；没设置文件夹抛错）"""
+    import transfer_flow as TF
+    if not TF.folder_of(settings):
+        raise RuntimeError(tr("还没设置订单跟踪文件夹（采购订单跟踪 → 设置），调货单没地方记"))
+    return TF.load(settings, me=me)
+
+
+def transfers_create(settings, book, suggestions, via="desktop", min_sheet=None):
+    """SELL OUT 调货建议 → 每对门店一张草稿（不调出 / 不调入的店去掉、已经在调的商品不再出、一张不到 € 50 不出）。
+    → (新编号, 撤销步骤, 草稿)"""
+    import transfer_flow as TF
+    sheets = TF.from_suggestions(suggestions, settings, book, TF.MIN_SHEET if min_sheet is None else min_sheet)
+    if not sheets:
+        return [], [], []
+    ids, undo = book.create_many(sheets)
+    audit(book.me, via, "transfers_create", {"sheets": [(s["frm"], s["to"], len(s["lines"])) for s in sheets]},
+          {"ids": ids, "value": round(sum(s["value"] for s in sheets), 2)})
+    return ids, undo, sheets
+
+
+def transfers_edit(book, tid, lines, note=None, via="desktop"):
+    undo = book.edit(tid, lines, note)
+    audit(book.me, via, "transfers_edit", {"id": tid, "lines": len(lines)})
+    return undo
+
+
+def transfers_approve(book, ids, via="desktop", today=None):
+    """批准（下一次同步发到门店扫码枪）→ 撤销步骤"""
+    undo = book.approve_many(list(ids), today=today)
+    audit(book.me, via, "transfers_approve", {"ids": list(ids)}, {"approved": len(undo)})
+    return undo
+
+
+def transfers_cancel(book, ids, why="", via="desktop"):
+    undo = book.cancel_many(list(ids), why=why)
+    audit(book.me, via, "transfers_cancel", {"ids": list(ids), "why": why}, {"cancelled": len(undo)})
+    return undo
+
+
+def transfers_close(book, ids, why="", via="desktop"):
+    """关单（接受差异 / 已经处理好了）。没走完的单门店那边一起关掉（下一次同步）"""
+    undo = book.close_many(list(ids), why=why)
+    audit(book.me, via, "transfers_close", {"ids": list(ids), "why": why}, {"closed": len(undo)})
+    return undo
+
+
+def transfers_undo(book, steps, via="desktop"):
+    book.undo(steps)
+    audit(book.me, via, "transfers_undo", {"steps": [list(x[:3]) for x in steps or []]})
+
+
+def transfers_sync(settings, book, db=None, via="desktop", session=None, log=print, publish=True, today=None):
+    """
+    和门店扫码枪同步一次：① 取回门店的拣货 / 收货（平台事件，取到哪记在 settings["transfer_flow"]["cursor"]，
+    调用的人负责存设置）② 数据库里认 DDT（db 给了才认；查不了只记日志）③ 四个数都对上的自动关单
+    ④ 批准了的单整份发到平台（publish）。→ {"events", "ddt": [(编号, DDT)], "closed": [编号], "sent", "ddt_error"}
+    """
+    import transfer_flow as TF
+    c = TF.cfg(settings)
+    book.reload()
+    events, nxt = TF.pull(settings, c.get("cursor") or 0, session=session)
+    n = book.apply_events(events)
+    c["cursor"] = int(nxt or 0)
+    out = {"events": n, "ddt": [], "closed": [], "sent": None, "ddt_error": None}
+    if db is not None:
+        try:
+            out["ddt"] = TF.match_ddt(book, db, today=today, log=log)
+        except Exception as e:
+            out["ddt_error"] = str(e)
+            log(tr("⚠ 调货单的 DDT 这次没认（数据库查不了）：{0}", R.db_error_text(e)))
+    out["closed"] = TF.auto_close(book)
+    if publish:
+        out["sent"] = TF.push(settings, book, c["cursor"], session=session)
+    audit(book.me, via, "transfers_sync", {"cursor": c["cursor"]},
+          {"events": n, "ddt": out["ddt"], "closed": out["closed"], "sent": out["sent"]})
+    return out
+
+
+def transfers_export_ddt(settings, book, tid, path, db=None, via="desktop"):
+    """导出 ERP 能导入的调货 Excel（格式照 ERP 导出的 1323361.xlsx）。数据库查不了也照导，商家编号用 SELL OUT 带来的"""
+    import transfer_flow as TF
+    t = book.trs[tid]
+    prods, stock = {}, {}
+    if db is not None:
+        try:
+            prods, stock = TF.ddt_extra(db, t)
+        except Exception:
+            pass
+    TF.export_ddt(t, path, prods, stock)
+    audit(book.me, via, "transfers_export_ddt", {"id": tid, "path": path})
+    return path
+
+
 # ===================================================================== 邮件（第 1 阶段：只读摸底）
 def mail_password(address):
     import credentials
