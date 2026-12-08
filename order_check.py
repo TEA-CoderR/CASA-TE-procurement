@@ -3025,6 +3025,9 @@ class OrderCheck:
                     all_tf = SO.export_transfers(moves, os.path.join(day_dir, f"调货单_全部门店_{tag}.xlsx"))
                 except Exception as e:
                     problems.append(tr("调货单没写上：{0}", e))
+                import commands as C                   # 订货时的调货 → 门店调货（待拣货，发到门店扫码枪）
+                C.transfers_from_order(self.settings, [dict(m, supplier=m.get("supplier") or "DETERSIVO") for m in moves],
+                                       "DETERSIVO · " + f"{datetime.now().day}/{datetime.now().month}", log=self.win.log)
             for sid in self.meta["stores"]:
                 if sid not in folders:                 # 没有要订的：不建文件夹、不生成主订单
                     continue

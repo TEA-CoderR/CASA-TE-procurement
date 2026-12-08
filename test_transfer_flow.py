@@ -229,3 +229,75 @@ def test_todo_count_and_commands_audit(tmp_path, monkeypatch):
     assert C.transfer_book(s).trs == {}
     with pytest.raises(RuntimeError):
         C.transfer_book({"tracking": {"folder": str(tmp_path / "manca")}})
+
+
+# ---------------------------------------------------------------- ①b 订货时的调货（2026-12-08）
+def _mv(frm, to, code, pcs, sup="MELONI", price=2.0):
+    return {"from": frm, "to": to, "path": "x.xlsx", "supplier": sup, "code": str(code), "ean": f"80{code}",
+            "desc": f"ART {code}", "pieces": pcs, "price": price, "value": pcs * price}
+
+
+def test_order_transfers_approved_merged_and_replaced(tmp_path):
+    today = date.today()
+    b = _book(tmp_path)
+    sh = TF.from_order([_mv(3, 5, 201, 4), _mv(3, 5, 202, 6.0), _mv(4, 5, 203, 3), _mv(3, 3, 204, 2), _mv(3, 5, 205, 0)])
+    assert [(s["frm"], s["to"], len(s["lines"])) for s in sh] == [(3, 5, 2), (4, 5, 1)]   # 同店 / 0 件不出
+    r = TF.add_order(b, sh, "订货 · MELONI · 8/12", today=today)
+    assert len(r["created"]) == 2 and not r["merged"]
+    t = b.trs[r["created"][0]]
+    assert TF.status(t) == "approved" and t["src"] == "order" and t["due"]   # 不用再批：直接待拣货
+    assert TF.source_text(t) == "订货 · MELONI · 8/12"
+    assert [x["code"] for x in TF.snapshot(b)[0]["lines"]] == ["201", "202"]
+    # 同一家供应商今天再生成一次：换成新的件数，不再多开一张；别的供应商加在后面（行号不挪）
+    r2 = TF.add_order(b, TF.from_order([_mv(3, 5, 201, 5), _mv(3, 5, 206, 2, sup="SAPI")]), "订货 · SAPI · 8/12", today=today)
+    assert not r2["created"] and r2["merged"] == [t["id"]]
+    t = b.trs[t["id"]]
+    assert [(x["code"], x["qty"]) for x in t["lines"]] == [("201", 5), ("202", 6), ("206", 2)]
+    # 同一个商品两家供应商的份：加起来
+    TF.add_order(b, TF.from_order([_mv(3, 5, 201, 3, sup="SAPI")]), "", today=today)
+    assert b.trs[t["id"]]["lines"][0]["qty"] == 8
+    assert TF.from_order_lines(b.trs[t["id"]]) == (3, 16)
+    # 另一台电脑读到的一样
+    other = _book(tmp_path, me="bob", host="PC2")
+    assert [(x["code"], x["qty"]) for x in other.trs[t["id"]]["lines"]] == [("201", 8), ("202", 6), ("206", 2)]
+    # 撤销：回到合并以前
+    b.undo(r2["undo"])
+    assert [(x["code"], x["qty"]) for x in b.trs[t["id"]]["lines"]] == [("201", 4), ("202", 6)]
+
+
+def test_order_transfers_merge_into_sellout_and_skip_picked(tmp_path):
+    today = date.today()
+    b = _book(tmp_path)
+    ids, _ = b.create_many([{"frm": 3, "to": 5, "lines": [dict(_sug(3, 5, 301, 10, 3.0))]}])
+    b.approve_many(ids, today=today)
+    r = TF.add_order(b, TF.from_order([_mv(3, 5, 301, 2), _mv(3, 5, 302, 4)]), "订货 · MELONI · 8/12", today=today)
+    assert r["merged"] == ids and not r["created"]
+    t = b.trs[ids[0]]
+    assert [(x["code"], x["qty"]) for x in t["lines"]] == [("301", 12), ("302", 4)]   # SELL OUT 10 + 订货 2
+    assert TF.source_text(t) == "SELL OUT + 订货 · MELONI · 8/12"
+    assert TF.from_order_lines(t) == (2, 6)
+    # 门店拣好了：不能再往里并；同一份再生成不会再出（不调两次），新商品另开一张
+    b.apply_events([{"id": 1, "extId": ids[0], "kind": "picked", "lines": [{"i": 0, "qty": 12}, {"i": 1, "qty": 4}],
+                     "colli": 1, "byName": "Marco", "at": "2026-12-08T10:00:00Z"}])
+    r = TF.add_order(b, TF.from_order([_mv(3, 5, 302, 4), _mv(3, 5, 303, 1)]), "订货 · MELONI · 8/12", today=today)
+    assert [x[2] for x in r["skipped"]] == ["ART 302"]
+    assert len(r["created"]) == 1 and [x["code"] for x in b.trs[r["created"][0]]["lines"]] == ["303"]
+    # 拣好的单行数没变
+    assert len(b.trs[ids[0]]["lines"]) == 2
+
+
+def test_commands_transfers_from_order_never_blocks(tmp_path, monkeypatch):
+    import commands as C
+    logs = []
+    # 没设置订单跟踪文件夹：只记日志
+    r = C.transfers_from_order({}, [_mv(3, 5, 401, 4)], "订货", log=logs.append, sync=False)
+    assert r["error"] and not r["created"] and logs
+    # 演练：不写
+    r = C.transfers_from_order({"_dry_run": True}, [_mv(3, 5, 401, 4)], "订货", log=logs.append)
+    assert not r["created"] and r["error"] is None
+    # 正常：写进订单跟踪文件夹下面
+    st = {"tracking": {"folder": str(tmp_path)}}
+    monkeypatch.setattr(C, "audit", lambda *a, **k: None)
+    r = C.transfers_from_order(st, [_mv(3, 5, 401, 4)], "订货 · MELONI · 8/12", log=logs.append, sync=False)
+    assert len(r["created"]) == 1
+    assert (tmp_path / TF.DIR).is_dir()

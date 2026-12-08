@@ -3,6 +3,9 @@
 
 一张调货单 = 一家调出店 → 一家调入店。程序管单子，门店在扫码枪上动手：
   ① 建议   SELL OUT「调货建议」→ 每对门店一张草稿（from_suggestions），一张合计不到 € MIN_SHEET 不出
+     ①b 订货 总仓 / 门店采购生成订单、DETERSIVO 开始比价时算出来的门店间调货（调入店已经少订了这些）
+           → 直接「待拣货」（add_order：用户 2026-12-08「订货审核时已经看过了，不用再批」）；
+           同一天、同两家店还没拣的单合成一张（往后加行），同一家供应商再生成一次 = 换成新的件数
   ② 审批   采购部在「门店调货」窗口改件数、删行、批准；批准的单发到预约平台（snapshot → PUT /api/erp/transfers）
   ③ 拣货   调出店扫码枪拣（平台事件 picked：每行拣了几件、少了的原因、几箱、谁拣的）
   ④ 开 DDT 调出店在 ERP 开调货 DDT；程序可以导出 ERP 能导入的 Excel（export_ddt，格式照用户给的 1323361.xlsx）
@@ -175,6 +178,9 @@ class Book:
         elif k == "edit" and t["state"] == "draft":
             t["lines"] = list(e.get("lines") or [])
             t["note"] = e.get("note", t["note"])
+        elif k == "lines" and t["state"] == "approved" and t["picked"] is None and not t["ddt"]:
+            t["lines"] = list(e.get("lines") or [])          # 订货时的调货并进还没拣的单（只往后加行 / 改订货那一份）
+            t["note"] = e.get("note", t["note"])
         elif k == "approve" and t["state"] == "draft":
             t["state"], t["approved"], t["approved_by"], t["due"] = "approved", e["t"], e.get("by") or "", e.get("due")
         elif k == "state":                       # 取消 / 关单 / 撤销（回到以前的状态）
@@ -268,6 +274,8 @@ class Book:
                 evs.append(self._ev("del", s[1]))
             elif s[0] == "edit":
                 evs.append(self._ev("edit", s[1], lines=s[2], note=s[3]))
+            elif s[0] == "lines":
+                evs.append(self._ev("lines", s[1], lines=s[2], note=s[3]))
             elif s[0] == "state":
                 evs.append(self._ev("state", s[1], to=s[2]))
         if evs:
@@ -419,6 +427,166 @@ def from_suggestions(rows, settings=None, book=None, min_sheet=MIN_SHEET):
     for s in out:
         s["lines"].sort(key=lambda x: (x["dept"], x["name"]))
     return sorted(out, key=lambda s: -s["value"])
+
+
+# ===================================================================== ①b 订货时的调货（2026-12-08）
+def part_key(m):
+    """一行调货属于哪一份：订货的按供应商分（同一天同一家供应商再生成一次 = 换掉这一份），SELL OUT 的叫 sellout"""
+    return "o:" + str(m.get("supplier") or m.get("sup") or "?")[:60]
+
+
+def _parts(x, src):
+    """旧的行没有 parts：整行算这张单原来来源的一份"""
+    p = x.get("parts")
+    return dict(p) if isinstance(p, dict) and p else {("sellout" if src != "order" else "o:?"): int(x.get("qty") or 0)}
+
+
+def from_order(moves):
+    """
+    订货算出来的调货（transfers.plan / 门店采购 calc["transfers"] / DETERSIVO 的 moves，和导出的调货单 Excel 同一份）
+    → [{frm, to, lines: [{code, ean, name, dept, sup, qty, price, parts}], value}]，每对门店一张。件数取整（调货按件）。
+    """
+    sheets = {}
+    for m in moves or []:
+        try:
+            frm, to = int(m["from"]), int(m["to"])
+            q = int(round(float(m.get("pieces") or 0)))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if q <= 0 or frm == to:
+            continue
+        code, ean = str(m.get("code") or "").strip(), str(m.get("ean") or "").strip()
+        if not code and not ean:
+            continue
+        s = sheets.setdefault((frm, to), {"frm": frm, "to": to, "lines": {}, "value": 0.0})
+        x = s["lines"].get(code or ean)
+        if x is None:
+            x = s["lines"][code or ean] = {"code": code, "ean": ean, "name": str(m.get("desc") or m.get("name") or ""),
+                                           "dept": str(m.get("dept") or ""), "sup": m.get("supplier") or "", "qty": 0,
+                                           "price": round(float(m.get("price") or 0), 4), "parts": {}}
+        k = part_key(m)
+        x["parts"][k] = x["parts"].get(k, 0) + q
+        x["qty"] = sum(x["parts"].values())
+        s["value"] += q * float(m.get("price") or 0)
+    out = []
+    for s in sheets.values():
+        s["lines"] = sorted(s["lines"].values(), key=lambda x: (x["dept"], x["name"]))
+        out.append(s)
+    return sorted(out, key=lambda s: -s["value"])
+
+
+def _same_day(t, today):
+    return str(t.get("created") or "")[:10] == _iso(today) or str(t.get("approved") or "")[:10] == _iso(today)
+
+
+def mergeable(t, frm, to, today):
+    """能把订货的调货并进去的单：同两家店、今天建的 / 今天批的、已批准、门店还没拣、还没认出 DDT"""
+    return (t["frm"] == frm and t["to"] == to and t["state"] == "approved" and t["picked"] is None
+            and not t["ddt"] and _same_day(t, today))
+
+
+def merge_lines(old, new, src=""):
+    """
+    把订货的行并进一张单：同一个商品同一份（同一家供应商）换成新的件数，别的份加上；新商品加在最后
+    （门店拣货事件按行号认，已有的行不挪位置）。→ (新的行, 加了 / 改了几行)
+    """
+    out = [dict(x, parts=_parts(x, src)) for x in old]
+    idx = {}
+    for i, x in enumerate(out):
+        idx.setdefault(str(x.get("code") or x.get("ean")), i)
+    n = 0
+    for y in new:
+        i = idx.get(str(y.get("code") or y.get("ean")))
+        if i is None:
+            out.append(dict(y, parts=dict(y["parts"])))
+            idx[str(y.get("code") or y.get("ean"))] = len(out) - 1
+            n += 1
+            continue
+        p = out[i]["parts"]
+        before = dict(p)
+        p.update(y["parts"])
+        if p != before:
+            out[i]["qty"] = min(sum(p.values()), MAX_LINE_QTY)
+            n += 1
+    return out, n
+
+
+def add_order(book, sheets, label="", today=None):
+    """
+    订货时的调货写进调货单，直接「待拣货」（门店扫码枪下次同步就看得到）。
+    · 同两家店今天已经有还没拣的单（mergeable）→ 并进去（merge_lines），不再多开一张（少拣一次、少开一张 DDT）
+    · 同一份（同一家供应商）今天已经在一张门店拣了 / 在路上的单里 → 这一行不再出（重新生成订单不会调两次），记进 skipped
+    → {"created": [编号], "merged": [编号], "skipped": [(调出, 调入, 商品名)], "undo": 撤销步骤}
+    """
+    today = today or date.today()
+    created, merged, skipped, undo, evs = [], [], [], [], []
+    for s in sheets or []:
+        frm, to = int(s["frm"]), int(s["to"])
+        done = set()                           # 今天已经在走（拣了 / 在路上）的 (商品, 份)
+        for t in book.trs.values():
+            if t["frm"] == frm and t["to"] == to and t["state"] in ("approved", "closed") and _same_day(t, today) \
+                    and not mergeable(t, frm, to, today):
+                for x in t["lines"]:
+                    for k in _parts(x, t.get("src")):
+                        done.add((str(x.get("code") or x.get("ean")), k))
+        lines = []
+        for y in s["lines"]:
+            key = str(y.get("code") or y.get("ean"))
+            if any((key, k) in done for k in y["parts"]):
+                skipped.append((frm, to, y.get("name") or key))
+                continue
+            lines.append(y)
+        if not lines:
+            continue
+        target = next((t for t in sorted(book.trs.values(), key=lambda t: str(t["created"]))
+                       if mergeable(t, frm, to, today)), None)
+        note = label or "订货时的调货"
+        if target is not None:
+            new, n = merge_lines(target["lines"], lines, target.get("src"))
+            if not n:
+                continue
+            bad = [x for x in new if x["qty"] > MAX_LINE_QTY]
+            if bad:
+                raise ValueError(f"{bad[0].get('name') or bad[0].get('code')}：{bad[0]['qty']} 件太多了，检查一下")
+            nt = target["note"] if label and label in (target["note"] or "") else \
+                " · ".join(x for x in (target["note"], label) if x)
+            undo.append(("lines", target["id"], list(target["lines"]), target["note"]))
+            evs.append(book._ev("lines", target["id"], lines=new, note=nt))
+            merged.append(target["id"])
+            continue
+        i = "T" + datetime.now().strftime("%y%m%d") + "-" + uuid.uuid4().hex[:6]
+        evs.append(book._ev("create", i, frm=frm, to=to, lines=lines, note=note, src="order"))
+        evs.append(book._ev("approve", i, due=_iso(today + timedelta(days=DUE_DAYS))))
+        created.append(i)
+        undo.append(("del", i))
+    if evs:
+        book._write(evs)
+    return {"created": created, "merged": merged, "skipped": skipped, "undo": undo}
+
+
+def source_text(t):
+    """调货单从哪来：「SELL OUT」/「订货 · MELONI · 8/12」/ 两个都有（并过的单）"""
+    srcs = set()
+    for x in t.get("lines") or []:
+        for k in _parts(x, t.get("src")):
+            srcs.add("order" if str(k).startswith("o:") else "sellout")
+    out = []
+    if "sellout" in srcs:
+        out.append("SELL OUT")
+    if "order" in srcs:
+        out.append(str(t.get("note") or "").strip() or "订货")
+    return " + ".join(out)
+
+
+def from_order_lines(t):
+    """这张单里订货带来的件数合计（取消时提醒：调入店那几箱是少订的）→ (行数, 件数)"""
+    n = q = 0
+    for x in t.get("lines") or []:
+        o = sum(v for k, v in _parts(x, t.get("src")).items() if str(k).startswith("o:"))
+        if o > 0:
+            n += 1
+            q += o
+    return n, q
 
 
 # ===================================================================== ② 发到平台

@@ -71,6 +71,13 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
   不在的只记替代记录（`no_grid`）；之后重新 `deter_check` 才换进去。演练模式不能登记（Griglia 和替代记录是真的）。
 - 业务：`deter_replace.py` + `commands.deter_replacements / deter_apply_replacements`；测试 test_deter_replace.py。
 
+## 第 6 期：门店调货（2026-12-08）
+- `transfers_list` / `transfer_get`（只读）：调货单（状态、来源 SELL OUT / 订货、件数、货值、超时 / 对不上的）和每一行四个数（批准 / 拣了 / DDT / 收到）。
+- `transfers_action_prepare`（两步）：approve / cancel / close → 确认号 → `apply_change`；取消订货来的单会写「调入店少订了，要另外补订」。
+- `transfers_sync_prepare`（两步）：和门店扫码枪同步（取回拣货 / 收货、认 DDT、对上的关单、批准的单发到平台）。
+- 订货时的调货不用单独调：`store_generate_orders` / `deter_confirm` 生成订单时自动写成「待拣货」的调货单（`commands.transfers_from_order`）。
+- 演练模式下写操作都挡住（调货单是真的共享记录）。业务：`transfer_flow.py` + `commands.transfers_*`；测试 test_mcp_transfer.py。
+
 ## 代码
 - `mcp_server.py`：JSON-RPC 2.0 一行一条（MCP stdio），initialize / tools/list / tools/call / ping；stdout 只写协议，别的 print 都改到 stderr。
 - `mcp_tools.py`：工具（不依赖界面）。以后加工具：写一个 `fn(ctx, args)` → 放进 `build_tools()`；会改数据的先和用户商量怎么确认。

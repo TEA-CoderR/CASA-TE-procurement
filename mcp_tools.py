@@ -560,13 +560,19 @@ def _apply_agent(ctx, kind, a):
     return t.run(ctx, dict(a["args"]))
 
 
+def _apply_transfer(ctx, kind, a):
+    import mcp_transfer as MTR
+    return MTR.apply(ctx, kind, a)
+
+
 def _apply_deter(ctx, kind, a):
     import mcp_deter as MD
     return MD.apply(ctx, kind, a)
 
 
 EXTRA_KINDS = {"agent": _apply_agent, "deter_confirm": _apply_deter, "deter_compare": _apply_deter, "deter_send": _apply_deter,
-               "deter_rule_add": _apply_deter, "deter_rule_remove": _apply_deter, "deter_replace": _apply_deter}
+               "deter_rule_add": _apply_deter, "deter_rule_remove": _apply_deter, "deter_replace": _apply_deter,
+               "transfer": _apply_transfer}
 AGENT_WRITE = ("store_generate_orders", "order_mail_send")      # orders_update / mail_apply 已经有 MCP 自己的 *_prepare
 
 
@@ -635,7 +641,8 @@ def build_tools():
     except Exception:
         pass
     import mcp_deter as MD
-    return tools + MD.tools() + write_tools()
+    import mcp_transfer as MTR
+    return tools + MD.tools() + MTR.tools() + write_tools()
 
 
 def call(tools, ctx, name, args):

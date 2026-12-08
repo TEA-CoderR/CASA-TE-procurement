@@ -36,7 +36,7 @@ def _num(v):
 
 
 class StoreTransferDialog(QDialog):
-    COLS = ["编号", "调出门店", "调入门店", "状态", "商品数", "件数", "货值 €", "拣货", "DDT", "收货", "要处理", "批准人", "建立"]
+    COLS = ["编号", "调出门店", "调入门店", "状态", "商品数", "件数", "货值 €", "拣货", "DDT", "收货", "要处理", "批准人", "建立", "来源"]
     LCOLS = ["品名", "Cod.Art.", "EAN", "部门", "批准", "拣了", "少拣原因", "DDT", "收到", "坏了", "货值 €"]
     NUM = (4, 5, 6)
     LNUM = (4, 5, 7, 8, 9, 10)
@@ -238,7 +238,7 @@ class StoreTransferDialog(QDialog):
         return [t["id"], _sn(t["frm"]), _sn(t["to"]), tr(TF.STATUS[st][0]), str(len(t["lines"])),
                 _num(TF.pieces(t)), f"{TF.value(t):,.2f}", pk,
                 (t["ddt"] or "") + (f" · {_dm(t['ddt_on'])}" if t["ddt_on"] else ""), rc, self._todo(t),
-                t["approved_by"] or "", _dm(t["created"])][c]
+                t["approved_by"] or "", _dm(t["created"]), TF.source_text(t)][c]
 
     def _key(self, i, c):
         t = self.rows[i]
@@ -391,6 +391,12 @@ class StoreTransferDialog(QDialog):
             return
         picked = sum(1 for i in ids if self.book.trs[i]["picked"] is not None)
         warn = tr("\n其中 {0} 张门店已经拣好了：要告诉门店把货放回去。", picked) if picked else ""
+        lines = pcs = 0
+        for i in ids:                              # 订货时的调货：调入店那几箱是少订的，取消了就缺货
+            n, q = TF.from_order_lines(self.book.trs[i])
+            lines, pcs = lines + n, pcs + q
+        if lines:
+            warn += tr("\n⚠ 其中 {0} 个商品（{1} 件）是订货时算的调货：调入店已经少订了这些，取消后要另外补订。", lines, pcs)
         why, ok = QInputDialog.getText(self, tr("取消调货单"),
                                        tr("取消 {0} 张调货单？门店扫码枪上同步后消失。{1}\n原因（可以不写）：", len(ids), warn))
         if not ok:

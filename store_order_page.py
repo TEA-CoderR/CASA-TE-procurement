@@ -2166,6 +2166,11 @@ class StoreOrderPage:
                                                               log=lambda m: log(f"[{tr(self.TITLE)}] " + m))
                 except Exception as e:
                     log(tr("⚠ 订单跟踪没登记上：{0}", e))
+                mv = S.generated_transfers(calc, res)     # 订货时的调货 → 门店调货（待拣货，发到门店扫码枪）
+                if mv:
+                    import commands as C
+                    res["transfer_flow"] = C.transfers_from_order(self.settings, mv, S.transfer_label(mv),
+                                                                  log=lambda m: log(f"[{tr(self.TITLE)}] " + m))
                 dlg.post_finished(True, tr("生成 {0} 个订单文件", len(S.written_files(res["written"]))))
                 res["sig"] = sig
                 self.sig.done.emit((res, None))

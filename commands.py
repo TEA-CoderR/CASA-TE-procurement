@@ -652,6 +652,44 @@ def transfers_sync(settings, book, db=None, via="desktop", session=None, log=pri
     return out
 
 
+def transfers_from_order(settings, moves, label="", via="desktop", log=print, today=None, sync=True, session=None):
+    """
+    订货时算出来的门店间调货（生成订单 / DETERSIVO 开始比价，和导出的调货单 Excel 同一份）→ 调货单，直接「待拣货」
+    （用户 2026-12-08：订货审核时看过了，不用再批；同一天同两家店合成一张）。sync = 记好以后马上和门店同步一次
+    （发到扫码枪）。做不成只记日志、返回 error，不挡生成订单（Excel 调货单照样有）。
+    → {"created", "merged", "skipped", "undo", "sent", "error"}
+    """
+    import transfer_flow as TF
+    out = {"created": [], "merged": [], "skipped": [], "undo": [], "sent": None, "error": None}
+    sheets = TF.from_order(moves)
+    if not sheets:
+        return out
+    if (settings or {}).get("_dry_run"):
+        log(tr("[演练] 订货时的调货不写进门店调货（{0} 张）", len(sheets)))
+        return out
+    try:
+        book = transfer_book(settings)
+        res = TF.add_order(book, sheets, label=label, today=today)
+    except Exception as e:                      # noqa: BLE001  没设置订单跟踪文件夹 / 文件夹打不开
+        out["error"] = str(e)
+        log(tr("⚠ 订货时的调货没写进「门店调货」（只有 Excel 调货单）：{0}", e))
+        return out
+    out.update(res)
+    audit(book.me, via, "transfers_from_order", {"label": label, "sheets": [(s["frm"], s["to"], len(s["lines"])) for s in sheets]},
+          {"created": res["created"], "merged": res["merged"], "skipped": len(res["skipped"])})
+    if res["created"] or res["merged"]:
+        log(tr("✔ 门店调货：新开 {0} 张、并进 {1} 张（待拣货，门店扫码枪上看得到）", len(res["created"]), len(res["merged"])))
+    for frm, to, name in res["skipped"][:10]:
+        log(tr("⚠ 调货 {0} → {1}「{2}」今天已经在调（门店拣过了），这次没再出", TF.store_name(frm), TF.store_name(to), name))
+    import booking_api as BA
+    if sync and (res["created"] or res["merged"]) and BA.ready(settings):
+        try:
+            out["sent"] = transfers_sync(settings, book, via=via, session=session, log=log)["sent"]
+        except Exception as e:                  # noqa: BLE001  平台没更新 / 连不上：下次「和门店同步」再发
+            log(tr("⚠ 调货单这次没发到门店扫码枪（下次「和门店同步」再发）：{0}", e))
+    return out
+
+
 def transfers_export_ddt(settings, book, tid, path, db=None, via="desktop"):
     """导出 ERP 能导入的调货 Excel（格式照 ERP 导出的 1323361.xlsx）。数据库查不了也照导，商家编号用 SELL OUT 带来的"""
     import transfer_flow as TF
@@ -2006,6 +2044,9 @@ def store_allocate(settings, calc, suppliers=None, log=print, progress=None, act
     colli = {p: v for p, v in copy.deepcopy(calc["_ui"]["colli"]).items() if p in keep}
     edited = {k for k in calc.get("_edited") or set() if k[0] in keep}
     res = S.allocate(sub, colli, su["fill"], out_root, log=log, edited=edited, progress=progress)
+    mv = S.generated_transfers(sub, res)          # 订货时的调货 → 门店调货（待拣货）
+    if mv:
+        res["transfer_flow"] = transfers_from_order(settings, mv, S.transfer_label(mv), via=via, log=log)
     try:
         res["tracked"] = OT.register_store_orders(settings, res["written"], source=su["source"], log=log)
     except Exception as e:
