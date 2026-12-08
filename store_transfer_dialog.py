@@ -232,6 +232,8 @@ class StoreTransferDialog(QDialog):
         if t["picked"] is not None:
             got = sum(int(p.get("qty") or 0) for p in t["picked"])
             pk = tr("{0} 件 · {1} 箱 · {2}", got, t["colli"] or 0, t["picked_by"] or "")
+            if t.get("pallets"):
+                pk += tr(" · {0} 板", t["pallets"])
         rc = ""
         if t["received"] is not None:
             rc = tr("{0} · {1}", _dm(t["received_at"]), t["received_by"] or "")

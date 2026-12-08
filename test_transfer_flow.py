@@ -301,3 +301,44 @@ def test_commands_transfers_from_order_never_blocks(tmp_path, monkeypatch):
     r = C.transfers_from_order(st, [_mv(3, 5, 401, 4)], "订货 · MELONI · 8/12", log=logs.append, sync=False)
     assert len(r["created"]) == 1
     assert (tmp_path / TF.DIR).is_dir()
+
+
+def test_snapshot_dept_names_ddt_details_and_pallets(tmp_path):
+    """分类号换成名字（用户 2026-12-08）、DDT 清单要的商家编号 / 编码 / 库存跟着发，扫码枪写的板架数记下来"""
+    b, i = _approved(tmp_path)
+    b.trs[i]["lines"][0]["dept"] = "8"
+    code0, code1 = str(b.trs[i]["lines"][0]["code"]), str(b.trs[i]["lines"][1]["code"])
+    info = {"cats": {8: "CASALINGHI", 4: "DETERSIVI"}, "prods": {code0: {"sup": 301.0, "sup_code": "A-1", "cat": 8},
+                                                                 code1: {"sup": None, "sup_code": "", "cat": 4}},
+            "stock": {(3, code0): 40.0}}
+    lines = TF.snapshot(b, info)[0]["lines"]
+    assert lines[0]["dept"] == "CASALINGHI" and lines[0]["sup"] == "301" and lines[0]["supCode"] == "A-1" and lines[0]["stock"] == 40
+    assert "sup" not in lines[1] and "stock" not in lines[1]
+    assert TF.snapshot(b)[0]["lines"][0]["dept"] == "8"                       # 查不到名字：照原样
+    assert TF.dept_name("", {4: "DETERSIVI"}, 4) == "DETERSIVI" and TF.dept_name("BUCATO", {}) == "BUCATO"
+    ev = _ev(21, i, "picked", [{"i": 0, "qty": 10, "reason": None}, {"i": 1, "qty": 20, "reason": None}], 0)
+    ev["pallets"] = 2
+    assert b.apply_events([ev]) == 1
+    b.reload()
+    assert b.trs[i]["pallets"] == 2 and b.trs[i]["colli"] == 0
+
+
+def test_ddt_info_reads_products_stock_and_categories(tmp_path, monkeypatch):
+    import pandas as pd
+    import reorder_service as R
+    import sellout as SO
+    b, i = _approved(tmp_path)
+    sqls = []
+
+    def fake(sql, db, params=None):
+        sqls.append(sql)
+        if "FROM prodotti" in sql:
+            return pd.DataFrame([{"c": 101, "sup": 301, "sc": " A-1 ", "cat": 8.0}])
+        return pd.DataFrame([{"c": 101, "g3": 12.0}, {"c": 102, "g3": None}])
+    monkeypatch.setattr(R, "read_sql_retry", fake)
+    monkeypatch.setattr(SO, "category_tree", lambda db: {"cats": {8: "CASALINGHI"}, "subs": {}})
+    info = TF.ddt_info(object(), b)
+    assert info["prods"]["101"] == {"sup": 301, "sup_code": "A-1", "cat": 8} and info["stock"] == {(3, "101"): 12.0}
+    assert "G3 AS g3" in sqls[1] and info["cats"] == {8: "CASALINGHI"}
+    b.trs[i]["lines"][0]["dept"] = "8"
+    assert TF.snapshot(b, info)[0]["lines"][0]["dept"] == "CASALINGHI"

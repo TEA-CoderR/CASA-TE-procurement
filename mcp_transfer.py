@@ -29,7 +29,8 @@ def _row(t, today=None):
     st = TF.status(t)
     return {"编号": t["id"], "调出": TF.store_name(t["frm"]), "调入": TF.store_name(t["to"]), "状态": TF.STATUS[st][0],
             "来源": TF.source_text(t), "商品数": len(t["lines"]), "件数": TF.pieces(t), "货值": round(TF.value(t), 2),
-            "建立": str(t["created"])[:16], "拣货": (f"{t['picked_by']} · {t['colli'] or 0} 箱" if t["picked"] is not None else None),
+            "建立": str(t["created"])[:16], "拣货": (f"{t['picked_by']} · {t['colli'] or 0} 箱" + (f" · {t['pallets']} 板" if t.get("pallets") else "")
+                   if t["picked"] is not None else None),
             "DDT": t["ddt"], "收货": (t["received_by"] or "门店") if t["received"] is not None else None,
             "要处理": [x for x in [TF.overdue(t, today)] + TF.issues(t) if x] or None}
 

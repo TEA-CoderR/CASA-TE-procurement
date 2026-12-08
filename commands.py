@@ -646,7 +646,13 @@ def transfers_sync(settings, book, db=None, via="desktop", session=None, log=pri
             log(tr("⚠ 调货单的 DDT 这次没认（数据库查不了）：{0}", R.db_error_text(e)))
     out["closed"] = TF.auto_close(book)
     if publish:
-        out["sent"] = TF.push(settings, book, c["cursor"], session=session)
+        info = None
+        if db is not None:                       # 分类名字 + DDT 清单要的商家编号 / 编码 / 库存（查不了照样发）
+            try:
+                info = TF.ddt_info(db, book)
+            except Exception as e:               # noqa: BLE001
+                log(tr("⚠ 调货单的分类名字 / DDT 清单资料这次没查到（照样发）：{0}", R.db_error_text(e)))
+        out["sent"] = TF.push(settings, book, c["cursor"], session=session, info=info)
     audit(book.me, via, "transfers_sync", {"cursor": c["cursor"]},
           {"events": n, "ddt": out["ddt"], "closed": out["closed"], "sent": out["sent"]})
     return out

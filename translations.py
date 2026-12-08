@@ -6475,5 +6475,7 @@ TRANSLATIONS = {
     '⚠ 订货时的调货没写进「门店调货」（只有 Excel 调货单）：{0}': ('⚠ Transfers from the order were not written into "Store transfers" (only the Excel transfer sheet): {0}', '⚠ I trasferimenti dell\'ordine non sono stati scritti in «Trasferimenti tra negozi» (solo il foglio Excel): {0}'),
     '⚠ 调货单这次没发到门店扫码枪（下次「和门店同步」再发）：{0}': ('⚠ The transfer sheets were not sent to the store scanners this time (they go with the next "Sync with stores"): {0}', '⚠ I trasferimenti non sono stati inviati agli scanner dei negozi (partono con la prossima «Sincronizza con i negozi»): {0}'),
     '\n⚠ 其中 {0} 个商品（{1} 件）是订货时算的调货：调入店已经少订了这些，取消后要另外补订。': ('\n⚠ {0} items ({1} pcs) are transfers worked out when ordering: the receiving store ordered that much less, so after cancelling it must be ordered separately.', '\n⚠ {0} articoli ({1} pz) sono trasferimenti calcolati nell\'ordine: il negozio che riceve ne ha ordinati di meno, dopo l\'annullamento vanno ordinati a parte.'),
+    ' · {0} 板': (' · {0} pallets', ' · {0} bancali'),
+    '⚠ 调货单的分类名字 / DDT 清单资料这次没查到（照样发）：{0}': ('⚠ Department names / DDT list details of the transfers could not be read this time (sent anyway): {0}', '⚠ Nomi dei reparti / dati della lista DDT dei trasferimenti non letti questa volta (inviati comunque): {0}'),
     # ==== B 新加的翻译写在这一行上面 ====
 }

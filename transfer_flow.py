@@ -57,6 +57,15 @@ def _safe(s):
     return re.sub(r"[^A-Za-z0-9_.-]+", "-", str(s or "")).strip("-") or "x"
 
 
+def _i(v):
+    """整数（"8" / 8.0 / 8 → 8），不是数 → None"""
+    try:
+        f = float(v)
+        return int(f) if f == int(f) else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _iso(d):
     return d.isoformat() if hasattr(d, "isoformat") else (str(d)[:10] if d else None)
 
@@ -167,7 +176,7 @@ class Book:
             self.trs[i] = {"id": i, "frm": int(e["frm"]), "to": int(e["to"]), "lines": list(e.get("lines") or []),
                            "note": e.get("note") or "", "src": e.get("src") or "", "created": e["t"], "by": e.get("by") or "",
                            "state": "draft", "approved": None, "approved_by": "", "due": None,
-                           "picked": None, "colli": None, "picked_by": "", "picked_at": None,
+                           "picked": None, "colli": None, "pallets": None, "picked_by": "", "picked_at": None,
                            "received": None, "received_by": "", "received_at": None,
                            "ddt": None, "ddt_on": None, "ddt_lines": None, "closed_why": "", "pev": []}
             return
@@ -197,6 +206,7 @@ class Book:
             if k == "picked" and t["picked"] is None:
                 t["picked"], t["colli"], t["picked_by"], t["picked_at"] = \
                     list(e.get("lines") or []), e.get("colli"), e.get("name") or "", e.get("at") or e["t"]
+                t["pallets"] = e.get("pallets")          # 板架（2026-12-08 起扫码枪可以写）
             elif k == "received" and t["received"] is None:
                 t["received"], t["received_by"], t["received_at"] = list(e.get("lines") or []), e.get("name") or "", e.get("at") or e["t"]
         elif k == "ddt":
@@ -290,7 +300,7 @@ class Book:
             if t is None or x.get("id") in t["pev"] or x.get("kind") not in ("picked", "received"):
                 continue
             evs.append(self._ev(x["kind"], t["id"], pev=x.get("id"), lines=x.get("lines") or [], colli=x.get("colli"),
-                                name=x.get("byName") or "", at=x.get("at")))
+                                pallets=x.get("pallets"), name=x.get("byName") or "", at=x.get("at")))
         if evs:
             self._write(evs)
         return len(evs)
@@ -590,25 +600,93 @@ def from_order_lines(t):
 
 
 # ===================================================================== ② 发到平台
-def snapshot(book):
-    """批准了、还没关 / 取消的单 → 平台的格式（行的顺序 = 门店事件里的行号，批准后不再变）"""
+def dept_name(dept, cats, cat=None):
+    """
+    分类给扫码枪看名字（用户 2026-12-08「调货里那些分类数字改成分类名字」）：行里记的是大类号（"8"）就换成
+    categorie 表的名字；没记就用商品本身的大类；查不到名字保持原样
+    """
+    d = str(dept or "").strip()
+    n = _i(d) if d.isdigit() else None
+    if n is not None and n in (cats or {}):
+        return cats[n]
+    if not d and cat is not None and cat in (cats or {}):
+        return cats[cat]
+    return d
+
+
+def _line_out(x, frm, info):
+    info = info or {}
+    code = str(x.get("code") or "")
+    p = (info.get("prods") or {}).get(code) or {}
+    sup = p.get("sup", x.get("sup_id"))
+    stock = (info.get("stock") or {}).get((int(frm), code))
+    out = {"ean": str(x.get("ean") or "")[:20], "code": code[:40], "name": str(x.get("name") or "")[:200],
+           "dept": dept_name(x.get("dept"), info.get("cats"), p.get("cat"))[:80], "qty": int(x["qty"])}
+    # 门店网页下载的 DDT 清单（ERP 导入）要的：商家编号 / 商家编码 / 调出店库存（和「导出 DDT」一样）
+    if sup not in (None, ""):
+        out["sup"] = str(_i(sup) if _i(sup) is not None else sup)[:20]
+    if p.get("sup_code"):
+        out["supCode"] = str(p["sup_code"])[:60]
+    if stock is not None:
+        try:
+            out["stock"] = int(round(float(stock)))
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def snapshot(book, info=None):
+    """
+    批准了、还没关 / 取消的单 → 平台的格式（行的顺序 = 门店事件里的行号，批准后不再变）。
+    info = ddt_info()：分类名字、商家编号 / 编码、调出店库存（没给就只发行本身）
+    """
     out = []
     for t in book.trs.values():
         if t["state"] != "approved":
             continue
         out.append({"extId": t["id"], "from": t["frm"], "to": t["to"], "due": t["due"], "note": t["note"] or None,
                     "ddt": t["ddt"], "ddtOn": t["ddt_on"], "state": "open",
-                    "lines": [{"ean": str(x.get("ean") or "")[:20], "code": str(x.get("code") or "")[:40],
-                               "name": str(x.get("name") or "")[:200], "dept": str(x.get("dept") or "")[:80],
-                               "qty": int(x["qty"])} for x in t["lines"]]})
+                    "lines": [_line_out(x, t["frm"], info) for x in t["lines"]]})
     return out
 
 
-def push(settings, book, seen, session=None):
+def ddt_info(db, book):
+    """
+    发到平台前查一次数据库（只读）：批准了的单里所有商品的商家编号 / 编码 / 大类（prodotti）、调出店库存（giacenza）、
+    大类名字（categorie）→ {"prods": {编号: {sup, sup_code, cat}}, "stock": {(店, 编号): 件}, "cats": {大类号: 名字}}
+    """
+    import reorder_service as R
+    trs = [t for t in book.trs.values() if t["state"] == "approved"]
+    codes = sorted({int(x["code"]) for t in trs for x in t["lines"] if str(x.get("code") or "").isdigit()})
+    out = {"prods": {}, "stock": {}, "cats": {}}
+    try:
+        import sellout as SO
+        out["cats"] = dict(SO.category_tree(db).get("cats") or {})
+    except Exception:                          # noqa: BLE001  没有名字就发号
+        pass
+    if not codes:
+        return out
+    ph = ", ".join(["%s"] * len(codes))
+    p = R.read_sql_retry("SELECT CodArticolo AS c, IDFornitore AS sup, ArticoloForn AS sc, Categoria AS cat FROM prodotti "
+                         f"WHERE CodArticolo IN ({ph})", db, tuple(codes))
+    for r in p.to_dict("records"):
+        out["prods"][str(int(r["c"]))] = {"sup": r["sup"], "sup_code": str(r["sc"] or "").strip(), "cat": _i(r["cat"])}
+    stores = sorted({int(t["frm"]) for t in trs})
+    cols = ", ".join(f"G{s} AS g{s}" for s in stores)
+    g = R.read_sql_retry(f"SELECT CodArticolo AS c, {cols} FROM giacenza WHERE CodArticolo IN ({ph})", db, tuple(codes))
+    for r in g.to_dict("records"):
+        for s in stores:
+            v = r.get(f"g{s}")
+            if v is not None and v == v:          # NaN（数据库空着）不发
+                out["stock"][(s, str(int(r["c"])))] = v
+    return out
+
+
+def push(settings, book, seen, session=None, info=None):
     import booking_api as BA
     if book.folder is None or not os.path.isdir(book.folder):
         raise RuntimeError("调货单的文件夹打不开（订单跟踪文件夹没同步好？），这次不发：发空的会把门店的单全取消")
-    trs = snapshot(book)
+    trs = snapshot(book, info)
     # 一张没有也发（全关掉）只在记录里确实有调货单、都走完了的时候；什么记录都没读到（没同步好）不发空的
     return BA._call(settings, "PUT", "/api/erp/transfers",
                     body={"seen": int(seen or 0), "transfers": trs, "allowEmpty": not trs and bool(book.trs)},
