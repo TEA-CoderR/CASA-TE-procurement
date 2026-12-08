@@ -535,6 +535,20 @@ def portal_apply_receipts(settings, st, receipts, nxt, via="desktop", log=print)
     → {"receipts": 写了几条, "orders": [(单号, 字段, [平台收货])], "skipped": [(平台收货, 原因)], "cursor": 号}
     """
     import portal_sync as PS
+    # 门店在门店端手动加的单（程序里没有）：第一次有收货时在订单跟踪里建这张单（记 portal_ext，下次认得）
+    known = {str(o.get("portal_ext")): oid for oid, o in st.orders.items() if o.get("portal_ext")}
+    receipts = [dict(rc) for rc in receipts or []]
+    made = []
+    for rc in receipts:
+        ext = str(rc.get("extId") or "")
+        if rc.get("manual") and ext and ext not in st.orders:
+            if ext not in known:
+                known[ext] = st.add(PS.manual_order(rc))
+                made.append(known[ext])
+            rc["extId"] = known[ext]
+    if made:
+        audit(st.me, via, "portal_manual_orders", {"orders": made})
+        log(f"门店端：门店手动加的 {len(made)} 张单写进了订单跟踪（备注「门店手动加的单」）")
     ch, skipped = PS.changes_for(st, receipts)
     if ch:
         st.set_many([(oid, f) for oid, f, _ in ch], src="portal")
@@ -569,7 +583,72 @@ def portal_publish_orders(settings, rows, transit, via="desktop", session=None, 
         log("⚠ " + x)
     audit(None, via, "portal_publish_orders", {"orders": len(orders)},
           {"written": res.get("written"), "closed": res.get("closed"), "skipped": len(skipped)})
-    return {"written": res.get("written", 0), "closed": res.get("closed", 0), "skipped": skipped, "sent": True}
+    return {"written": res.get("written", 0), "closed": res.get("closed", 0), "skipped": skipped, "sent": True,
+            "bookings": list(res.get("bookings") or [])}
+
+
+def portal_apply_bookings(st, bookings, via="desktop", now=None, log=print):
+    """
+    门店在门店端 / 扫码枪上给单约的卸货（portal_publish_orders 回来的 bookings）写进订单：和预约平台查到的一样
+    （o["booking"]、约好的日期写进预计到货）。只改有变化的。→ [(单号, 字段)]
+    """
+    import booking_api as BA
+    import order_tracking as OT
+    changes = []
+    for b in bookings or []:
+        oid = b.get("extId")
+        o = st.orders.get(oid)
+        if not o:
+            continue
+        f = BA.changes_from(o, b, now=now)
+        if f:
+            if "booking" in f and not (o.get("booking") or {}).get("by"):
+                f["booking"]["by"] = "门店"
+            changes.append((oid, f))
+    if changes:
+        st.set_many(changes, src="booking")
+        audit(st.me, via, "portal_apply_bookings", {"orders": [oid for oid, _ in changes]})
+        for oid, f in changes:
+            o = st.orders.get(oid) or {}
+            log(f"门店约了卸货：{o.get('supplier') or ''} · {OT.store_label(o)} → {BA.text(f.get('booking') or o.get('booking'))}")
+    return changes
+
+
+def portal_receipt_photo(settings, portal_id, path, via="desktop"):
+    """门店收货拍的 bolla 照片存到 path（JPEG）。平台上没有 → None；有 → path"""
+    import portal_sync as PS
+    data = PS.photo(settings, portal_id)
+    if not data:
+        return None
+    with open(path, "wb") as f:
+        f.write(data)
+    audit(None, via, "portal_receipt_photo", {"receipt": portal_id, "path": path})
+    return path
+
+
+def products_publish(settings, db=None, via="desktop", session=None, log=print):
+    """扫码枪「Scheda prodotto」：全部商品（名称、卖价、特价、各门店库存）发到预约平台（product_publish）。
+    → {"rows", "parts", "removed"}。数据库只读；读不到商品就不发（不会把平台上的清空）"""
+    import product_publish as PP
+    import reorder_service as R
+    own = db is None
+    db = db or R.make_db((settings or {}).get("db") or None)
+    try:
+        rows = PP.read_rows(db, log=log)
+        try:
+            data_date = str(R.sales_latest(db) or "")[:10] or None
+        except Exception:                           # noqa: BLE001  没有日期就不写
+            data_date = None
+        res = PP.push(settings, rows, data_date, session=session)
+    finally:
+        if own:
+            try:
+                db.engine.dispose()
+            except Exception:
+                pass
+    audit(None, via, "products_publish", None, res)
+    log(f"扫码枪商品信息发好了：{res['rows']} 个商品（{res['parts']} 段）")
+    return res
 
 
 # ===================================================================== 门店调货（第 1 期，2026-12-05）

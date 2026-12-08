@@ -3350,6 +3350,12 @@ class MainWindow(QMainWindow):
                 stores, ctx = SC.cached_store_data(settings, rows, quotes, log=log, with_ctx=True)
                 SC.publish_if_changed(settings, dict(meta, advice=ctx) if ctx else meta, rows, me, log=log, stores=stores)
                 self._scanner_pub_day = now.date()
+                try:                                 # 首页扫码的「Scheda prodotto」：全部商品 + 各门店库存
+                    import commands as CMD
+                    CMD.products_publish(settings, log=log)
+                except Exception as e:               # noqa: BLE001  明天再发；扫码枪离线时照样有 DETERSIVI 的数
+                    import reorder_service as R
+                    log(tr("⚠ 扫码枪商品信息没发成功：{0}", R.db_error_text(e)))
             except Exception as e:
                 import reorder_service as R
                 log(tr("⚠ 扫码枪目录自动发布没成功：{0}", R.db_error_text(e)))

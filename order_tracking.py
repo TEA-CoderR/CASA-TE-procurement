@@ -748,6 +748,7 @@ def rows(st, today=None):
                     "colli": o.get("colli"), "record": str(o.get("record") or ""),
                     "shipped": to_date(o.get("shipped")), "mails": list(o.get("mails") or []),
                     "receipts": list(o.get("receipts") or []), "booking": dict(o.get("booking") or {}),
+                    "no": str(o.get("no") or o.get("gno") or ""), "portal_ext": str(o.get("portal_ext") or ""),
                     "from_file": any((m.get(k) or ("", "", ""))[2] == "file" for k in ("amount", "colli")),
                     "late_by": workdays_between(limit, today) if overdue else 0,   # 超期几个工作日
                     "sent_day": sday, "due": due, "reminders": rems,

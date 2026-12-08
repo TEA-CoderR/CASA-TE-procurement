@@ -81,8 +81,11 @@ def build_snapshot(rows, transit, index_data, today=None):
     """
     orders, skipped = [], []
     tr_orders = (transit or {}).get("orders") or {}
+    import mail_send as MS
     for r in REC.open_orders(rows or [], today):
         if r.get("store") not in REC.STORE_NAMES or r.get("share") or r.get("group") or r.get("virtual"):
+            continue
+        if r.get("portal_ext"):                   # 门店自己在门店端加的单：平台上本来就有，不再发一份
             continue
         if not str(r.get("supplier") or "").strip():
             continue
@@ -96,7 +99,9 @@ def build_snapshot(rows, transit, index_data, today=None):
         orders.append({"extId": str(r["id"])[:80], "entityCode": int(r["store"]),
                        "supplier": str(r["supplier"]).strip()[:120], "orderedOn": _iso(r["date"]),
                        "expected": _iso(r.get("expected")), "status": r["status"], "amount": amount,
-                       "note": None, "lines": lines})
+                       "note": None, "lines": lines,
+                       # 发给供应商的订单号：门店在门店端约卸货时带上，预约平台按它对回这张单
+                       "orderNo": (r.get("no") or MS.order_no(r["id"], {"date": r["date"], "store": r["store"]}))[:60]})
     return orders, skipped
 
 
@@ -107,6 +112,19 @@ def push(settings, orders, seen, session=None):
 
 
 # ===================================================================== 平台 → 程序
+def photo(settings, receipt_id, session=None):
+    """门店收货拍的 bolla 照片（JPEG 字节）；没有 → None"""
+    import booking_api as BA
+    import requests
+    s = session or requests
+    url = BA.base_url(settings) + f"/api/erp/store-receipts/{int(receipt_id)}/photo"
+    r = s.request("GET", url, headers={"Authorization": f"Bearer {BA.token()}"}, timeout=30)
+    if r.status_code == 404:
+        return None
+    r.raise_for_status()
+    return r.content
+
+
 def pull(settings, after, session=None):
     """门店登记的收货（after 以后的，按顺序）→ (收货列表, 下一次从哪个号开始)"""
     import booking_api as BA
@@ -121,6 +139,27 @@ def _local_at(iso):
         return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d %H:%M")
     except (TypeError, ValueError):
         return datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+def manual_order(rc):
+    """门店在门店端手动加的单（程序里没有）第一次收货 → 订单跟踪新建这张单的字段"""
+    from datetime import date
+    day = str(rc.get("orderedOn") or "")[:10] or date.today().isoformat()
+    no = str(rc.get("orderNo") or "").strip()
+    return {"date": day, "store": str(rc.get("entityCode") or ""), "supplier": str(rc.get("supplier") or "").strip(),
+            "origin": "negozio", "portal_ext": rc.get("extId"), "ref": no,
+            "note": "门店手动加的单" + (f"（订单号 {no}）" if no else "")}
+
+
+def extra_of(rc):
+    """门店端收货多记的：bolla 照片（平台上，portal_id 取）、几个板 / 几箱、单据金额、DDT / 发票"""
+    out = {}
+    for k_src, k in (("pallets", "pallets"), ("colli", "colli"), ("amount", "doc_amount"), ("docType", "doc_type")):
+        if rc.get(k_src) not in (None, ""):
+            out[k] = rc.get(k_src)
+    if rc.get("hasPhoto"):
+        out["photo"] = True
+    return out
 
 
 def record_of(rc):
@@ -157,6 +196,7 @@ def changes_for(st, receipts):
         f = RC.changes(base, record_of(rc), pc="negozio")
         f["receipts"][-1]["portal_id"] = rc.get("id")
         f["receipts"][-1]["store"] = rc.get("entityCode")
+        f["receipts"][-1].update(extra_of(rc))
         pending[oid] = dict(base, **f)
         prev = next((x for x in out if x[0] == oid), None)
         out = [x for x in out if x[0] != oid] + [(oid, f, (prev[2] if prev else []) + [rc])]

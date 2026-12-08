@@ -78,6 +78,12 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
 - 订货时的调货不用单独调：`store_generate_orders` / `deter_confirm` 生成订单时自动写成「待拣货」的调货单（`commands.transfers_from_order`）。
 - 演练模式下写操作都挡住（调货单是真的共享记录）。业务：`transfer_flow.py` + `commands.transfers_*`；测试 test_mcp_transfer.py。
 
+### 门店端订单跟踪第 2 期 / 扫码枪商品信息（2026-12-08，`mcp_portal.py`）
+- `portal_order_bookings`（只读）：门店在门店端 / 扫码枪上约了卸货的在途单（日期、上午 / 下午、谁约的）和门店手动加的单。
+- `portal_receipt_photo`（只读）：receipt = 收货记录的 portal_id → 门店收货拍的 bolla 照片存成 JPEG，返回路径。
+- `products_publish_prepare`（两步）：全部商品（名称、价格、特价、各门店库存）马上发到预约平台（扫码枪首页扫码的商品信息页）；平时每天早上自动发。
+- 门店约的卸货、门店手动加的单、收货多记的（照片 / 板数 / 箱数 / 金额 / 收货人）在「和门店同步」时自动写进订单跟踪（`commands.portal_apply_bookings` / `portal_apply_receipts`），不用单独调。测试 test_portal_stage2.py。
+
 ## 代码
 - `mcp_server.py`：JSON-RPC 2.0 一行一条（MCP stdio），initialize / tools/list / tools/call / ping；stdout 只写协议，别的 print 都改到 stderr。
 - `mcp_tools.py`：工具（不依赖界面）。以后加工具：写一个 `fn(ctx, args)` → 放进 `build_tools()`；会改数据的先和用户商量怎么确认。

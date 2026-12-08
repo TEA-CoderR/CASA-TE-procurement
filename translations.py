@@ -6477,5 +6477,12 @@ TRANSLATIONS = {
     '\n⚠ 其中 {0} 个商品（{1} 件）是订货时算的调货：调入店已经少订了这些，取消后要另外补订。': ('\n⚠ {0} items ({1} pcs) are transfers worked out when ordering: the receiving store ordered that much less, so after cancelling it must be ordered separately.', '\n⚠ {0} articoli ({1} pz) sono trasferimenti calcolati nell\'ordine: il negozio che riceve ne ha ordinati di meno, dopo l\'annullamento vanno ordinati a parte.'),
     ' · {0} 板': (' · {0} pallets', ' · {0} bancali'),
     '⚠ 调货单的分类名字 / DDT 清单资料这次没查到（照样发）：{0}': ('⚠ Department names / DDT list details of the transfers could not be read this time (sent anyway): {0}', '⚠ Nomi dei reparti / dati della lista DDT dei trasferimenti non letti questa volta (inviati comunque): {0}'),
+    '⚠ 扫码枪商品信息没发成功：{0}': ('⚠ Product info for the scanners was not sent: {0}', '⚠ Info prodotti per gli scanner non inviate: {0}'),
+    '收货单照片': ('Delivery note photo', 'Foto bolla'),
+    '门店收货时拍的送货单（bolla）照片': ('Photo of the delivery note (bolla) taken by the store at receipt', 'Foto della bolla scattata dal negozio al ricevimento'),
+    '正在从门店端下载照片…': ('Downloading the photo from the store portal…', 'Scaricamento della foto dal portale negozi…'),
+    '照片没下载到：{0}': ('Photo not downloaded: {0}', 'Foto non scaricata: {0}'),
+    '门店端没有这张照片': ('The store portal does not have this photo', 'Il portale negozi non ha questa foto'),
+    '⚠ 门店约的卸货没写进订单跟踪：{0}': ('⚠ Unloading slots booked by the stores were not written into order tracking: {0}', '⚠ Gli scarichi prenotati dai negozi non sono stati scritti nel monitoraggio ordini: {0}'),
     # ==== B 新加的翻译写在这一行上面 ====
 }
