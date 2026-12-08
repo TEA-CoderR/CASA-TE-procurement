@@ -7,7 +7,7 @@
 """
 from datetime import date
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QVBoxLayout, QLabel, QPushButton, QMessageBox, QFileDialog,
                                QAbstractItemView, QSplitter, QWidget, QCheckBox, QGridLayout, QInputDialog)
@@ -35,13 +35,25 @@ def _num(v):
     return "" if v is None else f"{v:,}"
 
 
-class StoreTransferDialog(QDialog):
+def flow_tip():
+    return tr(
+        "调货单从三个地方来：SELL OUT「调货建议」（草稿，要批准）、订货时算出来的调货、手动新建（上传调货单 / 一个个加）。\n"
+        "批准以后 → 调出店扫码枪「Da preparare」拣货、写几板几箱 → 在 ITO 开调货 DDT（「导出 DDT」的 Excel 可以导入 ITO）\n"
+        "→ 跟 BMS 的车送 → 调入店扫码枪「In arrivo」确认收货。\n"
+        "程序每次同步：取回门店拣货 / 收货，在数据库里认 DDT，批准 / 拣了 / DDT / 收到 四个数对上就自动关单。\n"
+        "批准了还没开 DDT 的，调入店订货时算在途（不再向供应商订）。\n"
+        "收到的和 DDT 不一样：在 ITO 补更正单，或者把 DDT 改成实际收到的数量，再同步一次；也可以「接受差异关单」。")
+
+
+class TransferBoard(QWidget):
+    """调货单列表 + 选中那张的每一行 + 动作（门店调货页、旧的「门店调货」窗口都用它）。reloaded：列表刷新了（页面更新指标卡）"""
+    reloaded = Signal()
     COLS = ["编号", "调出门店", "调入门店", "状态", "商品数", "件数", "货值 €", "拣货", "DDT", "收货", "要处理", "批准人", "建立", "来源"]
     LCOLS = ["品名", "Cod.Art.", "EAN", "部门", "批准", "拣了", "少拣原因", "DDT", "收到", "坏了", "货值 €"]
     NUM = (4, 5, 6)
     LNUM = (4, 5, 7, 8, 9, 10)
 
-    def __init__(self, parent, ui, settings, book=None, focus=None, undo=None):
+    def __init__(self, parent, ui, settings, book=None, focus=None, undo=None, title=True, auto_sync=True):
         super().__init__(parent)
         self.ui, self.settings = ui, settings
         self.book = book or C.transfer_book(settings)
@@ -49,21 +61,15 @@ class StoreTransferDialog(QDialog):
         self.today = date.today()
         self.rows, self.lines, self.cur = [], [], None
         self._last, self._last_what = None, ""
-        self.setWindowTitle(tr("门店调货"))
-        self.resize(1260, 760)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(22, 18, 22, 16)
+        lay.setContentsMargins(*((22, 18, 22, 16) if title else (0, 0, 0, 0)))
         lay.setSpacing(10)
-        title = QLabel(tr("门店调货") + "  ⓘ")
-        title.setObjectName("PageTitle")
-        title.setStyleSheet("font-size:18px;")
-        title.setToolTip(tr(
-            "SELL OUT「调货建议」生成草稿 → 这里批准 → 调出店扫码枪「Da preparare」拣货、写几箱 → 在 ERP 开调货 DDT\n"
-            "（可以用「导出 DDT」的 Excel 导入）→ 跟 BMS 的车送 → 调入店扫码枪「In arrivo」确认收货。\n"
-            "程序每次同步：取回门店拣货 / 收货，在数据库里认 DDT，批准 / 拣了 / DDT / 收到 四个数对上就自动关单。\n"
-            "批准了还没开 DDT 的，调入店订货时算在途（不再向供应商订）。\n"
-            "收到的和 DDT 不一样：在 ERP 补更正单，或者把 DDT 改成实际收到的数量，再同步一次；也可以「接受差异关单」。"))
-        lay.addWidget(title)
+        title_w = QLabel(tr("门店调货") + "  ⓘ")
+        title_w.setObjectName("PageTitle")
+        title_w.setStyleSheet("font-size:18px;")
+        title_w.setToolTip(flow_tip())
+        if title:
+            lay.addWidget(title_w)
 
         # ---- 工具条 ----
         from erp_widgets import CountButton
@@ -79,7 +85,7 @@ class StoreTransferDialog(QDialog):
         self.b_close.setToolTip(tr("差异已经处理好（或者就按这样），选中的调货单结束"))
         self.b_close.clicked.connect(self.close_sel)
         self.b_ddt = QPushButton(tr("导出 DDT"))
-        self.b_ddt.setToolTip(tr("选中的调货单导出 ERP 能导入的 Excel（拣好了的按拣的件数，没拣的按批准的件数）"))
+        self.b_ddt.setToolTip(tr("选中的调货单导出 ITO 能导入的 Excel，在 ITO 里开调货 DDT（拣好了的按拣的件数，没拣的按批准的件数）"))
         self.b_ddt.clicked.connect(self.export_ddt)
         self.b_sync = QPushButton(tr("和门店同步"))
         self.b_sync.setToolTip(tr("取回门店扫码枪的拣货 / 收货，在数据库里认 DDT，把批准了的调货单发到门店"))
@@ -156,21 +162,17 @@ class StoreTransferDialog(QDialog):
         sp.addWidget(low)
         sp.setSizes([360, 340])
         lay.addWidget(sp, 1)
-        bb = QHBoxLayout()
-        bb.addStretch()
-        cl = QPushButton(tr("关闭"))
-        cl.clicked.connect(self.accept)
-        bb.addWidget(cl)
-        lay.addLayout(bb)
         self.reload(focus)
         if undo:                                   # 刚从调货建议生成的草稿：可以撤销（删掉）
             self._last, self._last_what = undo, tr("生成了 {0} 张草稿", len(undo))
             self.b_undo.show()
             self.msg.setText(self._last_what)
-        from erp_widgets import fit_to_screen
-        fit_to_screen(self)
-        if not undo:
+        if not undo and auto_sync:
             QTimer.singleShot(300, lambda: self.sync(quiet=True))     # 打开就取一次门店的拣货 / 收货
+
+    def show_undo(self, steps, what, focus=None):
+        """外面做的动作（新建手动调货单）也能在这里撤销"""
+        self._done(steps, what, focus)
 
     # ------------------------------------------------------------------ 数据
     def _save(self):
@@ -192,6 +194,7 @@ class StoreTransferDialog(QDialog):
             self._select(sel)
         else:
             self._pick()
+        self.reloaded.emit()
 
     def _select(self, ids):
         ids = set(ids if isinstance(ids, (list, tuple, set)) else [ids])
@@ -501,6 +504,28 @@ class StoreTransferDialog(QDialog):
         d = TransferSettingsDialog(self, self.settings)
         if d.exec():
             self._save()
+
+
+class StoreTransferDialog(QDialog):
+    """旧入口（SELL OUT 生成草稿以后）用的窗口：里面就是 TransferBoard"""
+
+    def __init__(self, parent, ui, settings, book=None, focus=None, undo=None):
+        super().__init__(parent)
+        self.setWindowTitle(tr("门店调货"))
+        self.resize(1260, 760)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.board = TransferBoard(self, ui, settings, book=book, focus=focus, undo=undo)
+        lay.addWidget(self.board, 1)
+        bb = QHBoxLayout()
+        bb.setContentsMargins(22, 0, 22, 16)
+        bb.addStretch()
+        cl = QPushButton(tr("关闭"))
+        cl.clicked.connect(self.accept)
+        bb.addWidget(cl)
+        lay.addLayout(bb)
+        from erp_widgets import fit_to_screen
+        fit_to_screen(self)
 
 
 class TransferSettingsDialog(QDialog):

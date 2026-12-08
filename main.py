@@ -3015,6 +3015,7 @@ class MainWindow(QMainWindow):
         (tr("采购管理"), [("store_orders", tr("LUCAS定制采购")), ("order", tr("DETERSIVO采购")),
                         ("tracking", tr("采购订单跟踪")), ("grid_db", tr("DETERSIVO 商品目录"))]),
         (tr("销售分析"), [("volantino", tr("促销分析")), ("sellout", tr("SELL OUT 分析"))]),
+        (tr("门店调货"), [("transfers", tr("门店调货"))]),
         (tr("分货管理"), [("distribution", tr("BMS 分货")), ("import", tr("导入 / 导出"))]),
         (tr("系统"), [("settings", tr("系统设置")), ("log", tr("运行日志"))]),
     ]
@@ -3042,6 +3043,8 @@ class MainWindow(QMainWindow):
             ("tracking", tr("订单"), "truck", ["tracking"]),
             ("grid", tr("Griglia"), "griglia", ["grid_db", "grid_req", "grid_hist", "griglia", "grid_sup"]),
             ("analysis", tr("分析"), "result", ["sellout", "volantino"]),
+            # 2026-12-08 用户：调货单独一个入口，放在分析下面、数据上面（手动调货单、SELL OUT / 订货来的调货单都在这里）
+            ("transfers", tr("调货"), "transfer", ["transfers"]),
             ("data", tr("数据"), "db", ["distribution", "import"]),     # 2026-12-02 BMS 分货（原「分货数据处理」），用户要放在数据入口
             ("settings", tr("设置"), "rules", ["settings", "log"])]
     # 2026-11-16 用户：点图标栏弹出的小菜单只放这一级的页面——比价结果 / 历史记录 / 起订规则 / 缺货找替代是 DETERSIVO采购
@@ -3131,6 +3134,8 @@ class MainWindow(QMainWindow):
         self.volantino = VolantinoPage(self, settings, _UI)
         from sellout_page import SelloutPage
         self.sellout = SelloutPage(self, settings, _UI)
+        from transfer_page import TransferPage
+        self.transfers = TransferPage(self, settings, _UI)
         builders = {
             "distribution": lambda: (self._make_distribution().build(), True),
             "import": lambda: (self._make_import().build(), True),
@@ -3150,6 +3155,7 @@ class MainWindow(QMainWindow):
             "tracking": lambda: (self.tracking.build(), False),
             "volantino": lambda: (self.volantino.build(), False),
             "sellout": lambda: (self.sellout.build(), False),
+            "transfers": lambda: (self.transfers.build(), False),
             "settings": lambda: (self.settings_page.build(), True),
             "log": lambda: (self._page_log(), True),
         }
@@ -4091,6 +4097,8 @@ class MainWindow(QMainWindow):
         self._paint_rail()
         if key == "home" and hasattr(self, "dashboard"):
             self.dashboard.refresh()
+        if key == "transfers" and hasattr(self, "transfers"):
+            self.transfers.shown()
         if key == "order" and hasattr(self, "price_mail"):
             self.price_mail.maybe_check(self.ws_root())      # 后台看邮件里有没有新报价（30 分钟最多一次）
 
@@ -4099,7 +4107,7 @@ class MainWindow(QMainWindow):
                 "settings": "settings_page", "order": "order_check", "distribution": "distribution",
                 "import": "import_page", "griglia": "griglia_page", "grid_db": "grid_db", "grid_sup": "grid_sup", "grid_req": "grid_req",
                 "grid_hist": "grid_hist", "tracking": "tracking",
-                "volantino": "volantino", "sellout": "sellout"}
+                "volantino": "volantino", "sellout": "sellout", "transfers": "transfers"}
 
     def apply_theme(self, qss=True):
         """

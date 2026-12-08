@@ -1804,6 +1804,17 @@ class SelloutPage:
             self.b_trs.set_count(n or None)
 
     def open_transfers(self, focus=None, undo=None):
+        # 2026-12-08 调货有自己的页面（图标栏「调货」）：切过去，选中刚生成的草稿
+        pg = getattr(self.win, "transfers", None)
+        if pg is not None and hasattr(self.win, "go_page"):
+            try:
+                self.win.go_page("transfers")
+                if pg.board is not None:
+                    pg.focus(focus, undo)
+                    self._paint_trs()
+                    return
+            except Exception:                      # noqa: BLE001  页面出问题：照旧开窗口
+                pass
         from store_transfer_dialog import StoreTransferDialog
         try:
             dlg = StoreTransferDialog(self.win, self.ui, self.settings, focus=focus, undo=undo)

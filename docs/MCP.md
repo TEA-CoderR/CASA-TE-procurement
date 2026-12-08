@@ -75,6 +75,7 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
 - `transfers_list` / `transfer_get`（只读）：调货单（状态、来源 SELL OUT / 订货、件数、货值、超时 / 对不上的）和每一行四个数（批准 / 拣了 / DDT / 收到）。
 - `transfers_action_prepare`（两步）：approve / cancel / close → 确认号 → `apply_change`；取消订货来的单会写「调入店少订了，要另外补订」。
 - `transfers_sync_prepare`（两步）：和门店扫码枪同步（取回拣货 / 收货、认 DDT、对上的关单、批准的单发到平台）。
+- `transfer_manual_prepare`（两步）：手动调货单。file = Excel / CSV 路径（件数 + EAN 或编号；写了 Da / A 门店列的按表格）或 lines = [{ean / code, qty}]；from / to = 调出 / 调入门店；approve = false 建成草稿（默认直接待拣货）。预览列出挡住的行（找不到商品、件数不对、门店不对）和要核对的行（调出店库存不够、一行 ≥ € 1,000、件数 ≥ 500）。业务：`transfer_import.py` + `commands.transfers_read_sheet / transfers_manual`；测试 test_transfer_import.py。
 - 订货时的调货不用单独调：`store_generate_orders` / `deter_confirm` 生成订单时自动写成「待拣货」的调货单（`commands.transfers_from_order`）。
 - 演练模式下写操作都挡住（调货单是真的共享记录）。业务：`transfer_flow.py` + `commands.transfers_*`；测试 test_mcp_transfer.py。
 

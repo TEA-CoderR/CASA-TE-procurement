@@ -111,6 +111,59 @@ def transfers_sync_prepare(ctx, args):
         "会发到平台的调货单": n, "谁看得到": "调出 / 调入门店的扫码枪"})
 
 
+def transfer_manual_prepare(ctx, args):
+    """手动调货单：file = Excel / CSV 路径（表头要有件数 + EAN 或编号），或 lines = [{ean / code, qty}]；
+    from / to = 调出 / 调入门店（表格里写了门店的行按表格的）"""
+    _blocked(ctx)
+    import commands as C
+    import transfer_flow as TF
+    import transfer_import as TI
+    frm, to = TI.store_of(args.get("from")), TI.store_of(args.get("to"))
+    if args.get("file"):
+        res = C.transfers_read_sheet(ctx["settings"], str(args["file"]), frm, to, db=ctx.get("db"))
+    else:
+        rows = [{"ean": TI._ean(x.get("ean")), "code": TI._code(x.get("code")), "name": str(x.get("name") or ""),
+                 "qty": TI._qty(x.get("qty"))} for x in args.get("lines") or []]
+        rows = [r for r in rows if (r["ean"] or r["code"]) and r["qty"] is not None]
+        if not rows:
+            raise RuntimeError("要么 file = 调货单文件路径，要么 lines = [{ean 或 code, qty}]")
+        res = _build_rows(ctx, rows, frm, to)
+    if not res["sheets"]:
+        raise RuntimeError("没有能调的行：" + "；".join(sorted({b for x in res["lines"] for b in x["block"]}))[:400])
+    approve = args.get("approve", True) is not False
+    import mcp_tools as MT
+    out = {
+        "操作": "新建手动调货单" + ("，直接「待拣货」（同步后调出店扫码枪上看得到）" if approve else "（草稿，在调货页再批准）"),
+        "能建的调货单": [{"调出": TF.store_name(s_["frm"]), "调入": TF.store_name(s_["to"]), "商品数": len(s_["lines"]),
+                     "件数": sum(x["qty"] for x in s_["lines"]), "货值": s_["value"]} for s_ in res["sheets"]],
+        "挡住的行": res["blocked"],
+        "挡住的原因": [{"商品": x["name"] or x["ean"] or x["code"], "原因": x["block"]} for x in res["lines"] if x["block"]][:30],
+        "要核对的行": [{"商品": x["name"] or x["ean"] or x["code"], "件数": x["qty"], "问题": x["review"]}
+                   for x in res["lines"] if x["review"] and not x["block"]][:30],
+        "谁看得到": "调出 / 调入门店的扫码枪；调入店订货把这些件数算在途",
+    }
+    if res.get("db_error"):
+        out["数据库"] = "没连上，商品资料没核对：" + str(res["db_error"])[:200]
+    return MT._ticket(ctx, KIND, {"op": "manual", "sheets": res["sheets"], "note": str(args.get("note") or ""),
+                                  "approve": approve}, out)
+
+
+def _build_rows(ctx, rows, frm, to):
+    import transfer_import as TI
+    info, err = None, None
+    try:
+        db = ctx.get("db")
+        if db is None:
+            import reorder_service as R
+            db = ctx["db"] = R.make_db(ctx["settings"].get("db") or None)
+        info = TI.lookup(db, rows)
+    except Exception as e:                          # noqa: BLE001  连不上：照样出预览，标「没核对」
+        err = str(e)
+    out = TI.build(rows, frm, to, info)
+    out["db_error"] = err
+    return out
+
+
 def apply(ctx, kind, a):
     import commands as C
     _blocked(ctx)
@@ -128,6 +181,10 @@ def apply(ctx, kind, a):
         res = C.transfers_sync(ctx["settings"], b, db=db, via="mcp")
         return {"结果": "同步好了", "取回门店事件": res["events"], "认出 DDT": res["ddt"], "关单": res["closed"],
                 "DDT 没认（数据库查不了）": res["ddt_error"]}
+    if op == "manual":
+        ids, _undo = C.transfers_manual(ctx["settings"], b, a["sheets"], note=a.get("note") or "", approve=a["approve"], via="mcp")
+        return {"结果": f"建了 {len(ids)} 张手动调货单", "编号": ids,
+                "下一步": "要马上发到门店扫码枪：transfers_sync_prepare" if a["approve"] else "草稿：transfers_action_prepare approve"}
     fn = {"approve": lambda: C.transfers_approve(b, a["ids"], via="mcp"),
           "cancel": lambda: C.transfers_cancel(b, a["ids"], why=a.get("why") or "", via="mcp"),
           "close": lambda: C.transfers_close(b, a["ids"], why=a.get("why") or "接受差异", via="mcp")}[op]
@@ -149,6 +206,12 @@ def tools():
              "close = 接受差异关单。why = 原因。" + first,
              _obj({"ids": {"type": "array", "items": {"type": "string"}}, "action": {"type": "string", "enum": list(ACTIONS)},
                    "why": {"type": "string"}}, ["ids", "action"]), transfers_action_prepare),
+        Tool("transfer_manual_prepare", "新建手动调货单：file = 调货单 Excel / CSV 的路径（表头要有件数 + EAN 或编号；写了 Da / A 门店列的按表格），"
+             "或 lines = [{ean 或 code, qty}]；from / to = 调出 / 调入门店（名字或号）；note = 备注；approve = false 建成草稿"
+             "（默认直接待拣货）。返回能建的单、挡住的行（找不到商品、件数不对）、要核对的行（库存不够、货值大）。" + first,
+             _obj({"file": {"type": "string"}, "lines": {"type": "array", "items": {"type": "object"}},
+                   "from": {"type": "string"}, "to": {"type": "string"}, "note": {"type": "string"},
+                   "approve": {"type": "boolean"}}), transfer_manual_prepare),
         Tool("transfers_sync_prepare", "和门店扫码枪同步调货单（取回拣货 / 收货、认 DDT、对上的关单、批准的单发到平台）。" + first,
              _obj(), transfers_sync_prepare),
     ]

@@ -673,6 +673,64 @@ def transfers_create(settings, book, suggestions, via="desktop", min_sheet=None)
     return ids, undo, sheets
 
 
+def transfers_read_sheet(settings, path, frm=None, to=None, db=None):
+    """手动调货单：上传的 Excel / CSV → 预览（transfer_import.build：合并同一个商品、配上数据库资料、每行要核对的问题）。
+    数据库只读；连不上照样出预览（全部标「没核对商品资料」）。不改任何东西"""
+    import transfer_import as TI
+    got = TI.read_sheet(path)
+    info, db_error = None, None
+    try:
+        info = transfers_lookup(settings, got["rows"], db=db)
+    except Exception as e:                         # noqa: BLE001  数据库连不上：预览里每行标出来
+        db_error = str(e)
+    out = TI.build(got["rows"], frm, to, info)
+    out.update(file=path, read=len(got["rows"]), has_stores=got["has_stores"], info=info, raw=got["rows"],
+               db_error=db_error)
+    return out
+
+
+def transfers_lookup(settings, rows, db=None):
+    """手动调货单的商品在数据库（只读）里按 EAN / 编号查：名称、大类、供应商、进价、各店库存（transfer_import.lookup）"""
+    import transfer_import as TI
+    own = db is None
+    if own:
+        import reorder_service as R
+        db = R.make_db((settings or {}).get("db") or None)
+    try:
+        return TI.lookup(db, rows)
+    finally:
+        if own:
+            try:
+                db.engine.dispose()
+            except Exception:
+                pass
+
+
+def transfers_manual(settings, book, sheets, note="", approve=True, via="desktop", today=None):
+    """
+    手动调货单（上传的调货单 / 手动加的商品，transfer_import.sheets_of 的结果）→ 每对门店一张。
+    approve=True：直接「待拣货」（同步后调出店扫码枪上看得到）；False：草稿（在调货页再批准）。
+    → (新编号, 撤销步骤)
+    """
+    import transfer_flow as TF
+    sheets = [dict(s, note=(note or "").strip()[:120]) for s in sheets or [] if s.get("lines")]
+    for s in sheets:
+        if int(s["frm"]) == int(s["to"]):
+            raise ValueError("调出、调入是同一家店")
+        for x in s["lines"]:
+            if not 0 < int(x["qty"]) <= TF.MAX_LINE_QTY:
+                raise ValueError(f"{x.get('name') or x.get('code')}：件数 {x['qty']} 不对")
+    if not sheets:
+        return [], []
+    ids, undo = book.create_many(sheets, src="manual")
+    if approve:
+        undo = undo + book.approve_many(ids, today=today)
+    audit(book.me, via, "transfers_manual", {"sheets": [(s["frm"], s["to"], len(s["lines"])) for s in sheets],
+                                             "approve": approve, "note": note},
+          {"ids": ids, "value": round(sum(float(s.get("value") or 0) for s in sheets), 2)})
+    return ids, undo
+
+
 def transfers_edit(book, tid, lines, note=None, via="desktop"):
     undo = book.edit(tid, lines, note)
     audit(book.me, via, "transfers_edit", {"id": tid, "lines": len(lines)})

@@ -448,7 +448,9 @@ def part_key(m):
 def _parts(x, src):
     """旧的行没有 parts：整行算这张单原来来源的一份"""
     p = x.get("parts")
-    return dict(p) if isinstance(p, dict) and p else {("sellout" if src != "order" else "o:?"): int(x.get("qty") or 0)}
+    if isinstance(p, dict) and p:
+        return dict(p)
+    return {{"order": "o:?", "manual": "manual"}.get(src, "sellout"): int(x.get("qty") or 0)}
 
 
 def from_order(moves):
@@ -579,12 +581,15 @@ def source_text(t):
     srcs = set()
     for x in t.get("lines") or []:
         for k in _parts(x, t.get("src")):
-            srcs.add("order" if str(k).startswith("o:") else "sellout")
+            srcs.add("order" if str(k).startswith("o:") else "manual" if k == "manual" else "sellout")
     out = []
     if "sellout" in srcs:
         out.append("SELL OUT")
     if "order" in srcs:
         out.append(str(t.get("note") or "").strip() or "订货")
+    if "manual" in srcs:                              # 手动调货单（transfer_import，2026-12-08）
+        note = str(t.get("note") or "").strip()
+        out.append("手动" + (f" · {note}" if note and "order" not in srcs else ""))
     return " + ".join(out)
 
 
