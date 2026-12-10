@@ -114,9 +114,14 @@ def test_transfer_suggestions_from_overstocked_store_to_short_store():
 def test_transfer_suggestions_split_spare_and_export(tmp_path):
     r = _row("1", 418, 5.0, {1: {"stock": 40, "sq": 0}, 2: {"stock": 0, "sq": 90}, 3: {"stock": 1, "sq": 45}})
     out = BA.transfer_suggestions([r], 90, (1, 2, 3))
-    # 最缺的（MARLIA 0 天）先拿 30 件，剩 10 件给 S.FILIPPO（要 14 件，只给得出 10）
-    assert [(x["to"], x["qty"]) for x in out] == [(2, 30), (3, 10)]
+    # 调出店至少留三分之一（40 → 留 13.3，可调 26）：最缺的（MARLIA 0 天）先要 30 件，只给得出 26，S.FILIPPO 没了
+    assert [(x["to"], x["qty"]) for x in out] == [(2, 26)]
     assert out[0]["frm_days"] == math.inf
+    # 一件没卖过、只有 2 件：留 1 件，不搬空
+    two = _row("9", 418, 50.0, {1: {"stock": 2, "sq": 0}, 2: {"stock": 0, "sq": 90}})
+    assert [x["qty"] for x in BA.transfer_suggestions([two], 90, (1, 2))] == [1]
+    one = _row("8", 418, 50.0, {1: {"stock": 1, "sq": 0}, 2: {"stock": 0, "sq": 90}})
+    assert BA.transfer_suggestions([one], 90, (1, 2)) == []
     p = BA.export_transfers(out, str(tmp_path / "t.xlsx"), SO.NAMES, "01/09/2026 – 29/11/2026")
     import openpyxl
     wb = openpyxl.load_workbook(p)

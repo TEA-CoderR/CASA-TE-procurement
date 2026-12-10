@@ -326,6 +326,8 @@ def pair_acts(items, dem, acts):
 DONOR_DAYS = 90       # 调出的店：这个商品够卖 ≥ 90 天（或这段时间一件没卖、还有库存）
 NEED_DAYS = 14        # 调入的店：够卖不到 14 天、而且 14 天里至少卖得掉 1 件
 KEEP_DAYS = 45        # 调出的店自己留够 45 天的销量
+KEEP_SHARE = 1 / 3    # 调出的店至少留现在库存的三分之一，最少 KEEP_MIN 件：不把架子搬空（用户 2026-12-10「最好不要把调出店的库存搬空」，
+KEEP_MIN = 1          # 以前一件没卖过的商品会整个调走，例如 2 个电瓶全调走）
 FILL_DAYS = 30        # 调入的店补到够卖 30 天
 MIN_VALUE = 10.0      # 一行调货的货值（件数 × 进价）不到 € 10 不值得调（和门店配货的调货设置一样）
 
@@ -370,7 +372,7 @@ def transfer_suggestions(rows, days, stores, donors=None, warehouse=0):
                 continue
             if stock <= 0 or _cover(stock, daily) < DONOR_DAYS:
                 continue
-            n = math.floor(stock - daily * KEEP_DAYS)
+            n = math.floor(stock - max(daily * KEEP_DAYS, stock * KEEP_SHARE, KEEP_MIN))
             if n >= 1:
                 spare[s] = n
         if not spare:
