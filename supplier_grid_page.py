@@ -32,8 +32,10 @@ EAN_ROLE = Qt.UserRole + 31
 ALL = "__all__"
 COL_FIELD = {0: "desc", 1: "ean", 2: "code", 3: "sup_code", C_PACK: "pack", C_PRICE: "price"}   # 能改的列
 N0 = len(HEADS)                   # 前面是精简看法的列，后面是原表的列（编号 "o:" + 表头）
-O_WIDTH = {"NO.": 50, "COD.ART.": 76, "CODICE FORNITORE": 100, "CODICE EAN": 128, "DESCRIZIONE PRODOTTO": 300,
-           "PZ*COLLI": 74, "COLLI": 64, "QTÀ ORDINE": 84, "PREZZO NETTO": 96, "IMPORTO": 96}
+O_WIDTH = {"NO.": 50, "COD.ART.": 80, "CODICE FORNITORE": 140, "CODICE EAN": 136, "DESCRIZIONE PRODOTTO": 340,
+           "PZ*COLLI": 84, "COLLI": 64, "QTÀ ORDINE": 96, "PREZZO NETTO": 112, "IMPORTO": 100}
+O_ROW = 48                        # 原表的行高（SCHEDA 是 35 磅 ≈ 47 像素）；图片跟着小一点
+O_IMG = 40
 O_NUM = {"NO.", "PZ*COLLI", "COLLI", "QTÀ ORDINE"}
 
 
@@ -143,7 +145,7 @@ class SupplierGridPage:
         # ---- 左：供应商
         left = Card(tr("供应商"), tip=tr("按总仓采购 / 门店采购、订货星期分组；数字 = 商品数，⚠ = 要核对的"),
                     margins=(16, 12, 16, 12))
-        left.setFixedWidth(280)
+        left.setFixedWidth(300)
         self.search_s = QLineEdit()
         self.search_s.setPlaceholderText(tr("供应商"))
         self.search_s.setClearButtonEnabled(True)
@@ -237,7 +239,7 @@ class SupplierGridPage:
         from erp_widgets import BandHeader                 # 原表：表头上面一条分组（和 SCHEDA 第 4 行 DETTAGLIO ORDINE 一样）
         self.t.setHorizontalHeader(BandHeader(self.t))
         self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        for c, wd in enumerate([300, 124, 76, 110, 58, 76, 80, 150, 64, 200]):
+        for c, wd in enumerate([300, 136, 76, 110, 58, 76, 80, 150, 64, 200]):
             self.t.setColumnWidth(c, wd)
         self.t.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.t.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
@@ -358,7 +360,7 @@ class SupplierGridPage:
             warns = b.sup_warns(s["id"])
             it = QTreeWidgetItem([s["name"], (f"⚠ {warns}  " if warns else "") + f"{len(s['items']):,}"])
             it.setData(0, Qt.UserRole, s["id"])
-            it.setToolTip(0, "\n".join(v for v in (s.get("company"), s.get("file")) if v))
+            it.setToolTip(0, "\n".join(v for v in (s["name"], s.get("company"), s.get("file")) if v))
             if warns:
                 it.setForeground(1, QColor(T("warn")))
                 it.setToolTip(1, tr("{0} 个要核对的", warns))
@@ -484,8 +486,9 @@ class SupplierGridPage:
         for n, k in enumerate(keys):
             c = info[k]
             col = N0 + n
-            hi = QTableWidgetItem(c["name"] or c["letter"])
-            tip = tr("SCHEDA 原来的列 · {0}", c["group"] or "")
+            hi = QTableWidgetItem(c["name"])
+            tip = tr("SCHEDA 原来的列 · {0}", c["group"] or "") if c["name"] else \
+                tr("SCHEDA 里 {0} 列没有表头", c["letter"])
             if c["f"]:
                 tip += "\n" + tr("双击格子可以改（和精简看法里改的是同一个）")
             hi.setToolTip(tip)
@@ -493,7 +496,7 @@ class SupplierGridPage:
                 num.add(col)
                 hi.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             t.setHorizontalHeaderItem(col, hi)
-            t.setColumnWidth(col, O_WIDTH.get(k, 100))
+            t.setColumnWidth(col, max(O_WIDTH.get(k, 100), self._head_w(hi.text())))
         t._numeric = num
         self.ctl.numeric = set(self.ctl.numeric) | {N0 + n for n, k in enumerate(keys)
                                                     if info[k]["f"] in ("pack", "price") or info[k]["fmt"] == "money"
@@ -514,7 +517,8 @@ class SupplierGridPage:
         img = next((N0 + n for n, k in enumerate(keys) if info[k]["img"]), None)
         if img is not None and self.thumbs is not None and self.thumbs2 is None:
             self.thumbs2 = _add_thumbs(t, self.settings, col=img)
-            t.setColumnWidth(img, max(t.columnWidth(img), self.thumbs2.size + 16))
+            self.thumbs2.size = min(self.thumbs2.size, O_IMG)
+            t.setColumnWidth(img, max(t.columnWidth(img), self.thumbs2.size + 16, self._head_w(info[keys[img - N0]]["name"])))
         self._img_col = img
         if self.fill1 is None and "DESCRIZIONE PRODOTTO" in keys:
             from erp_widgets import FillColumn
@@ -522,6 +526,21 @@ class SupplierGridPage:
                                     key="orig_fill_user", save=save)
         self._built = tuple(keys)
         self._apply_cols()
+
+    def _head_w(self, text):
+        """表头文字放得下的宽度（表头是粗体，右对齐的数字列表头以前被截掉左边）"""
+        from PySide6.QtGui import QFont, QFontMetrics
+        f = QFont(self.t.horizontalHeader().font())
+        f.setBold(True)
+        return QFontMetrics(f).horizontalAdvance(text or "") + 30
+
+    def _row_h(self):
+        """行高：原表照 SCHEDA（矮一点、图小一点），精简照设置里的图片大小"""
+        import product_images as PI
+        vh = self.t.verticalHeader()
+        h = O_ROW if self.mode != "simple" else (PI.row_height(self.settings) if self.thumbs is not None else 38)
+        if vh.defaultSectionSize() != h:
+            vh.setDefaultSectionSize(h)
 
     def _set_mode(self, m):
         self.mode = m
@@ -563,6 +582,7 @@ class SupplierGridPage:
         if ch is None:
             return
         ch.apply()
+        self._row_h()
         if self.mode != "simple":
             self._order_like_scheda()
         for fc in (self.fill0, self.fill1):

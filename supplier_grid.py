@@ -261,8 +261,11 @@ def _layout(ws, hdr, known):
         name = re.sub(r"\s+", " ", str(n)).strip() if n not in (None, "") else ""
         fmt = str(getattr(first[j], "number_format", "") or "") if j < len(first) else ""
         letter = _col_letter(j + 1)
+        f = field_at.get(j + 1)
+        # 金额格式只认件价和程序不认得的列（GLOBO 把 PZ*COLLI 也设成了欧元格式：箱规永远按数量显示）
+        money = f == "price" or ("€" in fmt and f is None)
         cols.append({"name": name, "key": head_key(name, letter), "letter": letter, "group": g,
-                     "f": field_at.get(j + 1), "fmt": "money" if "€" in fmt else "", "img": _is_img(name)})
+                     "f": f, "fmt": "money" if money else "", "img": _is_img(name)})
     return {"cols": cols}
 
 

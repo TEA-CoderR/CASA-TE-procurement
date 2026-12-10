@@ -427,7 +427,7 @@ def _odd_scheda(path):
                "PZ*COLLI", "Colli", "Qtà Ordine", "PREZZO NETTO", "IMPORTO", "PVP CASA & TE", "FOIANO"])
     ws.append([1, "=DISPIMG(\"ID_1\",1)", "301", "C-1", 1, "8001234567925", "TAPPETO", 6, 2, 12, 1.2345, 14.81, 3.9,
                "SI"])
-    for c in ("K6", "L6", "M6"):
+    for c in ("H6", "L6", "M6"):                    # H = PZ*COLLI 也设了欧元格式（GLOBO）：箱规不当金额；K 件价没设也当金额（LAMPA）
         ws[c].number_format = "#,##0.00 €"
     wb.save(path)
 
@@ -443,7 +443,7 @@ def test_original_layout_columns_values_and_text(tmp_path):
     assert {c["name"]: c["f"] for c in cols if c["f"]} == {"Cod.Art.": "code", "Codice Fornitore": "sup_code",
                                                          "Codice EAN": "ean", "Descrizione Prodotto": "desc",
                                                          "PZ*COLLI": "pack", "PREZZO NETTO": "price"}
-    assert [c["fmt"] for c in cols][10:13] == ["money"] * 3
+    assert [c["fmt"] for c in cols][10:13] == ["money"] * 3 and cols[7]["fmt"] == ""
     it = s["items"][0]
     assert it["raw"][0] == 1 and it["raw"][1] is None and it["raw"][4] == 1 and it["raw"][13] == "SI"
     assert it["raw"][2] is None                                    # 程序认得的字段不重复存
