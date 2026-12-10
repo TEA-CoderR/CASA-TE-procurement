@@ -682,7 +682,11 @@ class SupplierGridPage:
         t = self.t
         self._fixing = True
         try:
-            total = sum(t.columnWidth(c) for c in range(t.columnCount()) if not t.isColumnHidden(c))
+            hh = t.horizontalHeader()
+            vis = [c for c in range(t.columnCount()) if not t.isColumnHidden(c)]
+            # 最右边那一列的右边线（按表头上实际的位置算；JAVYK 只加宽度会差 100 像素）
+            total = max([hh.sectionPosition(c) + hh.sectionSize(c) for c in vis] +
+                        [sum(t.columnWidth(c) for c in vis)])
             mx = max(0, total - t.viewport().width())
             hb = t.horizontalScrollBar()
             if hb.maximum() != mx:
