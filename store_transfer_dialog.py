@@ -90,8 +90,8 @@ class TransferBoard(QWidget):
         self.b_sync = QPushButton(tr("和门店同步"))
         self.b_sync.setToolTip(tr("取回门店扫码枪的拣货 / 收货，在数据库里认 DDT，把批准了的调货单发到门店"))
         self.b_sync.clicked.connect(self.sync)
-        self.b_set = QPushButton(tr("门店设置"))
-        self.b_set.setToolTip(tr("哪些门店可以调出 / 调入"))
+        self.b_set = QPushButton(tr("调货设置"))
+        self.b_set.setToolTip(tr("哪些门店可以调出 / 调入、调货建议的天数和留货、调货单超时、订货时的调货"))
         self.b_set.clicked.connect(self.open_settings)
         self.b_undo = QPushButton(tr("撤销"))
         self.b_undo.setObjectName("Link")
@@ -504,6 +504,7 @@ class TransferBoard(QWidget):
         d = TransferSettingsDialog(self, self.settings)
         if d.exec():
             self._save()
+            self.reload()                              # 超时标红的天数可能改了
 
 
 class StoreTransferDialog(QDialog):
@@ -530,16 +531,54 @@ class StoreTransferDialog(QDialog):
 
 
 class TransferSettingsDialog(QDialog):
-    """哪些门店可以调出 / 调入（全公司统一，发布时同步给同事）"""
+    """
+    调货设置（2026-12-10 用户：「我们用的调货设置…有的话也可以加这里面去方便一起设置」）。全公司统一，发布时同步给同事。
+      门店        哪些店可以调出 / 调入                         settings["transfer_flow"] no_out / no_in
+      调货建议    SELL OUT 调货建议的天数、留货、门槛             settings["transfer_flow"]["suggest"]（bal_actions.suggest_params）
+      调货单      一张最少多少钱、几天要拣好、超时标红的天数      settings["transfer_flow"]["rules"]（transfer_flow.rules）
+      订货时调货  总仓采购 / DETERSIVO 订货时算的调货（少订一箱）  settings["store_orders"]["transfer"] / settings["wholesale_transfer"]
+    """
 
     def __init__(self, parent, settings):
         super().__init__(parent)
         import sellout as SO
+        import bal_actions as BA
+        from PySide6.QtWidgets import QTabWidget, QDoubleSpinBox, QSpinBox, QDialogButtonBox
+        from store_order_page import TransferBox, _form_rows
         self.settings = settings
-        self.setWindowTitle(tr("门店设置"))
+        self.setWindowTitle(tr("调货设置"))
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 18, 22, 16)
+        lay.setSpacing(10)
+        t = QLabel(tr("调货设置") + "  ⓘ")
+        t.setObjectName("Section")
+        t.setToolTip(tr("所有调货规则都在这里。全公司统一，发布新版本时同步给同事"))
+        lay.addWidget(t)
+        tabs = QTabWidget()
+        lay.addWidget(tabs, 1)
+
+        def page():
+            w = QWidget()
+            v = QVBoxLayout(w)
+            v.setContentsMargins(4, 14, 4, 4)
+            v.setSpacing(10)
+            return w, v
+
+        def num(val, lo, hi, dec=0, suffix=""):
+            b = QDoubleSpinBox() if dec else QSpinBox()
+            if dec:
+                b.setDecimals(dec)
+            b.setRange(lo, hi)
+            b.setValue(val if dec else int(round(val)))
+            if suffix:
+                b.setSuffix(suffix)
+            b.setFixedWidth(110)
+            return b
+
+        # ---- 门店 ----
+        w, v = page()
         g = QGridLayout()
+        g.setHorizontalSpacing(24)
         g.addWidget(QLabel(tr("门店")), 0, 0)
         h1, h2 = QLabel(tr("可以调出") + " ⓘ"), QLabel(tr("可以调入") + " ⓘ")
         h1.setToolTip(tr("不勾的门店：调货建议里不从这家店调出"))
@@ -556,20 +595,105 @@ class TransferSettingsDialog(QDialog):
             g.addWidget(a, r, 1, alignment=Qt.AlignCenter)
             g.addWidget(b, r, 2, alignment=Qt.AlignCenter)
             self.boxes[sid] = (a, b)
-        lay.addLayout(g)
-        bb = QHBoxLayout()
-        bb.addStretch()
-        ok = QPushButton(tr("保存"))
-        ok.setObjectName("Primary")
-        ok.clicked.connect(self._ok)
-        ca = QPushButton(tr("取消"))
-        ca.clicked.connect(self.reject)
-        bb.addWidget(ca)
-        bb.addWidget(ok)
-        lay.addLayout(bb)
+        g.setColumnStretch(3, 1)
+        v.addLayout(g)
+        v.addStretch()
+        tabs.addTab(w, tr("门店"))
+
+        # ---- SELL OUT 调货建议 ----
+        w, v = page()
+        P = BA.suggest_params(settings)
+        g = QGridLayout()
+        g.setHorizontalSpacing(12)
+        g.setVerticalSpacing(8)
+        self.sg = {"donor_days": num(P["donor_days"], 1, 3650, suffix=tr(" 天")),
+                   "keep_days": num(P["keep_days"], 0, 3650, suffix=tr(" 天")),
+                   "keep_share": num(P["keep_share"] * 100, 0, 100, suffix=" %"),
+                   "keep_min": num(P["keep_min"], 0, 1000, suffix=tr(" 件")),
+                   "need_days": num(P["need_days"], 1, 365, suffix=tr(" 天")),
+                   "fill_days": num(P["fill_days"], 1, 365, suffix=tr(" 天")),
+                   "min_value": num(P["min_value"], 0, 100000, 2)}
+        self.sg["min_value"].setPrefix("€ ")
+        _form_rows(g, [
+            (tr("调出店够卖至少"), self.sg["donor_days"], tr("调出店这个商品够卖这么多天以上才调出（这段时间一件没卖、还有库存的也算）")),
+            (tr("调出店留够销量"), self.sg["keep_days"], tr("调出店自己留够这么多天的销量，多的才调")),
+            (tr("调出店至少留库存"), self.sg["keep_share"], tr("调出店至少留现在库存的这么多，不把架子搬空")),
+            (tr("调出店至少留"), self.sg["keep_min"], tr("调出店每个商品至少留这么多件")),
+            (tr("调入店够卖不到"), self.sg["need_days"], tr("调入店这个商品够卖不到这么多天才补（而且这些天里卖得掉 1 件）")),
+            (tr("调入店补到够卖"), self.sg["fill_days"], tr("补到够卖这么多天")),
+            (tr("一行至少"), self.sg["min_value"], tr("一行调货的货值（件数 × 进价）太少不值得拣货")),
+        ])
+        v.addLayout(g)
+        v.addStretch()
+        tabs.addTab(w, tr("调货建议"))
+
+        # ---- 调货单 ----
+        w, v = page()
+        R = TF.rules(settings)
+        g = QGridLayout()
+        g.setHorizontalSpacing(12)
+        g.setVerticalSpacing(8)
+        self.rl = {"min_sheet": num(R["min_sheet"], 0, 100000, 2), "due_days": num(R["due_days"], 1, 60, suffix=tr(" 天")),
+                   "late_pick": num(R["late_pick"], 1, 60, suffix=tr(" 天")),
+                   "late_ddt": num(R["late_ddt"], 1, 60, suffix=tr(" 天")),
+                   "late_recv": num(R["late_recv"], 1, 60, suffix=tr(" 天"))}
+        self.rl["min_sheet"].setPrefix("€ ")
+        _form_rows(g, [
+            (tr("一张调货单至少"), self.rl["min_sheet"], tr("调货建议生成草稿时，一对门店合计不到这么多不出（拣货、开单、上车的人工）")),
+            (tr("批准后几天拣好"), self.rl["due_days"], tr("门店扫码枪上写的拣货期限")),
+            (tr("没拣标红"), self.rl["late_pick"], tr("批准这么多天还没拣：标红、算要处理")),
+            (tr("没开 DDT 标红"), self.rl["late_ddt"], tr("拣好这么多天还没在 ITO 开 DDT：标红")),
+            (tr("没收货标红"), self.rl["late_recv"], tr("开了 DDT 这么多天调入店还没收货：标红")),
+        ])
+        v.addLayout(g)
+        v.addStretch()
+        tabs.addTab(w, tr("调货单"))
+
+        # ---- 订货时的调货 ----
+        import store_orders as STO
+        import transfers as TR
+        so = settings.get("store_orders") or {}
+        far = (dict(STO.DEFAULT_FILL, **(so.get("fill") or {}))).get("far_stores") or []
+        w, v = page()
+        cap = QLabel(tr("总仓采购") + "  ⓘ")
+        cap.setObjectName("Section")
+        cap.setToolTip(tr("总仓采购配货时：要的件数远小于一箱，从别的门店调多出来的货，少订一箱（和「配货设置」里的是同一个）"))
+        v.addWidget(cap)
+        self.box_so = TransferBox(TR.config(so.get("transfer")), far)
+        v.addWidget(self.box_so)
+        v.addStretch()
+        tabs.addTab(w, tr("总仓采购订货"))
+        w, v = page()
+        cap = QLabel(tr("DETERSIVO 采购") + "  ⓘ")
+        cap.setObjectName("Section")
+        cap.setToolTip(tr("DETERSIVO 订货比价时的门店间调货（和总仓采购分开设，默认不启用；和规则页「门店间调货」是同一个）"))
+        v.addWidget(cap)
+        self.box_ws = TransferBox(TR.wholesale_raw(settings), far)
+        v.addWidget(self.box_ws)
+        v.addStretch()
+        tabs.addTab(w, tr("DETERSIVO 订货"))
+
+        bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Save).setText(tr("保存"))
+        bb.button(QDialogButtonBox.Cancel).setText(tr("取消"))
+        bb.accepted.connect(self._ok)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.setMinimumWidth(560)
+
+    def values(self):
+        """{transfer_flow 里的: …, so_transfer, ws_transfer}（不存，_ok 存）"""
+        import transfers as TR
+        so = self.settings.get("store_orders") or {}
+        sug = {k: float(b.value()) for k, b in self.sg.items()}
+        sug["keep_share"] = round(sug["keep_share"] / 100.0, 4)
+        rl = {k: float(b.value()) if k == "min_sheet" else int(b.value()) for k, b in self.rl.items()}
+        return {"no_out": sorted(s for s, (a, _b) in self.boxes.items() if not a.isChecked()),
+                "no_in": sorted(s for s, (_a, b) in self.boxes.items() if not b.isChecked()),
+                "suggest": sug, "rules": rl,
+                "so_transfer": self.box_so.transfer_values(TR.config(so.get("transfer"))),
+                "ws_transfer": self.box_ws.transfer_values(TR.wholesale_raw(self.settings))}
 
     def _ok(self):
-        c = TF.cfg(self.settings)
-        c["no_out"] = sorted(s for s, (a, _b) in self.boxes.items() if not a.isChecked())
-        c["no_in"] = sorted(s for s, (_a, b) in self.boxes.items() if not b.isChecked())
+        C.transfer_settings_apply(self.settings, self.values())
         self.accept()

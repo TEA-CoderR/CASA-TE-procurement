@@ -164,6 +164,41 @@ def _build_rows(ctx, rows, frm, to):
     return out
 
 
+SETTING_NAMES = {
+    "no_out": "不调出的门店", "no_in": "不调入的门店",
+    "suggest": "SELL OUT 调货建议（donor_days 调出店够卖至少几天 / keep_days 调出店留几天销量 / keep_share 至少留库存的比例 0–1 / "
+               "keep_min 至少留几件 / need_days 调入店够卖不到几天才补 / fill_days 补到几天 / min_value 一行至少 €）",
+    "rules": "调货单（min_sheet 一张至少 € / due_days 批准后几天拣好 / late_pick 没拣几天标红 / late_ddt 没开 DDT 几天标红 / "
+             "late_recv 没收货几天标红）",
+    "so_transfer": "总仓采购订货时的调货（enabled、mode waste/all、waste_ratio、keep_cycles、item_min_value、min_value、exclude_stores）",
+    "ws_transfer": "DETERSIVO 订货时的调货（同上）",
+}
+
+
+def transfer_settings_get(ctx, args):
+    import commands as C
+    return {"设置": C.transfer_settings(ctx["settings"]), "说明": SETTING_NAMES}
+
+
+def transfer_settings_prepare(ctx, args):
+    _blocked(ctx)
+    import copy
+    import commands as C
+    vals = {k: args[k] for k in SETTING_NAMES if k in args}
+    if not vals:
+        raise RuntimeError("要改什么？给 no_out / no_in / suggest / rules / so_transfer / ws_transfer 里的一个或几个")
+    trial = copy.deepcopy(ctx["settings"])
+    before = C.transfer_settings(trial)
+    after = C.transfer_settings_apply(trial, vals, via="mcp-preview")      # 先在副本上试，值不对就在这里报错
+    diff = {k: {"现在": before[k], "改成": after[k]} for k in after if after[k] != before[k]}
+    if not diff:
+        return {"结果": "和现在一样，不用改"}
+    import mcp_tools as MT
+    return MT._ticket(ctx, KIND, {"op": "settings", "values": vals}, {
+        "操作": "改调货设置（全公司统一，发布新版本时同步给同事）", "改动": diff,
+        "谁看得到": "以后的调货建议、调货单超时标红、订货时的调货都按新的算"})
+
+
 def apply(ctx, kind, a):
     import commands as C
     _blocked(ctx)
@@ -181,6 +216,12 @@ def apply(ctx, kind, a):
         res = C.transfers_sync(ctx["settings"], b, db=db, via="mcp")
         return {"结果": "同步好了", "取回门店事件": res["events"], "认出 DDT": res["ddt"], "关单": res["closed"],
                 "DDT 没认（数据库查不了）": res["ddt_error"]}
+    if op == "settings":
+        import settings as ST
+        after = C.transfer_settings_apply(ctx["settings"], a["values"], via="mcp")
+        ST.save_settings(ctx["settings"])
+        return {"结果": "调货设置改好了", "现在的设置": after,
+                "注意": "桌面程序开着的话要重开一次才按新设置算（不然它关的时候会用旧设置盖回去）"}
     if op == "manual":
         ids, _undo = C.transfers_manual(ctx["settings"], b, a["sheets"], note=a.get("note") or "", approve=a["approve"], via="mcp")
         return {"结果": f"建了 {len(ids)} 张手动调货单", "编号": ids,
@@ -212,6 +253,13 @@ def tools():
              _obj({"file": {"type": "string"}, "lines": {"type": "array", "items": {"type": "object"}},
                    "from": {"type": "string"}, "to": {"type": "string"}, "note": {"type": "string"},
                    "approve": {"type": "boolean"}}), transfer_manual_prepare),
+        Tool("transfer_settings_get", "全部调货设置（只读）：不调出 / 不调入的门店、SELL OUT 调货建议的天数和留货、调货单超时标红、"
+             "总仓采购 / DETERSIVO 订货时的调货。", _obj(), transfer_settings_get),
+        Tool("transfer_settings_prepare", "改调货设置：只给要改的块（no_out / no_in = 门店号列表；suggest / rules = 只放要改的键；"
+             "so_transfer / ws_transfer）。返回改前 / 改后对比。" + first,
+             _obj({"no_out": {"type": "array", "items": {"type": "integer"}}, "no_in": {"type": "array", "items": {"type": "integer"}},
+                   "suggest": {"type": "object"}, "rules": {"type": "object"}, "so_transfer": {"type": "object"},
+                   "ws_transfer": {"type": "object"}}), transfer_settings_prepare),
         Tool("transfers_sync_prepare", "和门店扫码枪同步调货单（取回拣货 / 收货、认 DDT、对上的关单、批准的单发到平台）。" + first,
              _obj(), transfers_sync_prepare),
     ]

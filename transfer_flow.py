@@ -82,7 +82,37 @@ def _date(v):
 
 
 def cfg(settings):
-    return (settings or {}).setdefault("transfer_flow", {})
+    return ({} if settings is None else settings).setdefault("transfer_flow", {})
+
+
+# 设置里能改的（「调货设置」→ 调货单，存 settings["transfer_flow"]["rules"]，全公司统一，2026-12-10）；load() 时套上
+RULE_KEYS = ("min_sheet", "due_days", "late_pick", "late_ddt", "late_recv")
+
+
+def rule_defaults():
+    return {"min_sheet": 50.0, "due_days": 3, "late_pick": 5, "late_ddt": 2, "late_recv": 3}
+
+
+def rules(settings=None):
+    p = rule_defaults()
+    got = (((settings or {}).get("transfer_flow") or {}).get("rules")) or {}
+    for k in RULE_KEYS:
+        try:
+            v = float(got[k])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if v >= 0:
+            p[k] = v if k == "min_sheet" else int(v)
+    return p
+
+
+def configure(settings):
+    """设置里的调货单规则套到这个模块（MIN_SHEET、DUE_DAYS、LATE_*：超时标红、生成草稿都按它）"""
+    global MIN_SHEET, DUE_DAYS, LATE_PICK, LATE_DDT, LATE_RECV
+    r = rules(settings)
+    MIN_SHEET, DUE_DAYS, LATE_PICK, LATE_DDT, LATE_RECV = (r["min_sheet"], r["due_days"], r["late_pick"], r["late_ddt"],
+                                                           r["late_recv"])
+    return r
 
 
 def no_out(settings):
@@ -314,6 +344,7 @@ class Book:
 
 
 def load(settings, me=None):
+    configure(settings)
     return Book(folder_of(settings), me=me or me_of(settings)).reload()
 
 
@@ -409,11 +440,13 @@ def auto_close(book):
 
 
 # ===================================================================== ① 从调货建议出单
-def from_suggestions(rows, settings=None, book=None, min_sheet=MIN_SHEET):
+def from_suggestions(rows, settings=None, book=None, min_sheet=None):
     """
     bal_actions.transfer_suggestions 的行 → [{frm, to, lines, value}]（每对门店一张，货值大的在前）。
     不调出 / 不调入的门店去掉；同一家调入店已经有没走完的调货单里的商品不再出（不重复调）；一张不到 min_sheet 不出。
     """
+    if min_sheet is None:
+        min_sheet = rules(settings)["min_sheet"] if settings else MIN_SHEET
     nout, nin = no_out(settings), no_in(settings)
     busy = set()
     for t in (book.trs.values() if book else []):

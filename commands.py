@@ -664,7 +664,7 @@ def transfers_create(settings, book, suggestions, via="desktop", min_sheet=None)
     """SELL OUT 调货建议 → 每对门店一张草稿（不调出 / 不调入的店去掉、已经在调的商品不再出、一张不到 € 50 不出）。
     → (新编号, 撤销步骤, 草稿)"""
     import transfer_flow as TF
-    sheets = TF.from_suggestions(suggestions, settings, book, TF.MIN_SHEET if min_sheet is None else min_sheet)
+    sheets = TF.from_suggestions(suggestions, settings, book, min_sheet)
     if not sheets:
         return [], [], []
     ids, undo = book.create_many(sheets)
@@ -729,6 +729,61 @@ def transfers_manual(settings, book, sheets, note="", approve=True, via="desktop
                                              "approve": approve, "note": note},
           {"ids": ids, "value": round(sum(float(s.get("value") or 0) for s in sheets), 2)})
     return ids, undo
+
+
+def transfer_settings(settings):
+    """全部调货设置（「调货」页 →「调货设置」）：门店、SELL OUT 调货建议、调货单、订货时的调货（总仓采购 / DETERSIVO）"""
+    import bal_actions as BA
+    import transfer_flow as TF
+    import transfers as TR
+    so = (settings or {}).get("store_orders") or {}
+    return {"no_out": sorted(TF.no_out(settings)), "no_in": sorted(TF.no_in(settings)),
+            "suggest": BA.suggest_params(settings), "rules": TF.rules(settings),
+            "so_transfer": TR.config(so.get("transfer")), "ws_transfer": TR.config(TR.wholesale_raw(settings))}
+
+
+def transfer_settings_apply(settings, values, via="desktop"):
+    """
+    改调货设置（只改 values 里给了的块；不存文件，调用的人存 settings.json）。
+    values = transfer_settings() 那样的字典（可以只给一部分；suggest / rules 里只给要改的键）。→ 改完的全部设置
+    """
+    import bal_actions as BA
+    import transfer_flow as TF
+    import transfers as TR
+    v = dict(values or {})
+    tf = TF.cfg(settings)
+    before = transfer_settings(settings)
+    for k in ("no_out", "no_in"):
+        if k in v:
+            tf[k] = sorted({int(x) for x in v[k] or []})
+    if "suggest" in v:
+        cur = dict(tf.get("suggest") or {})
+        for k, x in (v["suggest"] or {}).items():
+            if k in BA.SUGGEST_KEYS:
+                f = float(x)
+                if f < 0 or (k == "keep_share" and f > 1):
+                    raise ValueError(f"{k} = {x} 不对")
+                cur[k] = f
+        tf["suggest"] = cur
+    if "rules" in v:
+        cur = dict(tf.get("rules") or {})
+        for k, x in (v["rules"] or {}).items():
+            if k in TF.RULE_KEYS:
+                f = float(x)
+                if f < 0:
+                    raise ValueError(f"{k} = {x} 不对")
+                cur[k] = f if k == "min_sheet" else int(f)
+        tf["rules"] = cur
+    if "so_transfer" in v:
+        so = settings.setdefault("store_orders", {})
+        so["transfer"] = dict(TR.config(so.get("transfer")), **(v["so_transfer"] or {}))
+    if "ws_transfer" in v:
+        settings["wholesale_transfer"] = dict(TR.config(TR.wholesale_raw(settings)), **(v["ws_transfer"] or {}))
+    TF.configure(settings)
+    after = transfer_settings(settings)
+    if not via.endswith("preview"):                  # MCP 先在副本上试的不记
+        audit(None, via, "transfer_settings", {k: after[k] for k in after if after[k] != before[k]})
+    return after
 
 
 def transfers_edit(book, tid, lines, note=None, via="desktop"):

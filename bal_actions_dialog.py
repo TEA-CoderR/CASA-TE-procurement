@@ -14,6 +14,7 @@ from PySide6.QtGui import QColor
 
 from i18n import tr
 import bal_actions as BA
+import transfer_flow as TF
 
 
 def T(k):
@@ -426,12 +427,14 @@ class TransferSuggestDialog(QDialog):
         self.ui, self.ts, self.settings, self.period = ui, list(rows), settings, period
         self.created, self.created_undo = [], None   # 生成了的调货单编号 / 撤销步骤（关掉以后接着打开「门店调货」）
         lay = _base(self, "调货建议", 1180, 680)
+        P = BA.suggest_params(settings)                  # 「调货设置」里改的
         _title(lay, "调货建议", tr(
                "压货的店（采销动作 / 等级是在压货、压货严重的门店 × 供应商）里够卖 {0} 天以上的商品，\n"
-               "调给同一个商品够卖不到 {1} 天、而且卖得动的店：调出店自己留够 {2} 天的销量、至少留现在库存的三分之一（最少 1 件，不搬空），调入店补到够卖 {3} 天；\n"
+               "调给同一个商品够卖不到 {1} 天、而且卖得动的店：调出店自己留够 {2} 天的销量、至少留现在库存的 {5:g}%（最少 {6:g} 件，不搬空），调入店补到够卖 {3} 天；\n"
                "一行货值不到 € {4:g} 不调。销量按这次 SELL OUT 的时间段算，库存是现在的。\n"
-               "「生成调货单」：表格里显示的行每对门店一张草稿（不调出 / 不调入的门店去掉，一张不到 € 50 不出），在「门店调货」里审批后发到门店扫码枪。",
-               BA.DONOR_DAYS, BA.NEED_DAYS, BA.KEEP_DAYS, BA.FILL_DAYS, BA.MIN_VALUE))
+               "「生成调货单」：表格里显示的行每对门店一张草稿（不调出 / 不调入的门店去掉，一张不到 € {7} 不出），在「门店调货」里审批后发到门店扫码枪。",
+               f"{P['donor_days']:g}", f"{P['need_days']:g}", f"{P['keep_days']:g}", f"{P['fill_days']:g}",
+               P["min_value"], round(P["keep_share"] * 100), P["keep_min"], f"{TF.rules(settings)['min_sheet']:g}"))
         tot = sum(x["value"] for x in self.ts)
         sub = QLabel(tr("{0} 行 · {1:,.0f} 件 · 货值 €{2:,.0f}", len(self.ts), sum(x["qty"] for x in self.ts), tot) +
                      (" · " + note if note else ""))
@@ -517,7 +520,7 @@ class TransferSuggestDialog(QDialog):
         if not sheets:
             QMessageBox.information(self, tr("生成调货单"), tr(
                 "没有能生成的调货单：每对门店合计不到 € {0:g}、门店设置了不调出 / 不调入，或者这些商品已经在调货单里了",
-                TF.MIN_SHEET))
+                TF.rules(self.settings)["min_sheet"]))
             return
         txt = "\n".join(f"· {_store_name(s['frm'])} → {_store_name(s['to'])}：{len(s['lines'])} " + tr("个商品") +
                         f"，€{s['value']:,.0f}" for s in sheets[:12])

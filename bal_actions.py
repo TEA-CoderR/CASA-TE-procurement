@@ -332,13 +332,36 @@ FILL_DAYS = 30        # 调入的店补到够卖 30 天
 MIN_VALUE = 10.0      # 一行调货的货值（件数 × 进价）不到 € 10 不值得调（和门店配货的调货设置一样）
 
 
+# 设置里能改的（「调货」页 →「调货设置」→ 调货建议，存 settings["transfer_flow"]["suggest"]，全公司统一，2026-12-10）
+SUGGEST_KEYS = ("donor_days", "keep_days", "keep_share", "keep_min", "need_days", "fill_days", "min_value")
+
+
+def suggest_defaults():
+    return {"donor_days": DONOR_DAYS, "keep_days": KEEP_DAYS, "keep_share": KEEP_SHARE, "keep_min": KEEP_MIN,
+            "need_days": NEED_DAYS, "fill_days": FILL_DAYS, "min_value": MIN_VALUE}
+
+
+def suggest_params(settings=None):
+    """调货建议的参数：设置里改过的 + 默认（坏值不要）"""
+    p = suggest_defaults()
+    got = (((settings or {}).get("transfer_flow") or {}).get("suggest")) or {}
+    for k in SUGGEST_KEYS:
+        try:
+            v = float(got[k])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if v >= 0 and not (k == "keep_share" and v > 1):
+            p[k] = v
+    return p
+
+
 def _cover(stock, daily):
     if daily <= 0:
         return math.inf if stock > 0 else 0.0
     return max(0.0, stock) / daily
 
 
-def transfer_suggestions(rows, days, stores, donors=None, warehouse=0):
+def transfer_suggestions(rows, days, stores, donors=None, warehouse=0, params=None):
     """
     rows = SELL OUT 商品行（每行 per[门店] = {stock, sq, pq, pv, cost, sv}，库存是现在的）；days = 这段时间几天；
     stores = 参与的门店（仓库不算）；donors = {(门店, 供应商)}：只从这些「压货」的店 × 供应商调出（None = 都可以）。
@@ -346,6 +369,9 @@ def transfer_suggestions(rows, days, stores, donors=None, warehouse=0):
     货值大的在前。一个商品先给最缺的店，从多出来最多的店调；同一家调出店调给几家店时，留够自己的那份不重复算
     """
     days = max(1, int(days or 1))
+    P = dict(suggest_defaults(), **(params or {}))
+    donor_days, keep_days, keep_share, keep_min = P["donor_days"], P["keep_days"], P["keep_share"], P["keep_min"]
+    need_days, fill_days, min_value = P["need_days"], P["fill_days"], P["min_value"]
     shops = [s for s in stores if s != warehouse]
     out = []
     for r in rows:
@@ -370,9 +396,9 @@ def transfer_suggestions(rows, days, stores, donors=None, warehouse=0):
         for s, (stock, daily) in info.items():
             if donors is not None and (s, r.get("sup")) not in donors:
                 continue
-            if stock <= 0 or _cover(stock, daily) < DONOR_DAYS:
+            if stock <= 0 or _cover(stock, daily) < donor_days:
                 continue
-            n = math.floor(stock - max(daily * KEEP_DAYS, stock * KEEP_SHARE, KEEP_MIN))
+            n = math.floor(stock - max(daily * keep_days, stock * keep_share, keep_min))
             if n >= 1:
                 spare[s] = n
         if not spare:
@@ -380,12 +406,12 @@ def transfer_suggestions(rows, days, stores, donors=None, warehouse=0):
         # 缺的（调入）：最缺的先
         needs = []
         for s, (stock, daily) in info.items():
-            if s in spare or daily * NEED_DAYS < 1 - 1e-9:
+            if s in spare or daily * need_days < 1 - 1e-9:
                 continue
             cov = _cover(stock, daily)
-            if cov >= NEED_DAYS:
+            if cov >= need_days:
                 continue
-            want = math.ceil(daily * FILL_DAYS - max(0.0, stock))
+            want = math.ceil(daily * fill_days - max(0.0, stock))
             if want >= 1:
                 needs.append((cov, s, want))
         needs.sort()
@@ -394,7 +420,7 @@ def transfer_suggestions(rows, days, stores, donors=None, warehouse=0):
             if frm is None or spare[frm] < 1:
                 break
             q = int(min(want, spare[frm]))
-            if q * price < MIN_VALUE:
+            if q * price < min_value:
                 continue
             spare[frm] -= q
             fs, fd = info[frm]

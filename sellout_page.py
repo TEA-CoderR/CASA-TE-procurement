@@ -1929,7 +1929,8 @@ class SelloutPage:
         except Exception:
             pass
         rows, err = BusyDialog.run(self.win, tr("调货建议"), tr("正在找可以调的商品"),
-                                   lambda: BA.transfer_suggestions(res["rows"], nd, shops, donors))
+                                   lambda: BA.transfer_suggestions(res["rows"], nd, shops, donors,
+                                                                   params=BA.suggest_params(self.settings)))
         if err:
             QMessageBox.warning(self.win, tr("调货建议"), tr("算不了：{0}", err))
             return
