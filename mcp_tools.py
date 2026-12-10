@@ -603,6 +603,35 @@ def write_tools():
 
 
 # ----------------------------------------------------------------------------- 汇总
+# ----------------------------------------------------------------------------- 品牌供应商 Griglia（只读）
+def supplier_grid_sheet(ctx, args):
+    """
+    品牌供应商 Griglia（程序里导入的 SCHEDA，套上程序里的改动）：不给 supplier = 列出全部供应商；
+    给了 = 这家的商品，列和 SCHEDA 原表一样（NO. · Immagine · Cod.Art. … IMPORTO，和界面「原表」看法同一套）
+    """
+    import supplier_grid as SG
+    b = SG.load(ctx["settings"])
+    if b is None:
+        return {"错误": "还没从 SCHEDA 导入（界面：Griglia → 品牌供应商 Griglia → 从 SCHEDA 导入）"}
+    q = str(args.get("supplier") or "").strip().upper()
+    if not q:
+        return {"导入时间": b.when, "供应商": [{"id": s["id"], "名字": s["name"], "采购": SG.KIND_TEXT[s["kind"]],
+                                             "订货日": s.get("day") or "", "商品数": len(s["items"]), "文件": s.get("file")}
+                                            for s in b.suppliers]}
+    hits = [s for s in b.suppliers if s["id"].upper() == q] or [s for s in b.suppliers if q in s["name"].upper()]
+    if len(hits) != 1:
+        return {"错误": "找到 %d 家供应商，写准一点（或用 id）" % len(hits), "候选": [s["id"] for s in hits[:30]]}
+    sh = SG.sheet(b, hits[0]["id"])
+    want = str(args.get("contains") or "").strip().lower()
+    rows = [r for r in sh["rows"] if not want or want in " ".join(r).lower()]
+    start = max(0, int(args.get("offset") or 0))
+    n = max(1, min(int(args.get("rows") or 200), MAX_ROWS))
+    return {"供应商": sh["name"], "文件": sh["file"], "页": sh["page"],
+            "列": [{"列": a, "表头": h, "分组": g} for a, h, g in sh["heads"]],
+            "说明": "导入时还没记原表的列，用标准 SCHEDA 的列（重新导入后照这家自己的）" if sh["std"] else "",
+            "一共几行": len(rows), "从第几行": start, "行": rows[start:start + n]}
+
+
 def build_tools():
     tools = [
         Tool("tracking_summary", "采购订单跟踪的统计：看板每列几张、每种状态几张、待登记按来源、现在该作废的旧待登记、这个月以前还开着的单。",
@@ -627,6 +656,11 @@ def build_tools():
              _obj({"section": {"type": "string"}}), settings_view),
         Tool("files_list", "列出文件夹里的文件（只能看程序文件夹、同步文件夹、订单跟踪 / DETERSIVO / 总仓 / 门店采购的文件夹）。不给 path = 列出能看哪些文件夹。",
              _obj({"path": {"type": "string"}, "contains": {"type": "string", "description": "文件名里有这段字"}}), files_list),
+        Tool("supplier_grid_sheet", "品牌供应商 Griglia（只读，程序里导入的全部 SCHEDA + 程序里的改动）：不给 supplier = 列出全部供应商；"
+             "给了 = 这家的商品表，列、顺序、表头和 SCHEDA 原表一样。contains = 只看含这段字的行；rows / offset 分页。",
+             _obj({"supplier": {"type": "string", "description": "供应商名字的一段或 id（例如 central:AREXONS）"},
+                   "contains": {"type": "string"}, "rows": {"type": "integer"}, "offset": {"type": "integer"}}),
+             supplier_grid_sheet),
         Tool("excel_peek", "看一个 Excel（.xlsx / .xls）每页前几行的值（只读，同样只能看允许的文件夹）。",
              _obj({"path": {"type": "string"}, "sheet": {"type": "string"}, "rows": {"type": "integer"},
                    "start_row": {"type": "integer"}}, ["path"]), excel_peek),

@@ -161,7 +161,7 @@ def _num(v):
 
 
 def _rows(ws, cols, hdr):
-    """一页的商品行 → [(行号, {字段: 原值})]（和 store_orders._read_items 同样的认法：没条码没编号的行要像商品才算）"""
+    """一页的商品行 → [(行号, {字段: 原值}, 整行原值)]（和 store_orders._read_items 同样的认法：没条码没编号的行要像商品才算）"""
     out = []
     keys = ("code", "ean", "sup_code", "desc", "pack", "price")
     for r_idx, row in enumerate(ws.iter_rows(min_row=hdr + 1, values_only=True), hdr + 1):
@@ -173,7 +173,7 @@ def _rows(ws, cols, hdr):
             ean = ""
         if not code and not ean and not SO.nobar_item(_txt(vals["desc"]), _txt(vals["sup_code"]), vals["pack"], vals["price"]):
             continue
-        out.append((r_idx, vals))
+        out.append((r_idx, vals, row))
     return out
 
 
@@ -199,6 +199,160 @@ def _anagrafica(ws):
             val = val.isoformat()[:10]
         out.append([label, _txt(val) if not isinstance(val, str) else re.sub(r"[ \t]+", " ", val).strip()])
     return out
+
+
+# ------------------------------------------------------------------ 原表（SCHEDA 商品页原来的列）
+# 2026-12-10 用户：品牌供应商 Griglia 也要和原文件一样（像 DETERSIVO 的「原表」）。96 份 SCHEDA 里 94 份是这 11 列
+# （第 4 行合并写 DETTAGLIO ORDINE，第 5 行表头）；CENTURY 多一列空表头，JAVYK 后面还有 36 列 → 每家照自己的列读。
+STD_HEAD = ("NO.", "Immagine", "Cod.Art.", "Codice Fornitore", "Codice EAN", "Descrizione Prodotto", "PZ*COLLI",
+            "Colli", "Qtà Ordine", "PREZZO NETTO", "IMPORTO")
+STD_GROUP = "DETTAGLIO ORDINE"
+_STD_FIELD = {2: "code", 3: "sup_code", 4: "ean", 5: "desc", 6: "pack", 9: "price"}
+_LAYOUT_FIELDS = ("code", "sup_code", "ean", "desc", "pack", "price")
+
+
+def head_key(name, letter=""):
+    """原表一列的键（跨供应商认同一列）：表头大写、空格并一个；表头空着用列字母"""
+    k = re.sub(r"\s+", " ", str(name or "")).strip().upper()
+    return k or ("#" + letter)
+
+
+def _col_letter(c):
+    from openpyxl.utils import get_column_letter
+    return get_column_letter(c)
+
+
+def _is_img(name):
+    n = head_key(name)
+    return n.startswith(("IMMAGINE", "FOTO", "IMMAGINI", "IMAGE"))
+
+
+def std_layout():
+    """导入时还没记原表的列（12-10 以前导入的）：照标准 SCHEDA 的 11 列"""
+    cols = []
+    for j, n in enumerate(STD_HEAD):
+        cols.append({"name": n, "key": head_key(n), "letter": _col_letter(j + 1), "group": STD_GROUP,
+                     "f": _STD_FIELD.get(j), "fmt": "money" if n in ("PREZZO NETTO", "IMPORTO") else "",
+                     "img": j == 1})
+    return {"cols": cols, "std": True}
+
+
+def _layout(ws, hdr, known):
+    """
+    一页的原表列：[{name, key, letter, group, f, fmt, img}]（照 Excel 从左到右）。
+    group = 表头上一行的分组（合并格只有第一格有字 → 往右带到下一个分组）；f = 程序认得的字段（能改的）；
+    fmt = money（第一行商品的数字格式里有 €）
+    """
+    rows = list(ws.iter_rows(min_row=max(1, hdr - 1), max_row=hdr + 1))
+    if hdr == 1:
+        rows = [()] + rows
+    above, head = rows[0] if rows else (), rows[1] if len(rows) > 1 else ()
+    first = rows[2] if len(rows) > 2 else ()
+    names = [getattr(c, "value", None) for c in head]
+    last = max([j + 1 for j, v in enumerate(names) if v not in (None, "") and str(v).strip()] +
+               [c for f, c in known.items() if f in _LAYOUT_FIELDS] + [0])
+    field_at = {c: f for f, c in known.items() if f in _LAYOUT_FIELDS}
+    cols, g = [], ""
+    for j in range(last):
+        a = getattr(above[j], "value", None) if j < len(above) else None
+        if a not in (None, "") and str(a).strip():
+            g = re.sub(r"\s+", " ", str(a)).strip()
+        n = names[j] if j < len(names) else None
+        name = re.sub(r"\s+", " ", str(n)).strip() if n not in (None, "") else ""
+        fmt = str(getattr(first[j], "number_format", "") or "") if j < len(first) else ""
+        letter = _col_letter(j + 1)
+        f = field_at.get(j + 1)
+        # 金额格式只认件价和程序不认得的列（GLOBO 把 PZ*COLLI 也设成了欧元格式：箱规永远按数量显示）
+        money = f == "price" or ("€" in fmt and f is None)
+        pct = f is None and not money and "%" in fmt.replace('"%"', "")
+        cols.append({"name": name, "key": head_key(name, letter), "letter": letter, "group": g,
+                     "f": f, "fmt": "money" if money else ("pct" if pct else ""), "img": _is_img(name)})
+    return {"cols": cols}
+
+
+def _remap(page, main):
+    """别的商品页（门店采购 SAIS 分三页）的列 → 读商品那一页的第几列（按表头认）；一样就 None"""
+    pk, mk = [c["key"] for c in page["cols"]], [c["key"] for c in main["cols"]]
+    if pk == mk:
+        return None
+    at = {k: j for j, k in enumerate(pk)}
+    return [at.get(k) for k in mk]
+
+
+def _cellv(v):
+    """原表格子的值存进 JSON：日期写成 2026-12-10，文字去掉两头空格"""
+    if v is None:
+        return None
+    if hasattr(v, "isoformat"):
+        return v.isoformat()[:10]
+    if isinstance(v, str):
+        v = re.sub(r"_x[0-9A-Fa-f]{4}_", " ", v).strip()
+        return v or None
+    if isinstance(v, (int, float)):
+        return v
+    return str(v)
+
+
+def _raw(row, lay, pmap=None):
+    """一行商品在原表里程序不认得的那些格子（NO.、Colli、Qtà、IMPORTO、JAVYK 后面那些列）；认得的字段 / 图片列不存"""
+    out = []
+    for j, c in enumerate(lay["cols"]):
+        src = j if pmap is None else pmap[j]
+        if c["f"] or c["img"] or src is None or src >= len(row):
+            out.append(None)
+            continue
+        out.append(_cellv(row[src]))
+    while out and out[-1] is None:
+        out.pop()
+    return out
+
+
+def layout(sup):
+    return (sup or {}).get("layout") or std_layout()
+
+
+def cell_value(sup, it, j, val=None):
+    """原表第 j 列这个商品的值：程序认得的字段用程序里的（改过的就是改后的；val(it, f) 给就用它取，例如没保存的改动）"""
+    c = layout(sup)["cols"][j]
+    if c["img"]:
+        return None
+    if c["f"]:
+        return val(it, c["f"]) if val else it.get(c["f"])
+    if layout(sup).get("std") and j == 0:
+        return None
+    raw = it.get("raw") or ()
+    return raw[j] if j < len(raw) else None
+
+
+def cell_text(c, v):
+    """原表格子给人看：金额列照 SCHEDA 的「#,##0.00 €」两位小数（存的数不变；件价更多位小数界面在鼠标提示里写全）；
+    整数不带 .0"""
+    if v in (None, ""):
+        return ""
+    if isinstance(v, bool):
+        return str(v)
+    if isinstance(v, (int, float)):
+        if c.get("fmt") == "money" or c.get("f") == "price":
+            return "{:,.2f} €".format(float(v))
+        if c.get("fmt") == "pct":                     # 百分比格式（JAVYK 的 Mrg%：0.3767 → 37.67%）
+            return ("%.2f" % (float(v) * 100)).rstrip("0").rstrip(".") + "%"
+        if float(v) == int(v):
+            return str(int(v))
+        return ("%.4f" % v).rstrip("0").rstrip(".")
+    return str(v)
+
+
+def sheet(book, sid):
+    """一家供应商的原表（MCP / 导出用）：{name, file, page, heads: [(列字母, 表头, 分组)], rows: [[格子文字…]]}"""
+    s = book.by_id.get(sid)
+    if s is None:
+        raise KeyError(sid)
+    lay = layout(s)
+    rows = []
+    for it in s["items"]:
+        rows.append([cell_text(c, cell_value(s, it, j)) for j, c in enumerate(lay["cols"])])
+    return {"name": s["name"], "file": s.get("file"), "page": s.get("main"), "std": bool(lay.get("std")),
+            "heads": [(c["letter"], c["name"], c["group"]) for c in lay["cols"]], "rows": rows}
 
 
 def read_scheda(path, kind="central", day=""):
@@ -242,6 +396,7 @@ def read_scheda(path, kind="central", day=""):
             raise ValueError("%s 页没有找到表头（Cod.Art. / Codice EAN / Colli）" % pages[0])
         sup["pages"], sup["main"] = pages, pages[0]
         sup["header"] = {t: [h, c] for t, (h, c) in heads.items()}
+        sup["layout"] = _layout(wb[pages[0]], heads[pages[0]][0], heads[pages[0]][1])
         seen = Counter()
         raw_pack = {}
         for t in pages:
@@ -249,7 +404,8 @@ def read_scheda(path, kind="central", day=""):
                 sup["issues"].append({"kind": "unread", "text": "%s 页没有找到表头，这一页没读" % t})
                 continue
             hdr, cols = heads[t]
-            for r, v in _rows(wb[t], cols, hdr):
+            pmap = _remap(_layout(wb[t], hdr, cols), sup["layout"])
+            for r, v, row in _rows(wb[t], cols, hdr):
                 code, ean, sc = _txt(v["code"]), _txt(v["ean"]), _txt(v["sup_code"])
                 code, ean = ("" if _err(code) else code), ("" if _err(ean) else ean)
                 desc = _clean_desc(v["desc"])
@@ -261,6 +417,9 @@ def read_scheda(path, kind="central", day=""):
                 it = {"k": k, "code": code, "ean": ean, "sup_code": sc, "desc": desc,
                       "pack": pack if pack and pack > 0 else None, "price": price if price and price > 0 else None,
                       "rows": {t: r}}
+                raw = _raw(row, sup["layout"], pmap)
+                if raw:
+                    it["raw"] = raw
                 raw_pack[k] = v["pack"]
                 sup["items"].append(it)
         # 其他门店页 / 汇总页：按同一个键对上，件价 / 箱规 / 品名不一样、少了商品 → 记下来（不改，只提醒）
@@ -273,7 +432,7 @@ def read_scheda(path, kind="central", day=""):
                 continue
             hdr, cols = heads[t]
             got, cnt = set(), Counter()
-            for r, v in _rows(wb[t], cols, hdr):
+            for r, v, _row in _rows(wb[t], cols, hdr):
                 code, ean, sc = _txt(v["code"]), _txt(v["ean"]), _txt(v["sup_code"])
                 desc = _clean_desc(v["desc"])
                 k = item_key("" if _err(ean) else ean, "" if _err(code) else code, sc, desc)

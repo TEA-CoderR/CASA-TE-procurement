@@ -21,6 +21,7 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
 - `log_tail`：procurement / stall / hang / crash / audit 日志最后几行，可按文字筛
 - `settings_view`：设置（密码 / 令牌 / 密钥去掉）
 - `files_list` / `excel_peek`：只在程序文件夹、同步文件夹、订单跟踪 / DETERSIVO / 总仓 / 门店采购文件夹里看；settings.json 这类有密码的文件不给看
+- `supplier_grid_sheet`：品牌供应商 Griglia（全部 SCHEDA 导进程序的那份 + 程序里的改动）：列出供应商 / 一家的商品表，列和 SCHEDA 原表一样（2026-12-10）
 - 采购助手里不改数据的工具：overview、store_list_suppliers、store_compute、store_result、store_supplier_lines、store_set_boxes / store_set_boxes_many（窗口开着就改窗口里的订货明细，没连窗口只改这次计算的内存）、mail_check（邮箱只读）、order_mail_preview
 
 ## 第 2 期：能改订单跟踪（2026-11-26 用户：「可以添加改的权限，我不想动手」）
