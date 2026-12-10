@@ -91,8 +91,9 @@ class SupplierGridPage:
         self.view = "all"
         self.mode = ((settings or {}).get("supplier_grid_cols") or {}).get("view") or "excel"   # 原表 / 精简
         self.okeys, self.ocols, self._built = [], {}, None
-        self.thumbs2 = self.fill1 = None
+        self.thumbs2 = None
         self._zoom = 1.0
+        self._pend_ratio = {}         # 缩放时藏着的列：显示出来时再按这个比例改宽度
         self._px = FONT0
         self._fids = []
         self.page = None
@@ -541,12 +542,8 @@ class SupplierGridPage:
             t.setColumnWidth(img, max(t.columnWidth(img), self.thumbs2.size + 16, self._head_w(info[keys[img - N0]]["name"])))
         self._img_col = img
         self._price_col = next((N0 + n for n, k in enumerate(keys) if info[k]["f"] == "price"), None)
-        if self.fill1 is None and "DESCRIZIONE PRODOTTO" in keys:
-            from erp_widgets import FillColumn
-            self.fill1 = FillColumn(t, N0 + keys.index("DESCRIZIONE PRODOTTO"), min_w=260, last_w=96, cfg=cfg,
-                                    key="orig_fill_user", save=save)
         self._built = tuple(keys)
-        self.frozen.copy_delegates()
+        self._copy_thumbs()
         self._apply_cols()
 
     # ------------------------------------------------------------------ 冻结列 / 缩放（和 DETERSIVO 商品目录一样）
@@ -591,6 +588,7 @@ class SupplierGridPage:
         self._keys = QObject(t)                    # FrozenCols 要（DETERSIVO 的粘贴 / 清空，这里不用）
         t.viewport().installEventFilter(_WheelZoom(self))
         self.frozen = FrozenCols(self)
+        self.frozen.MAX_SHARE = 0.7                # 冻住的列最多占七成宽（放大时自动少冻几列，右边还看得到东西）
         for seq, fn in ((QKeySequence.ZoomIn, lambda: self.zoom_by(ZOOM_STEP)), ("Ctrl+=", lambda: self.zoom_by(ZOOM_STEP)),
                         (QKeySequence.ZoomOut, lambda: self.zoom_by(-ZOOM_STEP)), ("Ctrl+0", lambda: self.zoom_to(1.0))):
             sc = QShortcut(QKeySequence(seq), t)
@@ -634,8 +632,12 @@ class SupplierGridPage:
         ratio = z / self._zoom if self._zoom else 1.0
         self._zoom = z
         if scale_cols and abs(ratio - 1) > 1e-6:
+            pend = self._pend_ratio
             for c in range(t.columnCount()):
-                t.setColumnWidth(c, max(28, int(round(t.columnWidth(c) * ratio))))
+                if t.isColumnHidden(c):                    # 藏着的列读不到宽度：等它显示出来再乘（不然变成 28）
+                    pend[c] = pend.get(c, 1.0) * ratio
+                else:
+                    t.setColumnWidth(c, max(28, int(round(t.columnWidth(c) * ratio))))
         self._px = max(8, int(round(FONT0 * z)))
         t.setStyleSheet(f"QTableWidget::item {{ padding: 2px {max(3, int(round(8 * z)))}px; }}")
         t.horizontalHeader().setStyleSheet(
@@ -651,12 +653,12 @@ class SupplierGridPage:
             self.ctl.render()
 
     def freeze_fid(self):
-        """冻到哪一列（那一列的编号）；None = 不冻结。默认：原表冻到品名（SCHEDA 冻结的是整张表的列，放不下），精简冻商品"""
+        """冻到哪一列（那一列的编号）；None = 不冻结。默认：原表冻到品名（SCHEDA 冻结的是整张表的列，放不下），精简不冻（列少放得下）"""
         if not self._fids:
             return None
         v = self._cfg().get("freeze_" + self.mode, "default")
         if v == "default":
-            v = "o:DESCRIZIONE PRODOTTO" if self.mode != "simple" else 0
+            v = "o:DESCRIZIONE PRODOTTO" if self.mode != "simple" else None
         return v if v in self._fids else None
 
     def set_freeze(self, fid):
@@ -715,6 +717,20 @@ class SupplierGridPage:
             return
         import product_images as PI
         PI.preview(self.win, self.rows[i]["ean"], self.settings)
+
+    def _copy_thumbs(self):
+        """冻住的小表格要自己的小图（取图用的条码在格子的 EAN_ROLE 里，不是格子的字）"""
+        import product_images as PI
+        fz = self.frozen
+        fz.thumbs = []
+        for c in range(self.t.columnCount()):
+            d = self.t.itemDelegateForColumn(c)
+            if isinstance(d, PI.ThumbDelegate):
+                nd = _Thumb(fz.v, c, d.size, self.settings)
+                fz.v.setItemDelegateForColumn(c, nd)
+                fz.thumbs.append(nd)
+            else:
+                fz.v.setItemDelegateForColumn(c, None)
 
     def _head_w(self, text):
         """表头文字放得下的宽度（表头是粗体，右对齐的数字列表头以前被截掉左边）"""
@@ -785,12 +801,16 @@ class SupplierGridPage:
         if ch is None:
             return
         ch.apply()
+        t = self.t
+        for c, r in list(self._pend_ratio.items()):
+            if c < t.columnCount() and not t.isColumnHidden(c):
+                t.setColumnWidth(c, max(28, int(round(t.columnWidth(c) * r))))
+                self._pend_ratio.pop(c, None)
         self._row_h()
         if self.mode != "simple":
             self._order_like_scheda()
-        for fc in (self.fill0, self.fill1):
-            if fc is not None:
-                QTimer.singleShot(0, fc.fit)
+        if self.fill0 is not None:
+            QTimer.singleShot(0, self.fill0.fit)
         self.frozen.later()
 
     def _order_like_scheda(self):
@@ -1359,18 +1379,23 @@ class SupplierGridPage:
             self._paint_all()
 
 
+def _Thumb(view, col, size, settings):
+    """小图：取图用的条码在这一格的 EAN_ROLE 里（ean_col = 画图的这一列）"""
+    import product_images as PI
+
+    class Thumb(PI.ThumbDelegate):
+        def _ean(self, idx):
+            return idx.sibling(idx.row(), self.ean_col).data(EAN_ROLE) or ""
+    return Thumb(view, col, size, settings)
+
+
 def _add_thumbs(table, settings, col=0):
     """商品名左边画小图（取图用的条码记在商品格的 EAN_ROLE 里）；设置里关了商品图片就不加"""
     import product_images as PI
     s = settings or {}
     if not s.get("show_images", True):
         return None
-
-    class Thumb(PI.ThumbDelegate):
-        def _ean(self, idx):
-            return idx.sibling(idx.row(), col).data(EAN_ROLE) or ""
-
-    d = Thumb(table, col, None, s)
+    d = _Thumb(table, col, None, s)
     table.setItemDelegateForColumn(col, d)
     vh = table.verticalHeader()
     vh.setDefaultSectionSize(max(vh.defaultSectionSize(), PI.row_height(s)))

@@ -3752,6 +3752,8 @@ class BandHeader(QHeaderView):
             p.fillRect(r.adjusted(0.5, 0, -0.5, 0), QColor(T(tok + "_soft")))
             p.fillRect(QRectF(x1 + 0.5, h - 2.5, x2 - x1 - 1, 2.5), QColor(T(tok)))
             p.setPen(QColor(T(tok)))
+            if self.label_left and x1 < self.label_left and self.label_left - max(x1, 0) >= 80:
+                continue                     # 这一组从冻住的列开始：冻住的小表头已经写了组名，这里不再写一次（12-10 用户截图：两条 DETTAGLIO ORDINE）
             lx = max(x1, min(self.label_left, x2 - 40), 0)          # 这一段左边被盖住 / 滚出去了：组名写在看得见的开头
             txt = fm.elidedText(str(g), Qt.ElideRight, max(0, int(x2 - lx - 12)))
             p.drawText(QRectF(lx + 6, 0, x2 - lx - 12, h - 2), Qt.AlignLeft | Qt.AlignVCenter, txt)
