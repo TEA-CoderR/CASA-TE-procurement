@@ -84,3 +84,31 @@ def test_suggest_dialog_columns_and_double_click(monkeypatch, tmp_path):
     dlg.open_item(0)
     assert seen and seen[0]["code"] == "1"
     dlg.deleteLater()
+
+
+def test_no_out_store_never_sends_and_others_take_its_place():
+    # FOIANO（1）只调入不调出：建议里不出现 1 调出，MARLIA（2）从 3 拿
+    per = {1: {"stock": 30, "sq": 9}, 2: {"stock": 0, "sq": 90}, 3: {"stock": 30, "sq": 9}}
+    r = _row("PALLINE NATALE", per)
+    out = BA.transfer_suggestions([r], 90, (1, 2, 3), donors=set(), today=date(2026, 12, 10), no_out={1})
+    assert [(x["frm"], x["to"]) for x in out] == [(3, 2)]
+    assert BA.transfer_suggestions([r], 90, (1, 2, 3), donors=set(), today=date(2026, 12, 10), no_in={2}) == []
+
+
+def test_saved_column_widths_come_back(monkeypatch):
+    """列宽记住以后重新打开要套回去（以前「按内容宽度」的列 setColumnWidth 不起作用，拖好的宽度每次都没了）"""
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    QtWidgets = __import__("pytest").importorskip("PySide6.QtWidgets")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    import bal_actions_dialog as D
+    import main as M
+    import settings as ST
+    monkeypatch.setattr(ST, "save_settings", lambda *a, **k: None)
+    rows = BA.transfer_suggestions([_row("PALLINE NATALE", {1: {"stock": 6, "sq": 18}, 2: {"stock": 0, "sq": 90}})],
+                                   90, (1, 2), donors=set(), today=date(2026, 12, 10))
+    st = {"show_images": False, "transfer_flow": {"suggest_table_widths": {"frm": 333, "qty": 91}}}
+    dlg = D.TransferSuggestDialog(None, M._UI, rows, st)
+    app.processEvents()
+    assert dlg.table.columnWidth(0) == 333 and dlg.table.columnWidth(6) == 91
+    dlg.deleteLater()

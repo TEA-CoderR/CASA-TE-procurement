@@ -419,14 +419,17 @@ def _rate(per, s):
     return float(x.get("sq") or 0.0) / pq if pq > 0 else None
 
 
-def transfer_suggestions(rows, days, stores, donors=None, warehouse=0, params=None, today=None):
+def transfer_suggestions(rows, days, stores, donors=None, warehouse=0, params=None, today=None, no_out=(), no_in=()):
     """
     rows = SELL OUT 商品行（每行 per[门店] = {stock, sq, pq, pv, cost, sv}，库存是现在的）；days = 这段时间几天；
     stores = 参与的门店（仓库不算）；donors = {(门店, 供应商)}：只从这些「压货」的店 × 供应商调出（None = 都可以）。
     返回 [{code, ean, name, sup, sup_name, frm, to, qty, value, price, frm_stock, frm_days, to_stock, to_days, to_daily, dept}]，
     货值大的在前。一个商品先给最缺的店，从多出来最多的店调；同一家调出店调给几家店时，留够自己的那份不重复算。
-    季节货（params["season"] 开着）：不看 donors，天数按到季末还剩几天（行里 season_end = 季末日期，别的行是 None）
+    季节货（params["season"] 开着）：不看 donors，天数按到季末还剩几天（行里 season_end = 季末日期，别的行是 None）。
+    no_out / no_in = 「调货设置 → 门店」里不调出 / 不调入的店：算建议时就跳过（2026-12-10：以前到生成调货单才去掉，
+    FOIANO 只调入却出现在调出那边，还占掉了别的店本来能调给 MARLIA 的那份）
     """
+    no_out, no_in = set(no_out or ()), set(no_in or ())
     days = max(1, int(days or 1))
     P = dict(suggest_defaults(), **(params or {}))
     donor_days, keep_days, keep_share, keep_min = P["donor_days"], P["keep_days"], P["keep_share"], P["keep_min"]
@@ -461,6 +464,8 @@ def transfer_suggestions(rows, days, stores, donors=None, warehouse=0, params=No
         # 多出来的（调出）
         spare = {}
         for s, (stock, daily) in info.items():
+            if s in no_out:
+                continue
             if s_end is None and donors is not None and (s, r.get("sup")) not in donors:
                 continue
             if stock <= 0 or _cover(stock, daily) < r_donor_days:
@@ -473,7 +478,7 @@ def transfer_suggestions(rows, days, stores, donors=None, warehouse=0, params=No
         # 缺的（调入）：最缺的先
         needs = []
         for s, (stock, daily) in info.items():
-            if s in spare or daily * r_need_days < 1 - 1e-9:
+            if s in spare or s in no_in or daily * r_need_days < 1 - 1e-9:
                 continue
             cov = _cover(stock, daily)
             if cov >= r_need_days:

@@ -1911,6 +1911,7 @@ class SelloutPage:
     def open_transfer_suggest(self):
         import bal_actions as BA
         import sellout as SO
+        import transfer_flow as TF
         from bal_actions_dialog import TransferSuggestDialog
         from erp_widgets import BusyDialog
         if self.res is None:
@@ -1930,7 +1931,9 @@ class SelloutPage:
             pass
         rows, err = BusyDialog.run(self.win, tr("调货建议"), tr("正在找可以调的商品"),
                                    lambda: BA.transfer_suggestions(res["rows"], nd, shops, donors,
-                                                                   params=BA.suggest_params(self.settings)))
+                                                                   params=BA.suggest_params(self.settings),
+                                                                   no_out=TF.no_out(self.settings),
+                                                                   no_in=TF.no_in(self.settings)))
         if err:
             QMessageBox.warning(self.win, tr("调货建议"), tr("算不了：{0}", err))
             return

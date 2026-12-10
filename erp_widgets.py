@@ -3034,7 +3034,7 @@ class TableSortFilter(QObject):
         hh.customContextMenuRequested.connect(lambda p: self.filter_menu(hh.logicalIndexAt(p), hh.mapToGlobal(p)))
         hh.setToolTip(tr("点表头排序；右键点表头按这一列筛选"))
         table.setSortingEnabled(False)
-        self._fitted, self._auto_cols, self._saved_w = False, None, set()
+        self._fitted, self._auto_cols, self._saved_w, self._saved_wd = False, None, set(), {}
         self._chooser, self._reset_layout = None, None
 
     # ---- 列宽 / 列顺序 ----
@@ -3051,6 +3051,11 @@ class TableSortFilter(QObject):
         hh.setStretchLastSection(False)
         for c in self._auto_cols:
             if c in self._saved_w:
+                # 记住的列宽在这里才套上：remember 时这些列还是「按内容」宽度，setColumnWidth 不起作用
+                # （2026-12-10 用户：调货建议拖好的列宽重新打开又没了，「所有的列表都要记住」）
+                wd = (self._saved_wd or {}).get(c)
+                if wd:
+                    t.setColumnWidth(c, wd)
                 continue
             t.resizeColumnToContents(c)
             w = min(max(t.columnWidth(c), 56), self.MAX_AUTO_W)
@@ -3062,7 +3067,10 @@ class TableSortFilter(QObject):
     def remember(self, cfg, key, save, fields=None, default_hidden=(), ver=1):
         """列顺序 / 列宽 / 显示哪些列记在 cfg（fields = 每一列的固定编号，默认 0, 1, 2 …）"""
         fields = list(fields if fields is not None else range(self.t.columnCount()))
-        self._saved_w = {c for c, f in enumerate(fields) if str(f) in (cfg.get(key + "_widths") or {})}
+        sw = cfg.get(key + "_widths") or {}
+        self._saved_wd = {c: int(sw[str(f)]) for c, f in enumerate(fields)
+                          if isinstance(sw.get(str(f)), (int, float)) and sw.get(str(f)) > 20}
+        self._saved_w = set(self._saved_wd)
         reset = remember_columns(self.t, cfg, key, fields, save, ver)
         self._chooser = ColumnChooser(self.t, cfg, key + "_cols", fields, save, default_hidden, ver=ver)
 
@@ -3070,7 +3078,7 @@ class TableSortFilter(QObject):
             reset()
             cfg.pop(key + "_widths", None)
             save()
-            self._saved_w = set()
+            self._saved_w, self._saved_wd = set(), {}
             self._fit()
         self._reset_layout = reset_all
 
