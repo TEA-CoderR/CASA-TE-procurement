@@ -455,6 +455,7 @@ def test_original_layout_columns_values_and_text(tmp_path):
                              "14.81 €", "3.90 €", "SI"]
     assert SG.cell_text({"fmt": "money"}, 1.2345) == "1.23 €" and SG.cell_text({"fmt": "money"}, 1234.5) == "1,234.50 €"
     assert SG.cell_text({}, 12.0) == "12" and SG.cell_text({}, None) == ""
+    assert SG.cell_text({"fmt": "pct"}, 0.3767) == "37.67%" and SG.cell_text({"fmt": "pct"}, "ATTIVO") == "ATTIVO"
 
 
 def test_original_layout_old_import_uses_standard_columns(tmp_path):

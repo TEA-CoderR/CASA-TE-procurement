@@ -32,7 +32,7 @@ EAN_ROLE = Qt.UserRole + 31
 ALL = "__all__"
 COL_FIELD = {0: "desc", 1: "ean", 2: "code", 3: "sup_code", C_PACK: "pack", C_PRICE: "price"}   # 能改的列
 N0 = len(HEADS)                   # 前面是精简看法的列，后面是原表的列（编号 "o:" + 表头）
-O_WIDTH = {"NO.": 44, "COD.ART.": 76, "CODICE FORNITORE": 112, "CODICE EAN": 124, "DESCRIZIONE PRODOTTO": 320,
+O_WIDTH = {"NO.": 44, "COD.ART.": 76, "CODICE FORNITORE": 100, "CODICE EAN": 136, "DESCRIZIONE PRODOTTO": 320,
            "PZ*COLLI": 80, "COLLI": 56, "QTÀ ORDINE": 90, "PREZZO NETTO": 104, "IMPORTO": 96}
 O_ROW = 48                        # 原表的行高（SCHEDA 是 35 磅 ≈ 47 像素）；图片跟着小一点
 O_IMG = 40
@@ -427,6 +427,10 @@ class SupplierGridPage:
         self._paint_head()
         self._apply_cols()
         self.ctl.render()
+        if getattr(self, "_last_sid", None) != self.sid:     # 换了一家：回到左上角（不带着上一家滚到的位置）
+            self._last_sid = self.sid
+            self.t.scrollToTop()
+            self.t.horizontalScrollBar().setValue(0)
 
     def _cur_sup(self):
         return (self.book.by_id.get(self.sid) if self.book else None)
@@ -522,7 +526,7 @@ class SupplierGridPage:
         self._price_col = next((N0 + n for n, k in enumerate(keys) if info[k]["f"] == "price"), None)
         if self.fill1 is None and "DESCRIZIONE PRODOTTO" in keys:
             from erp_widgets import FillColumn
-            self.fill1 = FillColumn(t, N0 + keys.index("DESCRIZIONE PRODOTTO"), min_w=300, last_w=96, cfg=cfg,
+            self.fill1 = FillColumn(t, N0 + keys.index("DESCRIZIONE PRODOTTO"), min_w=260, last_w=96, cfg=cfg,
                                     key="orig_fill_user", save=save)
         self._built = tuple(keys)
         self._apply_cols()

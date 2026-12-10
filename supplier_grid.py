@@ -264,8 +264,9 @@ def _layout(ws, hdr, known):
         f = field_at.get(j + 1)
         # 金额格式只认件价和程序不认得的列（GLOBO 把 PZ*COLLI 也设成了欧元格式：箱规永远按数量显示）
         money = f == "price" or ("€" in fmt and f is None)
+        pct = f is None and not money and "%" in fmt.replace('"%"', "")
         cols.append({"name": name, "key": head_key(name, letter), "letter": letter, "group": g,
-                     "f": f, "fmt": "money" if money else "", "img": _is_img(name)})
+                     "f": f, "fmt": "money" if money else ("pct" if pct else ""), "img": _is_img(name)})
     return {"cols": cols}
 
 
@@ -333,6 +334,8 @@ def cell_text(c, v):
     if isinstance(v, (int, float)):
         if c.get("fmt") == "money" or c.get("f") == "price":
             return "{:,.2f} €".format(float(v))
+        if c.get("fmt") == "pct":                     # 百分比格式（JAVYK 的 Mrg%：0.3767 → 37.67%）
+            return ("%.2f" % (float(v) * 100)).rstrip("0").rstrip(".") + "%"
         if float(v) == int(v):
             return str(int(v))
         return ("%.4f" % v).rstrip("0").rstrip(".")
