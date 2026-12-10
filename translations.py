@@ -6595,5 +6595,7 @@ TRANSLATIONS = {
     '为什么建议这一行：压货的店多出来的货，或者季节货按到季末算': ('Why this row is suggested: overstock at the sending store, or seasonal goods counted to season end', 'Perché questa riga: eccedenza del negozio che cede, oppure merce stagionale calcolata fino a fine stagione'),
     '双击一行打开商品详情': ('Double-click a row to open the product details', 'Doppio clic su una riga per aprire i dettagli del prodotto'),
     '{0}：{1} 天卖了 {2} 件，库存 {3} 件，够卖 {4} 天 → 调走 {5} 件后够卖 {6} 天\n{7}：{1} 天卖了 {8} 件，库存 {9} 件，够卖 {10} 天 → 收到后够卖 {11} 天': ('{0}: sold {2} in {1} days, stock {3}, covers {4} days → after sending {5} covers {6} days\n{7}: sold {8} in {1} days, stock {9}, covers {10} days → after receiving covers {11} days', '{0}: venduti {2} in {1} giorni, giacenza {3}, copertura {4} giorni → dopo aver ceduto {5} copertura {6} giorni\n{7}: venduti {8} in {1} giorni, giacenza {9}, copertura {10} giorni → dopo la ricezione copertura {11} giorni'),
+    '显示的列': ('Columns', 'Colonne visibili'),
+    '选择表格显示哪些列（例如上面已经选了门店 / 供应商，就可以不显示这几列），下次打开照旧': ('Choose which columns the table shows (e.g. hide store / supplier columns when already filtered above); kept next time', 'Scegli quali colonne mostrare (es. nascondi negozio / fornitore se già filtrati sopra); restano così la prossima volta'),
     # ==== B 新加的翻译写在这一行上面 ====
 }

@@ -76,6 +76,7 @@ def test_suggest_dialog_columns_and_double_click(monkeypatch, tmp_path):
     monkeypatch.setattr(PW, "ProductWindow", Fake)
     dlg = D.TransferSuggestDialog(None, U, rows, {"show_images": False})
     assert dlg.table.columnCount() == len(D.TransferSuggestDialog.COLS)
+    assert dlg.table.isColumnHidden(4) and not dlg.table.isColumnHidden(0)      # EAN 默认不显示
     texts = [dlg._text(0, c) for c in range(len(dlg.COLS))]
     assert texts[8] == "18" and texts[12] == "90" and "24/12" in texts[16]
     dlg.open_item(0)

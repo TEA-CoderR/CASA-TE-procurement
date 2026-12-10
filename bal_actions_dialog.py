@@ -473,7 +473,7 @@ class TransferSuggestDialog(QDialog):
         self.ctl = TableSortFilter(self.table, lambda: len(self.ts), self._text, self._fill, key=self._key,
                                    numeric=self.NUM)
         self.cfg = TF.cfg(settings)
-        self.ctl.remember(self.cfg, "suggest_table", self._save, self.FIELDS, default_hidden=(4,))
+        self.ctl.remember(self.cfg, "suggest_table", self._save, self.FIELDS, default_hidden=("ean",))
         self.table.doubleClicked.connect(lambda ix: self.open_item(ix.row()))
         self.table.setToolTip(tr("双击一行打开商品详情"))
         bar.addWidget(ColumnFilterBox(self.ctl, 0, tr("调出门店")))
@@ -483,6 +483,10 @@ class TransferSuggestDialog(QDialog):
         bar.addWidget(ColumnFilterBox(self.ctl, 2, tr("供应商")))
         bar.addStretch()
         bar.addWidget(self.count)
+        cols = QPushButton(tr("显示的列"))           # 2026-12-10 用户：和别的列表一样自己选显示哪些列（右键表头也可以）
+        cols.setToolTip(tr("选择表格显示哪些列（例如上面已经选了门店 / 供应商，就可以不显示这几列），下次打开照旧"))
+        cols.clicked.connect(lambda: self.ctl._chooser.menu(cols.mapToGlobal(cols.rect().bottomLeft())))
+        bar.addWidget(cols)
         exp = QPushButton(tr("导出调货建议"))
         exp.setToolTip(tr("导出现在表格里显示的行（意大利文，每家调出门店一页，给门店拣货）"))
         exp.clicked.connect(self.export)
