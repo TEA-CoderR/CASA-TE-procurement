@@ -14,9 +14,10 @@
 """
 import math
 import uuid
-from datetime import date
+from datetime import date, timedelta
 
 PART = 4000
+PART_SALES = 1500      # 带销量的一行大很多：平台 nginx 一次最多 2 MB
 PAGE = 2000
 STORES = (0, 1, 2, 3, 4, 5)
 SALES_STORES = (1, 2, 3, 4, 5)        # vendite_list_N（0 = 仓库，没有销售）
@@ -134,13 +135,15 @@ def _qty(v):
 
 def read_sales(db, codes, today=None, log=print):
     """
-    每家店每个商品近 SALES_MONTHS 个月每月卖了几件 → ({编号: {"门店号": [件数 × 24]}}, 'YYYY-MM' 最后一个月)。
+    每家店每个商品近 SALES_MONTHS 个月每月卖了几件 + 最近 30 天卖了几件
+    → ({编号: {"门店号": {"m": [件数 × 24], "d30": 件数}}}, 'YYYY-MM' 最后一个月)。
     只读；一家店一家店、SALES_CHUNK 个编号一段查（大查询会被 VPN 丢包）。一件没卖的店不放进去。
     """
     import reorder_service as R
     keys = R.month_keys(SALES_MONTHS, today)
     pos = {k: i for i, k in enumerate(keys)}
     since = date(keys[0][0], keys[0][1], 1)
+    d30 = (today or date.today()) - timedelta(days=30)
     ids = sorted({int(c) for c in codes if str(c).strip().lstrip("-").isdigit()})
     out = {}
     for sid in SALES_STORES:
@@ -148,9 +151,10 @@ def read_sales(db, codes, today=None, log=print):
             chunk = ids[i:i + SALES_CHUNK]
             ph = ", ".join(["%s"] * len(chunk))
             df = R.read_sql_retry(
-                f"SELECT CodArticolo AS c, YEAR(Data) AS y, MONTH(Data) AS m, SUM(Qta) AS q FROM vendite_list_{sid} "
+                f"SELECT CodArticolo AS c, YEAR(Data) AS y, MONTH(Data) AS m, SUM(Qta) AS q, "
+                f"SUM(CASE WHEN Data >= %s THEN Qta ELSE 0 END) AS d FROM vendite_list_{sid} "
                 f"WHERE CodArticolo IN ({ph}) AND Data >= %s GROUP BY CodArticolo, YEAR(Data), MONTH(Data)",
-                db, (*chunk, since))
+                db, (d30, *chunk, since))
             for r in df.to_dict("records"):
                 try:
                     c, k = str(int(r["c"])), (int(r["y"]), int(r["m"]))
@@ -158,10 +162,11 @@ def read_sales(db, codes, today=None, log=print):
                     continue
                 if k not in pos:
                     continue
-                arr = out.setdefault(c, {}).setdefault(str(sid), [0] * SALES_MONTHS)
-                arr[pos[k]] = _qty(r["q"])
+                one = out.setdefault(c, {}).setdefault(str(sid), {"m": [0] * SALES_MONTHS, "d30": 0})
+                one["m"][pos[k]] = _qty(r["q"])
+                one["d30"] = _qty(one["d30"] + _qty(r.get("d")))
     for c in list(out):
-        out[c] = {s: a for s, a in out[c].items() if any(a)} or None
+        out[c] = {s: a for s, a in out[c].items() if any(a["m"]) or a["d30"]} or None
         if out[c] is None:
             del out[c]
     n = sum(len(v) for v in out.values())
@@ -190,27 +195,27 @@ def push(settings, rows, data_date=None, session=None, sales_month=None, log=pri
     import booking_api as BA
     if not rows:
         raise RuntimeError("一个商品都没读到，这次不发（发空的会把扫码枪的商品信息全清掉）")
-    parts = max(1, math.ceil(len(rows) / PART))
-
     def send(rs, month):
+        size = PART_SALES if month else PART
+        parts = max(1, math.ceil(len(rs) / size))
         up = uuid.uuid4().hex[:16]
         removed = 0
         for k in range(parts):
-            body = {"upload": up, "part": k, "parts": parts, "dataDate": data_date, "rows": rs[k * PART:(k + 1) * PART]}
+            body = {"upload": up, "part": k, "parts": parts, "dataDate": data_date, "rows": rs[k * size:(k + 1) * size]}
             if month:
                 body["salesMonth"] = month
             res = BA._call(settings, "POST", "/api/erp/products", body=body, session=session)
             removed = int(res.get("removed") or 0)
-        return removed
+        return removed, parts
 
     with_sales = bool(sales_month) and any(len(r) > 9 for r in rows)
     if with_sales:
         try:
-            removed = send(rows, sales_month)
+            removed, parts = send(rows, sales_month)
             return {"rows": len(rows), "parts": parts, "removed": removed, "sales": True}
         except Exception as e:                       # noqa: BLE001
             if getattr(e, "code", "") != "VALIDATION":
                 raise
             log("扫码枪商品信息：平台还不认销量（没更新），这次只发价格和库存")
-    removed = send(_strip_sales(rows), None)
+    removed, parts = send(_strip_sales(rows), None)
     return {"rows": len(rows), "parts": parts, "removed": removed, "sales": False}

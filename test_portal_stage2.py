@@ -1,6 +1,6 @@
 """门店端第 2 期（2026-12-08）：订单号发给门店、门店约的卸货写回订单、门店手动加的单、收货多记的（照片 / 板 / 箱 / 金额）、
 扫码枪商品信息、MCP"""
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -150,20 +150,22 @@ def test_product_sales_months_per_store(monkeypatch):
 
     def fake(sql, db, params):
         sid = int(sql.split("vendite_list_")[1].split()[0])
-        asked.append((sid, len(params) - 1, params[-1]))
-        data = {1: [(4401, 2026, 12, 3), (4401, 2025, 12, 5), (4401, 2024, 12, 9), (77, 2026, 1, 2.5)],
-                2: [(4401, 2026, 11, -0.0), (88, 2026, 12, 0)]}.get(sid, [])
-        return pd.DataFrame([{"c": c, "y": y, "m": m, "q": q} for c, y, m, q in data if c in params[:-1]], columns=["c", "y", "m", "q"])
+        asked.append((sid, len(params) - 2, params[-1], params[0]))
+        data = {1: [(4401, 2026, 12, 3, 3), (4401, 2026, 11, 4, 1), (4401, 2025, 12, 5, 0), (4401, 2024, 12, 9, 0), (77, 2026, 1, 2.5, 0)],
+                2: [(4401, 2026, 11, -0.0, 0), (88, 2026, 12, 0, 0)]}.get(sid, [])
+        return pd.DataFrame([{"c": c, "y": y, "m": m, "q": q, "d": d} for c, y, m, q, d in data if c in params[1:-1]],
+                            columns=["c", "y", "m", "q", "d"])
     monkeypatch.setattr(R, "read_sql_retry", fake)
     monkeypatch.setattr(PP, "SALES_CHUNK", 2)
     sales, month = PP.read_sales(None, ["4401", "77", "88", "x"], today=TODAY, log=lambda *_: None)
     assert month == "2026-12"
-    a = sales["4401"]["1"]
-    assert len(a) == 24 and a[-1] == 3 and a[11] == 5 and sum(a) == 8      # 2024-12 不在 24 个月里
-    assert sales["77"]["1"][12] == 2.5                                       # 2026-01 = 第 13 个
+    a = sales["4401"]["1"]["m"]
+    assert len(a) == 24 and a[-1] == 3 and a[-2] == 4 and a[11] == 5 and sum(a) == 12   # 2024-12 不在 24 个月里
+    assert sales["4401"]["1"]["d30"] == 4                                    # 最近 30 天：本月 3 + 上月 1
+    assert sales["77"]["1"]["m"][12] == 2.5 and sales["77"]["1"]["d30"] == 0  # 2026-01 = 第 13 个
     assert "2" not in sales["4401"] and "88" not in sales                    # 一件没卖：不发
-    assert {s for s, _, _ in asked} == {1, 2, 3, 4, 5} and max(n for _, n, _ in asked) == 2
-    assert asked[0][2] == date(2025, 1, 1)
+    assert {s for s, _, _, _ in asked} == {1, 2, 3, 4, 5} and max(n for _, n, _, _ in asked) == 2
+    assert asked[0][2] == date(2025, 1, 1) and asked[0][3] == TODAY - timedelta(days=30)
     rows = [["1", "4401"], ["2", "99"]]
     PP.add_sales(rows, sales)
     assert rows[0][9] == sales["4401"] and rows[1][9] is None and len(rows[1]) == 10
@@ -181,7 +183,7 @@ def test_product_push_falls_back_without_sales(monkeypatch):
             raise BA.BookingApiError("VALIDATION", "rows.0: too many items")
         return {"removed": 1}
     monkeypatch.setattr(BA, "_call", call)
-    row = ["1", "4401", "DASH", "", "", 9.9, None, None, {"1": 2.0}, {"1": [0] * 23 + [3]}]
+    row = ["1", "4401", "DASH", "", "", 9.9, None, None, {"1": 2.0}, {"1": {"m": [0] * 23 + [3], "d30": 3}}]
     res = PP.push({}, [row], None, sales_month="2026-12", log=lambda *_: None)
     assert res["sales"] is False and res["removed"] == 1
     assert len(sent) == 2 and len(sent[1]["rows"][0]) == 9 and "salesMonth" not in sent[1]
@@ -195,3 +197,17 @@ def test_product_push_falls_back_without_sales(monkeypatch):
     monkeypatch.setattr(BA, "_call", boom)
     with pytest.raises(BA.BookingApiError):
         PP.push({}, [row], None, sales_month="2026-12", log=lambda *_: None)
+
+
+def test_product_push_smaller_parts_with_sales(monkeypatch):
+    """带销量一段少发一些（平台一次最多 2 MB）；平台不认销量重发时回到大段"""
+    import booking_api as BA
+    import product_publish as PP
+    sent = []
+    monkeypatch.setattr(BA, "_call", lambda s, m, p, body=None, session=None: sent.append(body) or {"removed": 0})
+    rows = [[str(i), str(i), "X", "", "", 1.0, None, None, {"1": 1}, {str(s): {"m": [1234] * 24, "d30": 1234} for s in range(1, 6)}] for i in range(PP.PART_SALES * 2 + 1)]
+    res = PP.push({}, rows, None, sales_month="2026-12", log=lambda *_: None)
+    assert res["parts"] == 3 and {b["parts"] for b in sent} == {3}
+    assert sum(len(b["rows"]) for b in sent) == len(rows)
+    import json
+    assert max(len(json.dumps(b)) for b in sent) < 2_000_000
