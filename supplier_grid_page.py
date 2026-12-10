@@ -589,14 +589,23 @@ class SupplierGridPage:
         self._keys = QObject(t)                    # FrozenCols 要（DETERSIVO 的粘贴 / 清空，这里不用）
         t.viewport().installEventFilter(_WheelZoom(self))
         self.frozen = FrozenCols(self)
-        self.frozen.MAX_SHARE = 0.75               # 冻住的列最多占四分之三宽（先把品名缩窄，还放不下才少冻几列）
+        self.frozen.MAX_SHARE = 0.85               # 冻住的列最多占八成五（先把品名缩窄，还放不下才少冻几列；品名一定要冻住）
         f0 = self.fill0
         _fit0 = f0.fit
 
         def fit0(force=False):                     # 精简：商品列铺满；原表：最后一列不铺满（60% 时 IMPORTO 被拉得很宽）
             if self.mode == "simple":
                 return _fit0(force)
-            t.horizontalHeader().setStretchLastSection(False)
+            hh = t.horizontalHeader()
+            hh.setStretchLastSection(False)
+            vis = [hh.logicalIndex(v) for v in range(t.columnCount())]
+            vis = [c for c in vis if not t.isColumnHidden(c)]
+            if vis:                                 # 以前铺满时被拉宽的最后一列放回原来的宽度（不然往右滚到底是一大片空白）
+                last = vis[-1]
+                k = self.okeys[last - N0] if last >= N0 and last - N0 < len(self.okeys) else None
+                want = int(round(O_WIDTH.get(k, 100) * self._zoom)) if k else int(round(110 * self._zoom))
+                if t.columnWidth(last) > want * 1.5:
+                    t.setColumnWidth(last, want)
         f0.fit = fit0
         for seq, fn in ((QKeySequence.ZoomIn, lambda: self.zoom_by(ZOOM_STEP)), ("Ctrl+=", lambda: self.zoom_by(ZOOM_STEP)),
                         (QKeySequence.ZoomOut, lambda: self.zoom_by(-ZOOM_STEP)), ("Ctrl+0", lambda: self.zoom_to(1.0))):
@@ -662,7 +671,7 @@ class SupplierGridPage:
             self.ctl.render()
 
     def freeze_fit(self, cols, avail):
-        """冻住的列放不下：先把品名缩窄（最窄 180，鼠标停上去看全名），不要让品名掉出冻结（往右滚就被切成半截）"""
+        """冻住的列放不下：先把品名缩窄（最窄 150 × 缩放，鼠标停上去看全名），不要让品名掉出冻结（往右滚就被切成半截）"""
         if not self._fids:
             return
         try:
@@ -674,7 +683,7 @@ class SupplierGridPage:
         t = self.t
         over = sum(t.columnWidth(c) for c in cols) - avail
         w = t.columnWidth(dc)
-        nw = max(int(round(180 * self._zoom)), int(w - over))
+        nw = max(int(round(150 * self._zoom)), int(w - over))
         if nw < w:
             t.setColumnWidth(dc, nw)
 
