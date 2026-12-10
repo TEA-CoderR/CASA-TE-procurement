@@ -197,6 +197,13 @@ class FrozenCols(QObject):
             else:
                 cols = []
         avail = t.viewport().width() * self.MAX_SHARE
+        fit = getattr(page, "freeze_fit", None)           # 页面先想办法挤一挤（品牌供应商：品名缩窄），还放不下再少冻几列
+        if fit is not None and cols and sum(t.columnWidth(c) for c in cols) > avail:
+            self._busy = True
+            try:
+                fit(cols, avail)
+            finally:
+                self._busy = False
         while cols and sum(t.columnWidth(c) for c in cols) > avail:
             cols.pop()                                    # 放不下：少冻几列
         self.fids = [page._fids[c] for c in cols]
