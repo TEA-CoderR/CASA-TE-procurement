@@ -42,3 +42,42 @@ def test_season_end_dates():
     assert BA.season_end(["UOVO PASQUA"], date(2027, 3, 1)) == date(2027, 3, 28)
     assert BA.season_end(["DETERSIVO"], date(2026, 12, 10)) is None
     assert BA._easter(2026) == date(2026, 4, 5)
+
+
+def test_rows_show_sales_of_both_stores_and_after():
+    r = _row("PALLINE NATALE", {1: {"stock": 6, "sq": 18}, 2: {"stock": 0, "sq": 90}})
+    x = BA.transfer_suggestions([r], 90, (1, 2), donors=set(), today=date(2026, 12, 10))[0]
+    assert x["days"] == 90 and x["frm_sold"] == 18 and x["to_sold"] == 90
+    assert round(x["frm_after"]) == 15 and round(x["to_after"]) == 3      # 调出店剩 3 件 ÷ 0.2；调入店 3 件 ÷ 1
+
+
+def test_suggest_dialog_columns_and_double_click(monkeypatch, tmp_path):
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest = __import__("pytest")
+    QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    import bal_actions_dialog as D
+    import main as M
+    U = M._UI
+    r = _row("PALLINE NATALE", {1: {"stock": 6, "sq": 18}, 2: {"stock": 0, "sq": 90}})
+    rows = BA.transfer_suggestions([r], 90, (1, 2), donors=set(), today=date(2026, 12, 10))
+    import settings as ST
+    monkeypatch.setattr(ST, "save_settings", lambda *a, **k: None)
+    seen = []
+    import product_window as PW
+
+    class Fake:
+        def __init__(self, *a, **k):
+            pass
+
+        def show_item(self, x, months=None):
+            seen.append(x)
+    monkeypatch.setattr(PW, "ProductWindow", Fake)
+    dlg = D.TransferSuggestDialog(None, U, rows, {"show_images": False})
+    assert dlg.table.columnCount() == len(D.TransferSuggestDialog.COLS)
+    texts = [dlg._text(0, c) for c in range(len(dlg.COLS))]
+    assert texts[8] == "18" and texts[12] == "90" and "24/12" in texts[16]
+    dlg.open_item(0)
+    assert seen and seen[0]["code"] == "1"
+    dlg.deleteLater()

@@ -467,6 +467,7 @@ def transfer_suggestions(rows, days, stores, donors=None, warehouse=0, params=No
             if want >= 1:
                 needs.append((cov, s, want))
         needs.sort()
+        rem = {k: info[k][0] for k in spare}          # 调出店调完几张以后还剩几件（同一个商品调给几家店）
         for cov, s, want in needs:
             frm = max(spare, key=lambda k: spare[k]) if spare else None
             if frm is None or spare[frm] < 1:
@@ -475,12 +476,16 @@ def transfer_suggestions(rows, days, stores, donors=None, warehouse=0, params=No
             if q * price < min_value:
                 continue
             spare[frm] -= q
+            rem[frm] -= q
             fs, fd = info[frm]
             ts, td = info[s]
             out.append({"code": r.get("code"), "ean": r.get("ean"), "name": r.get("name"), "sup": r.get("sup"),
                         "sup_name": r.get("sup_name"), "frm": frm, "to": s, "qty": q, "price": price,
                         "value": q * price, "frm_stock": fs, "frm_days": _cover(fs, fd), "to_stock": ts,
                         "to_days": cov, "to_daily": td, "season_end": s_end,
+                        # 看得出为什么调（用户 2026-12-10「要能判断调出门店和调入门店的销售数据」）：这段时间卖了几件、调完够卖几天
+                        "days": days, "frm_daily": fd, "frm_sold": fd * days, "to_sold": td * days,
+                        "frm_after": _cover(rem[frm], fd), "to_after": _cover(ts + q, td),
                         "dept": " · ".join(x for x in (r.get("cat_name"), r.get("mid")) if x)})   # 扫码枪按部门排拣货顺序
     out.sort(key=lambda x: -x["value"])
     return out

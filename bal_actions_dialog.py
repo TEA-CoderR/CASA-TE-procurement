@@ -419,8 +419,16 @@ class ActionsListDialog(QDialog):
 # =====================================================================
 class TransferSuggestDialog(QDialog):
     """调货建议：rows = bal_actions.transfer_suggestions(...)"""
+    # 2026-12-10 用户：「要能判断调出门店和调入门店的销售数据，直观看到为什么进行这对调货」→ 两边的销量、库存、调前 / 调后够卖几天 + 原因；
+    # 双击一行打开商品详情（和订货明细一样）
     COLS = ["调出门店", "调入门店", "供应商", "Cod.Art.", "EAN", "品名", "件数", "货值 €",
-            "调出店库存", "调出店够卖（天）", "调入店库存", "调入店够卖（天）"]
+            "调出店销量", "调出店库存", "调出店够卖（天）", "调出店调后够卖（天）",
+            "调入店销量", "调入店库存", "调入店够卖（天）", "调入店调后够卖（天）", "调货原因"]
+    NUM = tuple(range(6, 16))
+    KEYS = {6: "qty", 7: "value", 8: "frm_sold", 9: "frm_stock", 10: "frm_days", 11: "frm_after",
+            12: "to_sold", 13: "to_stock", 14: "to_days", 15: "to_after"}
+    FIELDS = ["frm", "to", "sup", "code", "ean", "name", "qty", "value", "frm_sold", "frm_stock", "frm_days", "frm_after",
+              "to_sold", "to_stock", "to_days", "to_after", "why"]
 
     def __init__(self, parent, ui, rows, settings, note="", period=""):
         super().__init__(parent)
@@ -446,12 +454,28 @@ class TransferSuggestDialog(QDialog):
         bar = QHBoxLayout()
         self.count = QLabel("")
         self.count.setObjectName("Faint")
-        self.table = ui.make_table([tr(c) for c in self.COLS], stretch_col=5, numeric_cols=(6, 7, 8, 9, 10, 11))
+        self.table = ui.make_table([tr(c) for c in self.COLS], stretch_col=5, numeric_cols=self.NUM)
+        nd = next((x.get("days") for x in self.ts if x.get("days")), None)
+        tips = {8: tr("调出店这次 SELL OUT 时间段（{0} 天）卖了几件", nd or "—"),
+                12: tr("调入店这次 SELL OUT 时间段（{0} 天）卖了几件", nd or "—"),
+                10: tr("调出店现在的库存按这段时间的销量够卖几天（∞ = 这段时间一件没卖）"),
+                11: tr("调出店调走以后还够卖几天"),
+                14: tr("调入店现在的库存够卖几天（0 = 没货了）"),
+                15: tr("调入店收到以后够卖几天"),
+                16: tr("为什么建议这一行：压货的店多出来的货，或者季节货按到季末算")}
+        for c, t in tips.items():
+            h = self.table.horizontalHeaderItem(c)
+            if h is not None:
+                h.setToolTip(t)
         import product_images as PI
         PI.add_thumbs(self.table, 5, 4, settings)
         from erp_widgets import TableSortFilter, ColumnFilterBox
         self.ctl = TableSortFilter(self.table, lambda: len(self.ts), self._text, self._fill, key=self._key,
-                                   numeric=(6, 7, 8, 9, 10, 11))
+                                   numeric=self.NUM)
+        self.cfg = TF.cfg(settings)
+        self.ctl.remember(self.cfg, "suggest_table", self._save, self.FIELDS, default_hidden=(4,))
+        self.table.doubleClicked.connect(lambda ix: self.open_item(ix.row()))
+        self.table.setToolTip(tr("双击一行打开商品详情"))
         bar.addWidget(ColumnFilterBox(self.ctl, 0, tr("调出门店")))
         bar.addSpacing(12)
         bar.addWidget(ColumnFilterBox(self.ctl, 1, tr("调入门店")))
@@ -487,27 +511,67 @@ class TransferSuggestDialog(QDialog):
             return "—"
         return "∞" if v == math.inf else f"{v:,.0f}"
 
+    @staticmethod
+    def _num(v):
+        return "—" if v is None else f"{v:,.0f}"
+
+    @staticmethod
+    def why(x):
+        se = x.get("season_end")
+        if se:
+            return tr("季节货 · 按到季末（{0}）算", f"{se:%d/%m}")
+        if (x.get("to_days") or 0) < 1:
+            return tr("压货店多出来的 · 调入店没货了")
+        return tr("压货店多出来的 · 调入店快卖完")
+
     def _text(self, i, c):
         x = self.ts[i]
         return [_store_name(x["frm"]), _store_name(x["to"]), x["sup_name"] or "", str(x["code"] or ""), str(x["ean"] or ""),
-                x["name"] or "", f"{x['qty']:,}", f"{x['value']:,.2f}", f"{x['frm_stock']:,.0f}",
-                self._days(x["frm_days"]), f"{x['to_stock']:,.0f}", self._days(x["to_days"])][c]
+                x["name"] or "", f"{x['qty']:,}", f"{x['value']:,.2f}",
+                self._num(x.get("frm_sold")), f"{x['frm_stock']:,.0f}", self._days(x["frm_days"]), self._days(x.get("frm_after")),
+                self._num(x.get("to_sold")), f"{x['to_stock']:,.0f}", self._days(x["to_days"]), self._days(x.get("to_after")),
+                self.why(x)][c]
 
     def _key(self, i, c):
         x = self.ts[i]
-        k = {6: "qty", 7: "value", 8: "frm_stock", 9: "frm_days", 10: "to_stock", 11: "to_days"}.get(c)
+        k = self.KEYS.get(c)
         if k:
-            v = x[k]
+            v = x.get(k)
+            if v is None:
+                return -1
             return 1e12 if v == math.inf else v
         return None
+
+    def _save(self):
+        import settings as ST
+        ST.save_settings(self.settings)
+
+    def open_item(self, k):
+        """双击 → 商品详情（和订货明细、SELL OUT 一样的 ProductWindow）"""
+        i = self.ctl.row_at(k)
+        if i is None:
+            return
+        x = self.ts[i]
+        from product_window import ProductWindow
+        if getattr(self, "_card", None) is None:
+            self._card = ProductWindow(self, self.ui, self.settings)
+        self._card.show_item({"code": x["code"], "ean": x["ean"], "name": x["name"], "sup_name": x["sup_name"],
+                              "store": None})
 
     def _fill(self, i, k):
         self.ui.table_set_row(self.table, k, [self._text(i, c) for c in range(len(self.COLS))])
         x = self.ts[i]
         se = x.get("season_end")
         self.table.item(k, 5).setToolTip((x["name"] or "") + ("\n" + tr("季节货 · 按到季末（{0}）算", f"{se:%d/%m}") if se else ""))
-        if self.ts[i]["to_days"] < 3:
-            self.table.item(k, 11).setForeground(QColor(T("err")))
+        if x["to_days"] < 3:
+            self.table.item(k, 14).setForeground(QColor(T("err")))
+        nd = x.get("days") or 0
+        self.table.item(k, 16).setToolTip(tr(
+            "{0}：{1} 天卖了 {2} 件，库存 {3} 件，够卖 {4} 天 → 调走 {5} 件后够卖 {6} 天\n"
+            "{7}：{1} 天卖了 {8} 件，库存 {9} 件，够卖 {10} 天 → 收到后够卖 {11} 天",
+            _store_name(x["frm"]), nd, self._num(x.get("frm_sold")), f"{x['frm_stock']:,.0f}", self._days(x["frm_days"]),
+            x["qty"], self._days(x.get("frm_after")), _store_name(x["to"]), self._num(x.get("to_sold")),
+            f"{x['to_stock']:,.0f}", self._days(x["to_days"]), self._days(x.get("to_after"))))
 
     def make_sheets(self):
         import commands as C
