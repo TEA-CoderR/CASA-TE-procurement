@@ -589,6 +589,7 @@ class SupplierGridPage:
         self._keys = QObject(t)                    # FrozenCols 要（DETERSIVO 的粘贴 / 清空，这里不用）
         t.viewport().installEventFilter(_WheelZoom(self))
         self.frozen = FrozenCols(self)
+        t.horizontalScrollBar().rangeChanged.connect(lambda *_a: self._fix_hscroll())   # Qt 算错了就马上改回来
         self.frozen.MAX_SHARE = 0.85               # 冻住的列最多占八成五（先把品名缩窄，还放不下才少冻几列；品名一定要冻住）
         f0 = self.fill0
         _fit0 = f0.fit
@@ -606,6 +607,7 @@ class SupplierGridPage:
                 want = int(round(O_WIDTH.get(k, 100) * self._zoom)) if k else int(round(110 * self._zoom))
                 if t.columnWidth(last) > want * 1.5:
                     t.setColumnWidth(last, want)
+            self._fix_hscroll()
         f0.fit = fit0
         for seq, fn in ((QKeySequence.ZoomIn, lambda: self.zoom_by(ZOOM_STEP)), ("Ctrl+=", lambda: self.zoom_by(ZOOM_STEP)),
                         (QKeySequence.ZoomOut, lambda: self.zoom_by(-ZOOM_STEP)), ("Ctrl+0", lambda: self.zoom_to(1.0))):
@@ -669,6 +671,25 @@ class SupplierGridPage:
         self.zoom_slider.blockSignals(False)
         if render and self.book is not None:
             self.ctl.render()
+
+    def _fix_hscroll(self):
+        """
+        左右滚动条的范围按现在看得见的列重算（12-10 用户电脑上截图：原表往右滚到底一片空白 —— 滚动条最大值还是
+        按藏起来的列（JAVYK 那 36 列）和还没摆好时很窄的表格算的，Qt 没有重算）
+        """
+        if getattr(self, "_fixing", False):
+            return
+        t = self.t
+        self._fixing = True
+        try:
+            total = sum(t.columnWidth(c) for c in range(t.columnCount()) if not t.isColumnHidden(c))
+            mx = max(0, total - t.viewport().width())
+            hb = t.horizontalScrollBar()
+            if hb.maximum() != mx:
+                hb.setRange(0, mx)
+                hb.setPageStep(t.viewport().width())
+        finally:
+            self._fixing = False
 
     def freeze_fit(self, cols, avail):
         """冻住的列放不下：先把品名缩窄（最窄 150 × 缩放，鼠标停上去看全名），不要让品名掉出冻结（往右滚就被切成半截）"""
@@ -846,6 +867,8 @@ class SupplierGridPage:
             self._order_like_scheda()
         if self.fill0 is not None:
             QTimer.singleShot(0, self.fill0.fit)
+        QTimer.singleShot(0, self._fix_hscroll)
+        QTimer.singleShot(150, self._fix_hscroll)
         self.frozen.later()
 
     def _order_like_scheda(self):
