@@ -21,7 +21,7 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
 - `log_tail`：procurement / stall / hang / crash / audit 日志最后几行，可按文字筛
 - `settings_view`：设置（密码 / 令牌 / 密钥去掉）
 - `files_list` / `excel_peek`：只在程序文件夹、同步文件夹、订单跟踪 / DETERSIVO / 总仓 / 门店采购文件夹里看；settings.json 这类有密码的文件不给看
-- 采购助手里不改数据的工具：overview、store_list_suppliers、store_compute、store_result、store_supplier_lines、store_set_boxes（只改这次计算的内存）、mail_check（邮箱只读）、order_mail_preview
+- 采购助手里不改数据的工具：overview、store_list_suppliers、store_compute、store_result、store_supplier_lines、store_set_boxes / store_set_boxes_many（窗口开着就改窗口里的订货明细，没连窗口只改这次计算的内存）、mail_check（邮箱只读）、order_mail_preview
 
 ## 第 2 期：能改订单跟踪（2026-11-26 用户：「可以添加改的权限，我不想动手」）
 都是两步：`*_prepare` 只列出要改哪几张、改完会怎样，返回一个确认号 → Claude 给用户看，**用户在对话里说可以** → `apply_change(确认号)` 才改；
@@ -63,6 +63,9 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
 - `window_status` / `window_use`（auto 正式优先 · real · test · none）、`deter_test_*` 一律在 MCP 服务里做；`deter_test_ui` 打开演练窗口后自动改连演练窗口
   （演练窗口的 ctx 当演练：只改副本、不发信；规则和报价读真的工作文件夹 `_real_wholesale_root`）。
 - 测试 test_mcp_bridge.py。
+- 总仓采购 / 门店采购（2026-12-10 用户：「我程序里面为什么没有看到你的改动」）：窗口开着、这一页算过 → `store_compute` 不另算、直接用窗口那一份，
+  `store_result` / `store_supplier_lines` 读窗口里的箱数，`store_set_boxes` / `store_set_boxes_many` 用 `Live.store_set_boxes` 改窗口里的表
+  （和人手改一样：标成改过、起订量检查跟着变、订货明细刷新、窗口里可以撤销）；有一行对不上一行都不改。窗口开着时 `store_generate_orders` 不做（请用户在窗口里点生成订单）。测试 test_agent.py。
 
 ## 第 5 期：缺货找替代（2026-12-06 用户：「直接把之前的缺失查找换成这个功能」）
 - `deter_replacements`（只读）：检查结果里要订、几家批发商都没报价的商品 → 这周报价里最相似的（和 Griglia「找替代商品」同一套打分），

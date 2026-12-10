@@ -241,6 +241,71 @@ class Live:
                 self.win.show_toast(toast)
         self.ui(go)
 
+    # ---- 总仓采购 / 门店采购（2026-12-10 用户：AI 改的箱数窗口里看不到 → 门店采购的工具直接用窗口里的计算、改窗口里的表）
+    def store_page(self, kind):
+        return getattr(self.win, "store_pdv" if kind == "pdv" else "store_orders", None)
+
+    def store_calc(self, kind):
+        """窗口里这一页现在的计算（就是用户看到的那一份）：箱数是复制出来的（只读用），没算过 None"""
+        def go():
+            p = self.store_page(kind)
+            if p is None or not getattr(p, "calc", None):
+                return None
+            c = dict(p.calc)
+            c["_ui"] = {"colli": {path: {sid: dict(lines) for sid, lines in st.items()} for path, st in (p.colli or {}).items()}}
+            c["_edited"] = set(getattr(p, "edited", None) or ())
+            c["_kind"] = kind
+            c["_live"] = True
+            return c
+        return self.ui(go)
+
+    def store_set_boxes(self, kind, changes):
+        """
+        （界面线程）改窗口里的订货箱数，和人手在订货明细里改一样：标成改过、起订量检查跟着变、订货明细窗口刷新、可以撤销。
+        changes = [(供应商路径, 门店号, 行号, 箱数)] → [(供应商路径, 供应商名, 门店号, 行号, 原来, 现在)]
+        """
+        def go():
+            p = self.store_page(kind)
+            if p is None or not getattr(p, "calc", None):
+                raise RuntimeError("窗口里这一页还没算过建议箱数")
+            by_path = {sc["path"]: sc for sc in p.calc["schede"]}
+            done, paths = [], set()
+            for path, sid, row, n in changes:
+                sc = by_path.get(path)
+                if sc is None:
+                    raise RuntimeError(f"窗口里的计算没有这家供应商（{path}），先在窗口里重新算一次")
+                old = p.colli.get(path, {}).get(sid, {}).get(row, 0)
+                if old == n:
+                    continue
+                p.set_qty(sc, sid, row, n, refresh=False)
+                paths.add(path)
+                done.append((path, sc["name"], sid, row, old, n))
+            for path in paths:
+                p.lines_changed(path)
+            dw = getattr(p, "detail_win", None)
+            if dw is not None and done:
+                try:
+                    olds = []
+                    for path, _name, sid, row, old, _n in done:
+                        i = dw._index_of(path, sid, row)
+                        if i is not None:
+                            olds.append((i, old))
+                    if olds:
+                        dw._push_undo(olds)
+                    dw.refresh_rows()
+                    dw._update_status()
+                    dw.flash(f"Claude 改了 {len(done)} 行的订货箱数（可以撤销）")
+                except RuntimeError:            # 窗口已经关了
+                    pass
+            if done:
+                self.win.log(f"[AI] 改了 {len(done)} 行的订货箱数（{p.TITLE}）")
+                try:
+                    self.win.show_toast(f"Claude 改了 {len(done)} 行的订货箱数")
+                except Exception:
+                    pass
+            return done
+        return self.ui(go)
+
     def _store_result_folder(self, store):
         """这一批里这家店的比价文件夹（设置里这一批的 → 今天的文件夹）；没有 None"""
         import reorder_service as R
