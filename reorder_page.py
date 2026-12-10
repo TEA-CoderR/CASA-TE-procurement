@@ -199,6 +199,12 @@ class AlgoDialog(QDialog):
         self.season.setChecked(bool(p["season"]))
         G[0].addWidget(self.season, row[0], 1, 1, 3)
         row[0] += 1
+        self.off = QCheckBox(tr("季节货过季不订"))
+        self.off.setToolTip(tr("一年的销量 85% 以上集中在连续 20 周以内（例如泳池、户外、圣诞），最近 8 周一件没卖，"
+                               "而且去年同期接下来也不是旺季：建议订 0，判断写「过季」。快到季节（去年同期接下来是旺季）照常订"))
+        self.off.setChecked(bool(p.get("off_season", True)))
+        G[0].addWidget(self.off, row[0], 1, 1, 3)
+        row[0] += 1
 
         # ② 按 ABC：A B C 三列对齐
         g_right = new_grid()
@@ -295,6 +301,7 @@ class AlgoDialog(QDialog):
         self.abc.setChecked(F.DEFAULT_PARAMS["abc_service"])
         self.xyz.setChecked(F.DEFAULT_PARAMS["xyz_service"])
         self.season.setChecked(F.DEFAULT_PARAMS["season"])
+        self.off.setChecked(F.DEFAULT_PARAMS["off_season"])
 
     def save(self):
         p = algo_params(self.settings)
@@ -304,6 +311,7 @@ class AlgoDialog(QDialog):
         p["abc_service"] = self.abc.isChecked()
         p["xyz_service"] = self.xyz.isChecked()
         p["season"] = self.season.isChecked()
+        p["off_season"] = self.off.isChecked()
         p["store_cycle"] = {str(sid): round(float(sb.value()), 2) for sid, sb in self.store_cycle.items()}
         self.settings["algo"] = p
         save_settings(self.settings)

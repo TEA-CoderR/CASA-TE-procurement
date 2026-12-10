@@ -6625,5 +6625,7 @@ TRANSLATIONS = {
     '这次看的所有门店现在的库存加起来': ('Current stock of all stores in this view, added up', 'Giacenza attuale di tutti i negozi visti, sommata'),
     '这次看的所有门店这段时间卖的加起来': ('Pieces sold by all stores in this view in this period, added up', 'Pezzi venduti da tutti i negozi visti nel periodo, sommati'),
     '季节货的季末（之后不再调）': ('Season end for seasonal goods (no transfers after)', 'Fine stagione per la merce stagionale (dopo non si trasferisce)'),
+    '季节货过季不订': ('No orders for seasonal goods out of season', 'Niente ordini per merce stagionale fuori stagione'),
+    '一年的销量 85% 以上集中在连续 20 周以内（例如泳池、户外、圣诞），最近 8 周一件没卖，而且去年同期接下来也不是旺季：建议订 0，判断写「过季」。快到季节（去年同期接下来是旺季）照常订': ("Over 85% of a year's sales within 20 consecutive weeks (e.g. pool, outdoor, Christmas), nothing sold in the last 8 weeks, and the same period last year was not the season: suggest 0, marked «out of season». When the season is coming (it was the season at this time last year) order as usual", "Oltre l'85% delle vendite di un anno in 20 settimane consecutive (es. piscina, esterno, Natale), niente venduto nelle ultime 8 settimane e lo stesso periodo dell'anno scorso non era stagione: suggerito 0, segnato «fuori stagione». Se la stagione sta arrivando (l'anno scorso in questo periodo era stagione) si ordina come sempre"),
     # ==== B 新加的翻译写在这一行上面 ====
 }

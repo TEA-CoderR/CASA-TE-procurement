@@ -56,6 +56,7 @@ DEFAULT_PARAMS = {
     "check_days": 14,          # 检查间隔：最多几天后会再看一次（2026-11-07 用户定）；0 = 不用，照供应商周期
     "warn_boxes": 6,           # 建议超过几箱标黄提醒看一眼（只提醒，不砍）；0 = 不提醒
     "slowdown": True,          # 最近 4 周明显卖慢了（有货）→ 按最近 4 周算（2026-11-07 用户定，规则 A）
+    "off_season": True,        # 季节货过季不订（2026-12-10 用户：「夏季货怎么也订过来了」）：见 off_season()
     "stockout_fill": True,     # 断货的那几周不拉低日均（2026-11-25 用户定）
     # XYZ（2026-11-25 用户定：完整 ABC-XYZ）：近 26 周每周销量的波动系数（标准差 ÷ 平均）
     "xyz_service": True,       # 按 XYZ 再调服务水平
@@ -418,6 +419,52 @@ def slowdown_rate(weekly, daily, age, inv, params):
     return recent
 
 
+# 季节货过季（2026-12-10 用户：泳池药剂、户外椅 12 月还订了 1 箱 ——「近 13 周有销量至少留 1 件陈列」把它们补了回来）
+OFF_MIN_SOLD = 6               # 过去一年至少卖了 6 件（太少看不出季节）
+OFF_SHARE = 0.85               # 85% 以上的销量集中在
+OFF_MAX_WEEKS = 20             # 连续不超过 20 周里（约 4–5 个月 = 一个季节）
+OFF_QUIET = 8                  # 最近 8 周一件没卖
+OFF_AHEAD = 4                  # 去年同期接下来「订货周期 + 4 周」里没有旺季（快到季节了照常订，例如圣诞货 11 月）
+
+
+def off_season(weekly, horizon_days=30, today=None):
+    """
+    季节货、现在过季 → (第一周, 最后一周) = 旺季在 weekly 里的位置（周数前，大的更早）；不是 → None。
+    weekly[0] = 最近 7 天。旺季 = 销量集中的那一段（连续 ≤ OFF_MAX_WEEKS 周占一年销量 ≥ OFF_SHARE），
+    最近 OFF_QUIET 周没卖，而且去年同期接下来这段时间不在旺季里（不然是季节快到了，要备货）。
+    """
+    w = [max(0.0, float(x or 0)) for x in (weekly or [])[:52]]
+    total = sum(w)
+    if total < OFF_MIN_SOLD or sum(w[:OFF_QUIET]) > 0:
+        return None
+    best = None
+    for i in range(len(w)):
+        acc = 0.0
+        for L in range(1, OFF_MAX_WEEKS + 1):
+            if i + L > len(w):
+                break
+            acc += w[i + L - 1]
+            if acc >= total * OFF_SHARE - 1e-9:
+                if best is None or L < best[1] - best[0] + 1:
+                    best = (i, i + L - 1)
+                break
+    if best is None:
+        return None
+    h = max(1, math.ceil(horizon_days / 7)) + OFF_AHEAD
+    if best[1] >= 52 - h:              # 旺季在去年同期「接下来」这段里：季节快到了
+        return None
+    return best
+
+
+def season_months(span, today=None):
+    """off_season 的 (第一周, 最后一周) → "5–9 月" 这样的文字（按今天往回数周）"""
+    from datetime import date, timedelta
+    today = today or date.today()
+    a = today - timedelta(days=7 * span[1] + 6)
+    b = today - timedelta(days=7 * span[0])
+    return f"{a.month}–{b.month}" if a.month != b.month else f"{a.month}"
+
+
 def analyze(weekly, inv, tier, params, total_inv=0, on_order=0.0):
     """一个商品一家店的完整计算；weekly[0] = 最近 7 天"""
     weekly, filled = fill_stockouts(weekly, inv, params)
@@ -434,8 +481,13 @@ def analyze(weekly, inv, tier, params, total_inv=0, on_order=0.0):
     t = target_stock(daily, sig, inv, tier, params, season, recent, xyz)
     q = order_qty(t["S"], inv, on_order)
     dec, pr = decide(daily * season, inv, q, tier, params, total_inv, age > 0)
+    off = off_season(weekly, P) if params.get("off_season", True) else None
+    if off is not None:
+        q = 0                                                     # 过季：不订（标「过季」，订货明细里看得到）
+        dec, pr = f"⚪【过季】季节货 · 旺季 {season_months(off)} 月", 0
     d_eff = daily * season
     return {"daily": d_eff, "daily_base": daily, "slow_from": slow_from, "sigma_w": sig, "season": season, "age_weeks": age,
             "mu": t["mu"], "safety": t["ss"], "target": t["S"], "service": t["svc"], "qty": q,
             "cover_days": (max(0.0, inv) / d_eff) if d_eff > 0 else float("inf"),
-            "decision": dec, "priority": pr, "stockout_weeks": filled, "xyz": xyz}
+            "decision": dec, "priority": pr, "stockout_weeks": filled, "xyz": xyz,
+            "off_season": off is not None}
