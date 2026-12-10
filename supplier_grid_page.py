@@ -32,7 +32,7 @@ EAN_ROLE = Qt.UserRole + 31
 ALL = "__all__"
 COL_FIELD = {0: "desc", 1: "ean", 2: "code", 3: "sup_code", C_PACK: "pack", C_PRICE: "price"}   # 能改的列
 N0 = len(HEADS)                   # 前面是精简看法的列，后面是原表的列（编号 "o:" + 表头）
-O_WIDTH = {"NO.": 44, "COD.ART.": 76, "CODICE FORNITORE": 100, "CODICE EAN": 136, "DESCRIZIONE PRODOTTO": 320,
+O_WIDTH = {"NO.": 44, "COD.ART.": 76, "CODICE FORNITORE": 100, "CODICE EAN": 136, "DESCRIZIONE PRODOTTO": 280,
            "PZ*COLLI": 80, "COLLI": 56, "QTÀ ORDINE": 90, "PREZZO NETTO": 104, "IMPORTO": 96}
 O_ROW = 48                        # 原表的行高（SCHEDA 是 35 磅 ≈ 47 像素）；图片跟着小一点
 O_IMG = 40
@@ -541,6 +541,7 @@ class SupplierGridPage:
             self.thumbs2.size = min(self.thumbs2.size, O_IMG)
             t.setColumnWidth(img, max(t.columnWidth(img), self.thumbs2.size + 16, self._head_w(info[keys[img - N0]]["name"])))
         self._img_col = img
+        self._desc_col = N0 + keys.index("DESCRIZIONE PRODOTTO") if "DESCRIZIONE PRODOTTO" in keys else None
         self._price_col = next((N0 + n for n, k in enumerate(keys) if info[k]["f"] == "price"), None)
         self._built = tuple(keys)
         self._copy_thumbs()
@@ -588,7 +589,15 @@ class SupplierGridPage:
         self._keys = QObject(t)                    # FrozenCols 要（DETERSIVO 的粘贴 / 清空，这里不用）
         t.viewport().installEventFilter(_WheelZoom(self))
         self.frozen = FrozenCols(self)
-        self.frozen.MAX_SHARE = 0.7                # 冻住的列最多占七成宽（放大时自动少冻几列，右边还看得到东西）
+        self.frozen.MAX_SHARE = 0.75               # 冻住的列最多占四分之三宽（先把品名缩窄，还放不下才少冻几列）
+        f0 = self.fill0
+        _fit0 = f0.fit
+
+        def fit0(force=False):                     # 精简：商品列铺满；原表：最后一列不铺满（60% 时 IMPORTO 被拉得很宽）
+            if self.mode == "simple":
+                return _fit0(force)
+            t.horizontalHeader().setStretchLastSection(False)
+        f0.fit = fit0
         for seq, fn in ((QKeySequence.ZoomIn, lambda: self.zoom_by(ZOOM_STEP)), ("Ctrl+=", lambda: self.zoom_by(ZOOM_STEP)),
                         (QKeySequence.ZoomOut, lambda: self.zoom_by(-ZOOM_STEP)), ("Ctrl+0", lambda: self.zoom_to(1.0))):
             sc = QShortcut(QKeySequence(seq), t)
@@ -651,6 +660,23 @@ class SupplierGridPage:
         self.zoom_slider.blockSignals(False)
         if render and self.book is not None:
             self.ctl.render()
+
+    def freeze_fit(self, cols, avail):
+        """冻住的列放不下：先把品名缩窄（最窄 180，鼠标停上去看全名），不要让品名掉出冻结（往右滚就被切成半截）"""
+        if not self._fids:
+            return
+        try:
+            dc = self._fids.index("o:DESCRIZIONE PRODOTTO")
+        except ValueError:
+            return
+        if dc not in cols:
+            return
+        t = self.t
+        over = sum(t.columnWidth(c) for c in cols) - avail
+        w = t.columnWidth(dc)
+        nw = max(int(round(180 * self._zoom)), int(w - over))
+        if nw < w:
+            t.setColumnWidth(dc, nw)
 
     def freeze_fid(self):
         """冻到哪一列（那一列的编号）；None = 不冻结。默认：原表冻到品名（SCHEDA 冻结的是整张表的列，放不下），精简不冻（列少放得下）"""
@@ -933,6 +959,9 @@ class SupplierGridPage:
         img = getattr(self, "_img_col", None)
         if img is not None and self.thumbs2 is not None and t.item(k, img) is not None:
             t.item(k, img).setData(EAN_ROLE, x["ean"])
+        dcol = getattr(self, "_desc_col", None)
+        if dcol is not None and t.item(k, dcol) is not None:
+            t.item(k, dcol).setToolTip(self._val(x, "desc") or "")
         pc = getattr(self, "_price_col", None)            # 原表件价照 SCHEDA 显示两位小数：更多位的在鼠标提示写全
         pv = self._val(x, "price")
         if pc is not None and t.item(k, pc) is not None and pv is not None and abs(pv * 100 - round(pv * 100)) > 1e-6:
