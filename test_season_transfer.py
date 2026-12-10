@@ -112,3 +112,12 @@ def test_saved_column_widths_come_back(monkeypatch):
     app.processEvents()
     assert dlg.table.columnWidth(0) == 333 and dlg.table.columnWidth(6) == 91
     dlg.deleteLater()
+
+
+def test_short_store_filled_from_second_store_when_first_not_enough():
+    # MARLIA（2）要 14 件；3 多 6 件、4 多 5 件 → 先从 3 拿 6，再从 4 拿 5
+    per = {2: {"stock": 1, "sq": 90}, 3: {"stock": 9, "sq": 0}, 4: {"stock": 8, "sq": 0}}
+    r = _row("PALLINE NATALE", per)
+    out = BA.transfer_suggestions([r], 90, (2, 3, 4), donors=set(), today=date(2026, 12, 10))
+    assert sorted((x["frm"], x["qty"]) for x in out) == [(3, 6), (4, 5)]
+    assert max(x["to_left"] for x in out) == 12

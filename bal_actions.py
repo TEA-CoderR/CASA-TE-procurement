@@ -488,30 +488,39 @@ def transfer_suggestions(rows, days, stores, donors=None, warehouse=0, params=No
                 needs.append((cov, s, want))
         needs.sort()
         rem = {k: info[k][0] for k in spare}          # 调出店调完几张以后还剩几件（同一个商品调给几家店）
+        # 一家调入店先从多出来最多的店拿，不够再从下一家补（用户 2026-12-10「这个限制可以改」：以前一个商品只从一家店拿）
         for cov, s, want in needs:
-            frm = max(spare, key=lambda k: spare[k]) if spare else None
-            if frm is None or spare[frm] < 1:
+            if not any(v >= 1 for v in spare.values()):
                 break
-            q = int(min(want, spare[frm]))
-            if q * price < min_value:
-                continue
-            spare[frm] -= q
-            rem[frm] -= q
-            fs, fd = info[frm]
             ts, td = info[s]
-            out.append({"code": r.get("code"), "ean": r.get("ean"), "name": r.get("name"), "sup": r.get("sup"),
-                        "sup_name": r.get("sup_name"), "frm": frm, "to": s, "qty": q, "price": price,
-                        "value": q * price, "frm_stock": fs, "frm_days": _cover(fs, fd), "to_stock": ts,
-                        "to_days": cov, "to_daily": td, "season_end": s_end,
-                        # 看得出为什么调（用户 2026-12-10「要能判断调出门店和调入门店的销售数据」）：这段时间卖了几件、调完够卖几天
-                        "days": days, "frm_daily": fd, "frm_sold": fd * days, "to_sold": td * days,
-                        "frm_after": _cover(rem[frm], fd), "to_after": _cover(ts + q, td),
-                        # 表格里可以选显示的（默认不显示）：两边的进货、销售额、销售率（卖了 / 进了）、调后库存，各店合计
-                        "frm_left": rem[frm], "to_left": ts + q,
-                        "frm_pq": _pq(per, frm), "to_pq": _pq(per, s), "frm_sv": _sv(per, frm), "to_sv": _sv(per, s),
-                        "frm_rate": _rate(per, frm), "to_rate": _rate(per, s),
-                        "all_stock": sum(v[0] for v in info.values()), "all_sold": sum(v[1] for v in info.values()) * days,
-                        "dept": " · ".join(x for x in (r.get("cat_name"), r.get("mid")) if x)})   # 扫码枪按部门排拣货顺序
+            got = 0
+            tried = set()
+            while want - got >= 1:
+                cands = [k for k, v in spare.items() if v >= 1 and k not in tried]
+                if not cands:
+                    break
+                frm = max(cands, key=lambda k: spare[k])
+                tried.add(frm)
+                q = int(min(want - got, spare[frm]))
+                if q * price < min_value:
+                    break                     # 下一家多出来的只会更少：这一行太小不值得调
+                spare[frm] -= q
+                rem[frm] -= q
+                got += q
+                fs, fd = info[frm]
+                out.append({"code": r.get("code"), "ean": r.get("ean"), "name": r.get("name"), "sup": r.get("sup"),
+                            "sup_name": r.get("sup_name"), "frm": frm, "to": s, "qty": q, "price": price,
+                            "value": q * price, "frm_stock": fs, "frm_days": _cover(fs, fd), "to_stock": ts,
+                            "to_days": cov, "to_daily": td, "season_end": s_end,
+                            # 看得出为什么调（用户 2026-12-10「要能判断调出门店和调入门店的销售数据」）：这段时间卖了几件、调完够卖几天
+                            "days": days, "frm_daily": fd, "frm_sold": fd * days, "to_sold": td * days,
+                            "frm_after": _cover(rem[frm], fd), "to_after": _cover(ts + got, td),
+                            # 表格里可以选显示的（默认不显示）：两边的进货、销售额、销售率（卖了 / 进了）、调后库存，各店合计
+                            "frm_left": rem[frm], "to_left": ts + got,
+                            "frm_pq": _pq(per, frm), "to_pq": _pq(per, s), "frm_sv": _sv(per, frm), "to_sv": _sv(per, s),
+                            "frm_rate": _rate(per, frm), "to_rate": _rate(per, s),
+                            "all_stock": sum(v[0] for v in info.values()), "all_sold": sum(v[1] for v in info.values()) * days,
+                            "dept": " · ".join(x for x in (r.get("cat_name"), r.get("mid")) if x)})   # 扫码枪按部门排拣货顺序
     out.sort(key=lambda x: -x["value"])
     return out
 
