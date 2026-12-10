@@ -32,8 +32,8 @@ EAN_ROLE = Qt.UserRole + 31
 ALL = "__all__"
 COL_FIELD = {0: "desc", 1: "ean", 2: "code", 3: "sup_code", C_PACK: "pack", C_PRICE: "price"}   # 能改的列
 N0 = len(HEADS)                   # 前面是精简看法的列，后面是原表的列（编号 "o:" + 表头）
-O_WIDTH = {"NO.": 50, "COD.ART.": 80, "CODICE FORNITORE": 140, "CODICE EAN": 136, "DESCRIZIONE PRODOTTO": 340,
-           "PZ*COLLI": 84, "COLLI": 64, "QTÀ ORDINE": 96, "PREZZO NETTO": 112, "IMPORTO": 100}
+O_WIDTH = {"NO.": 44, "COD.ART.": 76, "CODICE FORNITORE": 112, "CODICE EAN": 124, "DESCRIZIONE PRODOTTO": 320,
+           "PZ*COLLI": 80, "COLLI": 56, "QTÀ ORDINE": 90, "PREZZO NETTO": 104, "IMPORTO": 96}
 O_ROW = 48                        # 原表的行高（SCHEDA 是 35 磅 ≈ 47 像素）；图片跟着小一点
 O_IMG = 40
 O_NUM = {"NO.", "PZ*COLLI", "COLLI", "QTÀ ORDINE"}
@@ -511,7 +511,6 @@ class SupplierGridPage:
         if "items2_columns" not in cfg:                    # 第一次：原表的列排在前面（精简看法的列藏着，不影响）
             cfg["items2_columns"] = ofids + list(range(N0))
             cfg["items2_columns_ver"] = 1
-            cfg.setdefault("items2_widths", dict(cfg.get("items_widths") or {}))
         self.ctl.remember(cfg, "items2", save, fids, default_hidden=(C_BOX,), ver=1)
         self.ctl._chooser.forced = self._forced
         img = next((N0 + n for n, k in enumerate(keys) if info[k]["img"]), None)
@@ -520,9 +519,10 @@ class SupplierGridPage:
             self.thumbs2.size = min(self.thumbs2.size, O_IMG)
             t.setColumnWidth(img, max(t.columnWidth(img), self.thumbs2.size + 16, self._head_w(info[keys[img - N0]]["name"])))
         self._img_col = img
+        self._price_col = next((N0 + n for n, k in enumerate(keys) if info[k]["f"] == "price"), None)
         if self.fill1 is None and "DESCRIZIONE PRODOTTO" in keys:
             from erp_widgets import FillColumn
-            self.fill1 = FillColumn(t, N0 + keys.index("DESCRIZIONE PRODOTTO"), min_w=200, last_w=96, cfg=cfg,
+            self.fill1 = FillColumn(t, N0 + keys.index("DESCRIZIONE PRODOTTO"), min_w=300, last_w=96, cfg=cfg,
                                     key="orig_fill_user", save=save)
         self._built = tuple(keys)
         self._apply_cols()
@@ -709,6 +709,10 @@ class SupplierGridPage:
         img = getattr(self, "_img_col", None)
         if img is not None and self.thumbs2 is not None and t.item(k, img) is not None:
             t.item(k, img).setData(EAN_ROLE, x["ean"])
+        pc = getattr(self, "_price_col", None)            # 原表件价照 SCHEDA 显示两位小数：更多位的在鼠标提示写全
+        pv = self._val(x, "price")
+        if pc is not None and t.item(k, pc) is not None and pv is not None and abs(pv * 100 - round(pv * 100)) > 1e-6:
+            t.item(k, pc).setToolTip(tr("件价 {0}（SCHEDA 显示两位小数）", SG.eur(pv)))
         if it is not None:
             if self.thumbs is not None:
                 it.setData(EAN_ROLE, x["ean"])

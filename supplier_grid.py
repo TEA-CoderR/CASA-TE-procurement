@@ -324,17 +324,15 @@ def cell_value(sup, it, j, val=None):
 
 
 def cell_text(c, v):
-    """原表格子给人看：金额列照 Excel「#,##0.00 €」（件价多于两位小数照写，不四舍五入藏起来）；整数不带 .0"""
+    """原表格子给人看：金额列照 SCHEDA 的「#,##0.00 €」两位小数（存的数不变；件价更多位小数界面在鼠标提示里写全）；
+    整数不带 .0"""
     if v in (None, ""):
         return ""
     if isinstance(v, bool):
         return str(v)
     if isinstance(v, (int, float)):
         if c.get("fmt") == "money" or c.get("f") == "price":
-            t = "%.4f" % float(v)
-            t = t.rstrip("0")
-            dec = len(t.split(".")[1])
-            return ("{:,.%df}" % max(2, dec)).format(float(v)) + " €"
+            return "{:,.2f} €".format(float(v))
         if float(v) == int(v):
             return str(int(v))
         return ("%.4f" % v).rstrip("0").rstrip(".")

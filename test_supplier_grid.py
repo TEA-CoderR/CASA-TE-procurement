@@ -453,7 +453,7 @@ def test_original_layout_columns_values_and_text(tmp_path):
     assert sh["heads"][4] == ("E", "", "DETTAGLIO ORDINE") and not sh["std"]
     assert sh["rows"][0] == ["1", "", "301", "C-1", "1", "8001234567925", "TAPPETO", "6", "2", "12", "1.30 €",
                              "14.81 €", "3.90 €", "SI"]
-    assert SG.cell_text({"fmt": "money"}, 1.2345) == "1.2345 €" and SG.cell_text({"fmt": "money"}, 1234.5) == "1,234.50 €"
+    assert SG.cell_text({"fmt": "money"}, 1.2345) == "1.23 €" and SG.cell_text({"fmt": "money"}, 1234.5) == "1,234.50 €"
     assert SG.cell_text({}, 12.0) == "12" and SG.cell_text({}, None) == ""
 
 

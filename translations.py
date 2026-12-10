@@ -6056,6 +6056,7 @@ TRANSLATIONS = {
     '原表 = 和这家供应商的 SCHEDA 一样的列、顺序和表头（看几家供应商时用标准的 SCHEDA 列，后面加供应商、订货日）；精简 = 只放常看的几列。两种看法都能双击格子改件价、箱规等': ("Original = the same columns, order and headers as this supplier's SCHEDA (with several suppliers: the standard SCHEDA columns plus supplier and order day); Compact = only the most used columns. In both views you can double-click a cell to edit unit price, pack, etc.", "Originale = stesse colonne, ordine e intestazioni della SCHEDA di questo fornitore (con più fornitori: le colonne SCHEDA standard più fornitore e giorno d'ordine); Compatta = solo le colonne più usate. In entrambe le viste si può fare doppio clic su una cella per modificare prezzo, confezione, ecc."),
     '双击格子可以改（和精简看法里改的是同一个）': ('Double-click a cell to edit (same value as in the compact view)', 'Doppio clic sulla cella per modificare (stesso valore della vista compatta)'),
     'SCHEDA 里 {0} 列没有表头': ('Column {0} has no header in the SCHEDA', 'La colonna {0} non ha intestazione nella SCHEDA'),
+    '件价 {0}（SCHEDA 显示两位小数）': ('Unit price {0} (the SCHEDA shows two decimals)', 'Prezzo {0} (la SCHEDA mostra due decimali)'),
     # ==== A 新加的翻译写在这一行上面 ====
     # 2026-11-28 B：DETERSIVO 门店订货明细、修改分配显示供应商名称
     '门店订货明细': ('Store order detail', 'Dettaglio ordine PDV'),
