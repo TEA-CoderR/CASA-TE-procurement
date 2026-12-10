@@ -13,6 +13,7 @@
 """
 import os
 import re
+import time
 
 SYNC_NAME = os.path.join("SynologyDrive", "SynologyDrive")
 
@@ -62,6 +63,7 @@ _ROOT = {"path": ""}
 def set_root(path):
     """程序打开时记下这台电脑的同步文件夹（local_path 用）"""
     _ROOT["path"] = path if _isdir(path) else ""
+    _CACHE.clear()
 
 
 def local_path(path, root_dir=None):
@@ -72,6 +74,25 @@ def local_path(path, root_dir=None):
     if not path:
         return path
     p = str(path)
+    key = (p, root_dir or _ROOT["path"])
+    hit = _CACHE.get(key)
+    now = time.monotonic()
+    if hit and now - hit[1] < CACHE_SEC:
+        return hit[0]
+    out = _local_path(p, root_dir)
+    if len(_CACHE) > 20000:
+        _CACHE.clear()
+    _CACHE[key] = (out, now)
+    return out
+
+
+# 订单跟踪每次刷新都要把几百张单的文件路径换一遍，每个都去同步文件夹（网络盘）问一次「在不在」：
+# 2026-12-10 卡顿记录，订单跟踪刷新在界面线程里停 2.2 秒。查过的记 CACHE_SEC 秒
+CACHE_SEC = 300
+_CACHE = {}
+
+
+def _local_path(p, root_dir=None):
     if os.path.exists(p):
         return p
     r = root_dir or _ROOT["path"]

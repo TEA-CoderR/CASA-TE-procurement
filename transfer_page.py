@@ -162,6 +162,7 @@ class ManualTransferDialog(QDialog):
         self.rows, self.info, self.res, self.file, self.db_error = [], None, None, None, None
         self.created = None
         self.view = "all"
+        self.setWindowFlags(self.windowFlags() | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
         self.setWindowTitle(tr("新建调货单"))
         self.resize(1180, 720)
         lay = QVBoxLayout(self)

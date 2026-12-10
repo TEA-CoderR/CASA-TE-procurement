@@ -53,6 +53,8 @@ def _title(lay, text, tip=None):
 
 
 def _base(dlg, title, w, h):
+    # 2026-12-10 用户：调货建议窗口要能放大到全屏（标题栏加最大化按钮，双击标题栏也能放大）
+    dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
     dlg.setWindowTitle(tr(title))
     dlg.resize(w, h)
     lay = QVBoxLayout(dlg)

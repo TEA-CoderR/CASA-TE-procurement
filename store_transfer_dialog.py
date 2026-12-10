@@ -511,6 +511,7 @@ class StoreTransferDialog(QDialog):
 
     def __init__(self, parent, ui, settings, book=None, focus=None, undo=None):
         super().__init__(parent)
+        self.setWindowFlags(self.windowFlags() | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
         self.setWindowTitle(tr("门店调货"))
         self.resize(1260, 760)
         lay = QVBoxLayout(self)

@@ -2967,7 +2967,9 @@ def _preload_libs():
     在后台先读进来（2026-11-04 提速），用到时不用再等
     """
     import importlib
-    for name in ("openpyxl", "service", "matcher", "pandas", "mail_client"):
+    # 2026-12-10 卡顿记录：第一次点「门店设置」「调货建议」「新建调货单」时现读 sellout / service 等，停 0.8–1.5 秒
+    for name in ("openpyxl", "service", "matcher", "pandas", "mail_client", "sellout", "bal_actions",
+                 "bal_actions_dialog", "transfer_import", "product_images", "perf_monitor"):
         try:
             importlib.import_module(name)
         except Exception:
