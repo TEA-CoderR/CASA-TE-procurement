@@ -24,3 +24,12 @@ def test_not_seasonal_or_season_coming():
     assert F.off_season([0] * 11 + [1, 2] + [0] * 47, 30) is None    # 卖得太少看不出季节
     selling = [1] + SUMMER[1:]                                       # 最近还在卖
     assert F.off_season(selling, 30) is None
+
+
+def test_off_season_not_restocked_when_out_of_stock():
+    """2026-12-10 用户截图：夏季货没货 → 「没货 · 补 1 箱」把过季的 0 又变成 1 箱"""
+    import store_orders as S
+    d = {"sugg": 0, "inv": 0, "inv_raw": 0, "transit": 0, "long_daily": 0.1, "daily": 0.05, "decision": ""}
+    assert S.colli_for(d, 4) == 1
+    d["decision"] = "⚪【过季】季节货 · 旺季 5–9 月"
+    assert S.slow_restock(d, 4) is None and S.colli_for(d, 4) == 0

@@ -1070,6 +1070,8 @@ def slow_restock(d, pack):
     返回一箱够卖几天；不用补 → None"""
     if not d or float(d.get("inv_raw", d.get("inv")) or 0) > 0 or float(d.get("transit") or 0) > 0:
         return None
+    if "【过季】" in str(d.get("decision") or ""):   # 2026-12-10 用户：过季的季节货不补（夏季货 12 月没货是正常的）
+        return None
     rate = float(d.get("long_daily") or 0)
     if rate <= 0:
         s = d.get("sales") or []
