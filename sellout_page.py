@@ -1643,13 +1643,10 @@ class SelloutPage:
         self.rem_cap.setVisible(bool(top))
         self._fill_table()
 
-    def _fill_table(self):
+    def _make_rows(self, data, item, bk):
+        """表格每一行的 (行, 文字, 排序键)、每个数字列最长的字、全部行的合计。不碰界面（可以在后台线程里算）"""
         import sellout as SO
-        res = self.res
-        bk = dict((k, (n, tone)) for k, n, tone in SO.BUCKETS)
-        data = self._groups(self.view)
         rows = []
-        item = self.view == "item"
         for r in data:
             m = [r["stock"], r["pq"], r["p_avg"], r["pv"], r["sq"], r["s_avg"], r["sv"], r["rate_q"], r["rate_v"],
                  r["diff_rate"], r["diff"], r["margin"], r["profit"], r["rem_q"], r["rem_v"]]
@@ -1674,14 +1671,29 @@ class SelloutPage:
             keys += [-1e18 if r.get("bal") is None or item else r["bal"], SO.BAL_ORDER.get(lv, 99),
                      r.get("bal_chg") or 0.0, 1e18 if worst is None else worst]
             rows.append((r, disp, keys))
-        self.rows = rows
-        self._longest = {}                       # 每个数字列最长的字（等宽字体：最长的就是最宽的），缩放后列宽至少放得下它
+        longest = {}                       # 每个数字列最长的字（等宽字体：最长的就是最宽的），缩放后列宽至少放得下它
         for c in NUMERIC:
             best = ""
             for _r, d, _k in rows:
                 if len(d[c]) > len(best):
                     best = d[c]
-            self._longest[c] = best
+            longest[c] = best
+        return rows, longest, SO.total(data)
+
+    def _fill_table(self):
+        import sellout as SO
+        res = self.res
+        bk = dict((k, (n, tone)) for k, n, tone in SO.BUCKETS)
+        data = self._groups(self.view)
+        item = self.view == "item"
+        # 3 万多行的文字 / 排序键和合计在后台线程里算，界面线程只管填表（2026-12-10 卡顿记录：查完停 1.5 秒）
+        from erp_widgets import BusyDialog
+        built, err = BusyDialog.run(self.win, tr("SELL OUT 分析"), tr("正在整理表格"),
+                                    lambda: self._make_rows(data, item, bk))
+        if err or built is None:
+            built = self._make_rows(data, item, bk)
+        rows, self._longest, self._tot_all = built
+        self.rows = rows
         if self.bal_pick and (item or not any(SO.bal_match(r.get("bal_lv"), self.bal_pick) or
                                               any(SO.bal_match(x[1], self.bal_pick) for x in (r.get("per_bal") or {}).values())
                                               for r, _d, _k in rows)):
@@ -2163,7 +2175,9 @@ class SelloutPage:
         if self.res is None:
             return
         vis = self._visible_data()
-        if self.view == "store":
+        if len(vis) == len(self.rows) and getattr(self, "_tot_all", None) is not None:
+            t = self._tot_all                       # 没筛选：后台已经算好了
+        elif self.view == "store":
             t = SO.total(vis)
         elif self.view == "item":
             t = SO.total(vis)

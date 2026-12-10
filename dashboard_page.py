@@ -546,8 +546,15 @@ class DashboardPage:
         try:
             import order_tracking as OT
             today = datetime.now().date()
-            return sum(1 for r in OT.rows(st) if r["status"] == "draft"
-                       and (r.get("date") is None or getattr(r["date"], "date", lambda: r["date"])() == today))
+            # 直接看每张单的状态（2026-12-10 卡顿记录：以前把整个订单跟踪的行都算一遍，回首页停 1 秒）
+            n = 0
+            for o in st.orders.values():
+                if OT.status(o) != "draft":
+                    continue
+                d = OT.to_date(o.get("date"))
+                if d is None or d == today:
+                    n += 1
+            return n
         except Exception:
             return None
 
