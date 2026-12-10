@@ -22,7 +22,7 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
 - `settings_view`：设置（密码 / 令牌 / 密钥去掉）
 - `files_list` / `excel_peek`：只在程序文件夹、同步文件夹、订单跟踪 / DETERSIVO / 总仓 / 门店采购文件夹里看；settings.json 这类有密码的文件不给看
 - `supplier_grid_sheet`：品牌供应商 Griglia（全部 SCHEDA 导进程序的那份 + 程序里的改动）：列出供应商 / 一家的商品表，列和 SCHEDA 原表一样（2026-12-10）
-- 采购助手里不改数据的工具：overview、store_list_suppliers、store_compute、store_result、store_supplier_lines、store_set_boxes（只改这次计算的内存）、mail_check（邮箱只读）、order_mail_preview
+- 采购助手里不改数据的工具：overview、store_list_suppliers、store_compute、store_result、store_supplier_lines、store_set_boxes / store_set_boxes_many（窗口开着就改窗口里的订货明细，没连窗口只改这次计算的内存）、mail_check（邮箱只读）、order_mail_preview
 
 ## 第 2 期：能改订单跟踪（2026-11-26 用户：「可以添加改的权限，我不想动手」）
 都是两步：`*_prepare` 只列出要改哪几张、改完会怎样，返回一个确认号 → Claude 给用户看，**用户在对话里说可以** → `apply_change(确认号)` 才改；
@@ -64,6 +64,10 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
 - `window_status` / `window_use`（auto 正式优先 · real · test · none）、`deter_test_*` 一律在 MCP 服务里做；`deter_test_ui` 打开演练窗口后自动改连演练窗口
   （演练窗口的 ctx 当演练：只改副本、不发信；规则和报价读真的工作文件夹 `_real_wholesale_root`）。
 - 测试 test_mcp_bridge.py。
+- 总仓采购 / 门店采购（2026-12-10 用户：「我程序里面为什么没有看到你的改动」）：窗口开着、这一页算过 → `store_compute` 不另算、直接用窗口那一份，
+  `store_result` / `store_supplier_lines` 读窗口里的箱数，`store_set_boxes` / `store_set_boxes_many` 用 `Live.store_set_boxes` 改窗口里的表
+  （和人手改一样：标成改过、起订量检查跟着变、订货明细刷新、窗口里可以撤销）；有一行对不上一行都不改。窗口开着时 `store_generate_orders` 不做（请用户在窗口里点生成订单）。测试 test_agent.py。
+- `store_mark_lines`（2026-12-10）：订货明细标颜色（红 / 橙 / 黄 / 绿 / 蓝 / 紫，「清除」去掉）+ 备注；窗口开着直接标在窗口里（`Live.store_marks`），没开记在本机设置 `color_marks`（不同步给同事，60 天自动清）。只改本机设置、不改订单，所以不用两步。`store_supplier_lines` 多一列「颜色标记」。测试 test_line_marks.py。
 
 ## 第 5 期：缺货找替代（2026-12-06 用户：「直接把之前的缺失查找换成这个功能」）
 - `deter_replacements`（只读）：检查结果里要订、几家批发商都没报价的商品 → 这周报价里最相似的（和 Griglia「找替代商品」同一套打分），
@@ -71,6 +75,21 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
 - `deter_replace_prepare`（两步）：picks = [{index, ean}] → 确认号 → `apply_change`：原商品在 Griglia 里的替换进 Griglia（备份、逐格核对），
   不在的只记替代记录（`no_grid`）；之后重新 `deter_check` 才换进去。演练模式不能登记（Griglia 和替代记录是真的）。
 - 业务：`deter_replace.py` + `commands.deter_replacements / deter_apply_replacements`；测试 test_deter_replace.py。
+
+## 第 6 期：门店调货（2026-12-08）
+- `transfers_list` / `transfer_get`（只读）：调货单（状态、来源 SELL OUT / 订货、件数、货值、超时 / 对不上的）和每一行四个数（批准 / 拣了 / DDT / 收到）。
+- `transfers_action_prepare`（两步）：approve / cancel / close → 确认号 → `apply_change`；取消订货来的单会写「调入店少订了，要另外补订」。
+- `transfers_sync_prepare`（两步）：和门店扫码枪同步（取回拣货 / 收货、认 DDT、对上的关单、批准的单发到平台）。
+- `transfer_settings_get`（只读）/ `transfer_settings_prepare`（两步）：全部调货设置：不调出 / 不调入的门店、SELL OUT 调货建议（suggest：调出店够卖天数、留几天销量、至少留库存比例 / 件数、调入店补货天数、一行至少 €）、调货单（rules：一张至少 €、几天拣好、超时标红天数）、总仓采购 / DETERSIVO 订货时的调货（so_transfer / ws_transfer）。只给要改的块；返回改前 / 改后。业务：`commands.transfer_settings / transfer_settings_apply`；测试 test_transfer_settings.py。
+- `transfer_manual_prepare`（两步）：手动调货单。file = Excel / CSV 路径（件数 + EAN 或编号；写了 Da / A 门店列的按表格）或 lines = [{ean / code, qty}]；from / to = 调出 / 调入门店；approve = false 建成草稿（默认直接待拣货）。预览列出挡住的行（找不到商品、件数不对、门店不对）和要核对的行（调出店库存不够、一行 ≥ € 1,000、件数 ≥ 500）。业务：`transfer_import.py` + `commands.transfers_read_sheet / transfers_manual`；测试 test_transfer_import.py。
+- 订货时的调货不用单独调：`store_generate_orders` / `deter_confirm` 生成订单时自动写成「待拣货」的调货单（`commands.transfers_from_order`）。
+- 演练模式下写操作都挡住（调货单是真的共享记录）。业务：`transfer_flow.py` + `commands.transfers_*`；测试 test_mcp_transfer.py。
+
+### 门店端订单跟踪第 2 期 / 扫码枪商品信息（2026-12-08，`mcp_portal.py`）
+- `portal_order_bookings`（只读）：门店在门店端 / 扫码枪上约了卸货的在途单（日期、上午 / 下午、谁约的）和门店手动加的单。
+- `portal_receipt_photo`（只读）：receipt = 收货记录的 portal_id → 门店收货拍的 bolla 照片存成 JPEG，返回路径。
+- `products_publish_prepare`（两步）：全部商品（名称、价格、特价、各门店库存）马上发到预约平台（扫码枪首页扫码的商品信息页）；平时每天早上自动发。
+- 门店约的卸货、门店手动加的单、收货多记的（照片 / 板数 / 箱数 / 金额 / 收货人）在「和门店同步」时自动写进订单跟踪（`commands.portal_apply_bookings` / `portal_apply_receipts`），不用单独调。测试 test_portal_stage2.py。
 
 ## 代码
 - `mcp_server.py`：JSON-RPC 2.0 一行一条（MCP stdio），initialize / tools/list / tools/call / ping；stdout 只写协议，别的 print 都改到 stderr。

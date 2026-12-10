@@ -1478,6 +1478,10 @@ def run_process(ordine_file, eliminare_path, distribuire_path, log, progress=Non
             log(tr("✔ 调货单：{0}", os.path.basename(tf)))
         except Exception as e:
             log(tr("⚠ 调货单生成失败：{0}", e))
+        import commands as C                       # 订货时的调货 → 门店调货（待拣货；_dry_run 演练不写）
+        from datetime import date as _d
+        C.transfers_from_order(settings, [dict(m, supplier=m.get("supplier") or "DETERSIVO") for m in summary["transfers"]],
+                               f"DETERSIVO · {_d.today().day}/{_d.today().month}", log=log)
     if settings.get("_dry_run"):          # MCP 演练（deter_flow.test_settings）：不存历史、不写扫码枪平台
         log(tr("[演练] 不存历史记录、不写回扫码枪平台"))
         save_state(summary)

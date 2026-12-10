@@ -545,6 +545,7 @@ class OrderDrawer(QFrame):
     lines = Signal(object)
     mails = Signal(object)
     edit = Signal(object)
+    photo = Signal(object)
 
     def __init__(self):
         super().__init__()
@@ -647,7 +648,10 @@ class OrderDrawer(QFrame):
         self.b_lines.clicked.connect(lambda: self.r and self.lines.emit(self.r))
         self.b_mail = __import__("erp_widgets").CountButton(tr("邮件"))
         self.b_mail.clicked.connect(lambda: self.r and self.mails.emit(self.r))
-        for b in (self.b_lines, self.b_mail):
+        self.b_photo = QPushButton(tr("收货单照片"))
+        self.b_photo.setToolTip(tr("门店收货时拍的送货单（bolla）照片"))
+        self.b_photo.clicked.connect(lambda: self.r and self.photo.emit(self.r))
+        for b in (self.b_lines, self.b_mail, self.b_photo):
             b.setCursor(Qt.PointingHandCursor)
             row.addWidget(b, 1)
         bv.addLayout(row)
@@ -725,6 +729,7 @@ class OrderDrawer(QFrame):
                                        for x in r.get("receipts") or []))
         n = len(r.get("mails") or [])
         self.b_mail.set_count(n)
+        self.b_photo.setVisible(any(x.get("photo") and x.get("portal_id") for x in r.get("receipts") or []))
         self.b_lines.setEnabled(lines_ok is not False)
         self.b_lines.setToolTip("" if lines_ok is not False else tr("没找到这张单的订单文件"))
         self.restyle()

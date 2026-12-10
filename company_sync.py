@@ -24,8 +24,8 @@ SKIP_TOP = {"last_folder", "requests_view", "sync_root", "theme", "ui_dark_v2", 
             "agent",  # 采购助手的服务商 / 模型每台电脑自己选（密钥本来就只在本机，2026-11-13）
             "portal_sync"}  # 门店收货同步：哪台电脑负责、取到第几条收货，每台电脑自己的（2026-12-02）
 # 某一块里面不同步的
-SKIP_IN = {"store_orders": {"folder", "day", "skip", "moq_override", "stores", "last_dir", "detail_view", "detail_list_v1"},
-           "store_pdv": {"detail_view", "detail_list_v1"},
+SKIP_IN = {"store_orders": {"folder", "day", "skip", "moq_override", "stores", "last_dir", "detail_view", "detail_list_v1", "color_marks"},
+           "store_pdv": {"detail_view", "detail_list_v1", "color_marks"},   # 颜色标记每台电脑自己的（2026-12-10）
            "reorder": {"store", "last_dir", "last_file"},
            "distribution": {"folder", "last_dir", "last_file"},
            "import_page": {"folder", "last_dir", "last_file"},
@@ -38,6 +38,8 @@ SKIP_IN = {"store_orders": {"folder", "day", "skip", "moq_override", "stores", "
            "receiving": {"last_by"},
            # Griglia 商品目录：表格缩放、详情栏开不开是每个人自己的（2026-11-24）
            "griglia_db": {"zoom", "drawer", "seen", "view", "side"},
+           # 门店调货：哪些店不调出 / 不调入统一；取到第几条门店事件、上次导出的文件夹每台电脑自己的（2026-12-05）
+           "transfer_flow": {"cursor", "last_dir", "synced_at"},
            "sellout": {"preset", "start", "end", "stores", "sups", "cats", "mids", "subs", "view", "last_dir", "exp_dir"}}
 _SECRET = re.compile(r"pass|pwd|token|secret|api_?key|credential", re.I)
 _PATHLIKE = re.compile(r"^[A-Za-z]:[\\/]|^\\\\|^/(home|Users|mnt|tmp)/")

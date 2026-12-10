@@ -422,7 +422,7 @@ def transit_text(t):
     """鼠标提示：哪几张单"""
     if not t:
         return ""
-    return "\n".join(f"{o[0][8:10]}/{o[0][5:7]} · {o[1]} · {o[2]:g}" for o in t["orders"])
+    return "\n".join(f"{o[0][8:10]}/{o[0][5:7]} · {o[1]} · {o[4] if len(o) > 4 else format(o[2], 'g')}" for o in t["orders"])
 
 
 def order_ids(t):
@@ -455,7 +455,7 @@ def cache_path():
     return os.path.join(app_dir(), "cache", "record_index.json")
 
 
-def compute(settings, rows=None, today=None, log=None, cache=True, deter=True):
+def compute(settings, rows=None, today=None, log=None, cache=True, deter=True, transfers=True):
     """
     读订单跟踪 + RECORD 文件夹 → in_transit 的结果（另加 "root"、"files"、"ok"）。
     订单跟踪文件夹没设 / RECORD 文件夹不在 → ok False，空结果。在后台线程里调用（第一次要打开很多大文件）
@@ -475,6 +475,15 @@ def compute(settings, rows=None, today=None, log=None, cache=True, deter=True):
     res = in_transit(orders, resolve(orders, files, root), idx, log)
     idx.save(keep={f["rel"] for f in files} | {v["file"] for v in res["orders"].values() if v.get("file")})
     res.update(root=root, files=len(files), ok=os.path.isdir(root))
+    if transfers:                 # 门店调货：批准了、ERP 里还没开 DDT 的，调入店算在途（这次不再向供应商订）
+        try:
+            import transfer_flow as TF
+            tl = TF.pending_lines(TF.load(settings), today) if TF.folder_of(settings) else []
+        except Exception as e:
+            tl = []
+            (log or print)(f"⚠ 在途：门店调货没算进去（{e}）")
+        res["transfers"] = tl
+        add_lines(res, tl)
     if deter:
         miss = []
         try:
@@ -940,9 +949,11 @@ def deter_transit(settings, today=None, log=None, db=None, missing=None):
 
 
 def add_lines(res, lines):
-    """把 DETERSIVO 没入库的商品加进 in_transit 的结果（by_ean / by_code，单号写 None：订单跟踪里没有对应的单）"""
+    """把 DETERSIVO 没入库的商品（和门店调货，pcs_only）加进 in_transit 的结果（by_ean / by_code，单号写 None：订单跟踪里没有对应的单）"""
     for x in lines:
         ent_o = (x["date"].isoformat(), x["supplier"] or "DETERSIVO", x["colli"], None)
+        if x.get("pcs_only"):                     # 门店调货：按件，没有箱
+            ent_o += (f"{x['pcs']:g} 件",)
         for key, d in (((x["sid"], x["ean"]), res.setdefault("by_ean", {})),
                        ((x["sid"], x["code"]), res.setdefault("by_code", {}))):
             if not key[1]:

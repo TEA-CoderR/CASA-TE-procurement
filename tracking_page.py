@@ -603,6 +603,7 @@ class TrackingPage:
         self.drawer = OrderDrawer()
         self.drawer.act.connect(self._board_act)
         self.drawer.lines.connect(self.show_lines)
+        self.drawer.photo.connect(self.show_receipt_photo)
         self.drawer.mails.connect(lambda r: self.edit_row(self._index_of(r), tab="mail"))
         self.drawer.edit.connect(lambda r: self.edit_row(self._index_of(r)))
         kh.addWidget(self.drawer)
@@ -1303,6 +1304,12 @@ class TrackingPage:
             self._portal_busy = False
             for x in res.get("skipped") or []:
                 self.win.log("⚠ " + x)
+            if res.get("bookings") and self.st is not None:
+                try:
+                    if CMD.portal_apply_bookings(self.st, res["bookings"], log=self.win.log):
+                        self.refresh()
+                except Exception as e:                # noqa: BLE001  下次同步再写
+                    self.win.log(tr("⚠ 门店约的卸货没写进订单跟踪：{0}", e))
             if res.get("closed"):
                 self.win.log(tr("门店端：发了 {0} 张在途单，关掉 {1} 张已到货的", res.get("written", 0), res.get("closed", 0)))
             return
@@ -1481,6 +1488,22 @@ class TrackingPage:
             self.send_order(self.rows[i])
             return
         self.edit_row(i)
+
+    def show_receipt_photo(self, r):
+        """门店收货拍的 bolla 照片：最近一次有照片的那条，下载到临时文件夹打开"""
+        import tempfile
+        import commands as CMD
+        from erp_widgets import BusyDialog, open_file
+        rc = next((x for x in reversed(r.get("receipts") or []) if x.get("photo") and x.get("portal_id")), None)
+        if not rc:
+            return
+        path = os.path.join(tempfile.gettempdir(), f"bolla_{rc['portal_id']}.jpg")
+        res, err = BusyDialog.run(self.win, tr("收货单照片"), tr("正在从门店端下载照片…"),
+                                  lambda: CMD.portal_receipt_photo(self.settings, rc["portal_id"], path))
+        if err or not res:
+            self.win.show_toast(tr("照片没下载到：{0}", err or tr("门店端没有这张照片")))
+            return
+        open_file(self.win, res, tr("收货单照片"))
 
     def show_lines(self, r):
         info = self._rec_info(r)

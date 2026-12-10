@@ -552,7 +552,7 @@ def test_detail_tags_old_receipts_first():
     tags = SW.detail_tags(x, {}, transit_boxes=1, old_rec=(dt.date(2024, 5, 1), 3, 53))
     assert tags[0] == ("入库有误 53 件", "warn")
     assert SW.detail_tags(x, {}, old_rec=(dt.date(2024, 5, 1), 2, 0))[0] == ("入库有误 2 条", "warn")
-    assert [k for k, _ in SW.VIEWS][-1] == "oldrec"
+    assert [k for k, _ in SW.VIEWS][-2:] == ["oldrec", "marked"]
 
 
 def test_urgent_counts_stock_in_transit_and_share_uses_same_rule():

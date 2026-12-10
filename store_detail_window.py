@@ -23,6 +23,8 @@ from reorder_page import short_decision
 import reorder_service as R
 import forecast as F
 import transfers as TR
+import line_marks as LM
+from erp_widgets import MARK_ROLE
 
 ALL = "__all__"
 # 明细表列（逻辑顺序）→ 显示顺序：常看、要改的列放前面
@@ -50,11 +52,12 @@ ALL = "__all__"
 # 2026-11-26（用户：订单表效果一般，还是改列表，把订单文件里平时看的列放前面）加了 38 NO. · 39 Qtà Ordine ·
 #   40 ULT. ARRIVO · 41 QTA ULT. ARR. · 42 ULT. VENDITA；前面一段照订单文件那一页的顺序、表头照文件写，后面是程序的
 # 2026-12-01 加了 43 图片（Immagine）：和订单文件一样单独一列放在前面（以前画在条码格子左边）
-_ORDER = [1, 38, 43, 3, 36, 4, 5, 12, 16, 39, 13, 17, 6, 40, 41, 42, 22, 7, 8, 9, 10, 18,
+_ORDER = [44, 1, 38, 43, 3, 36, 4, 5, 12, 16, 39, 13, 17, 6, 40, 41, 42, 22, 7, 8, 9, 10, 18,
           15, 2, 33, 37, 32, 11, 20, 19, 35, 0, 34, 14, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31]
 TRANSIT_K = 37
 NO_K, QTA_K, ARR_K, ARRQ_K, SALE_K = 38, 39, 40, 41, 42
 IMG_K = 43
+MARK_K = 44               # 2026-12-10 颜色标记（line_marks）：一格写「● 红色」，按它排序 / 筛选
 # 缩放（像 Excel，2026-12-01 用户：订货明细要能放大缩小）：100% 时正文 / 表头字号、小图大小（像素）
 ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.6, 1.6, 0.1
 FONT0, HEAD0, THUMB0 = 13, 12, 36
@@ -230,7 +233,7 @@ _TIER_RANK = {"A": 0, "B": 1, "C": 2}
 # 「看哪些」下拉框
 VIEWS = (("order", "只看要订的"), ("all", "全部商品"), ("changed", "只看有变化的"), ("transfer", "只看调货"),
          ("edited", "只看手动改过的"), ("urgent", "只看紧急缺货"), ("many", "只看箱数多的"),
-         ("oldrec", "只看入库记录有误"))
+         ("oldrec", "只看入库记录有误"), ("marked", "只看标了颜色的"))
 
 
 class _SortItem(QTableWidgetItem):
@@ -846,6 +849,12 @@ class DetailWindow(ToolWindow):
         self.btn_reset.clicked.connect(self.reset_shown)
         tb.addWidget(self.btn_reset)
         self._list_tools.append(self.btn_reset)
+        self.b_mark = QPushButton(tr("标颜色") + " ▾")
+        self.b_mark.setToolTip(tr("给选中的行标颜色（像 Excel）：有问题、要核对的标出来；「标记」列可以按颜色排序、右键表头按颜色筛选。"
+                                 "右键格子可以只标这一格"))
+        self.b_mark.clicked.connect(lambda: self._mark_button_menu(self.b_mark))
+        tb.addWidget(self.b_mark)
+        self._list_tools.append(self.b_mark)
         more = QPushButton(tr("更多") + " ▾")
         more.setToolTip(tr("显示哪些列、导出 Excel"))
         more.clicked.connect(lambda: self._more_menu(more))
@@ -881,7 +890,7 @@ class DetailWindow(ToolWindow):
                                               ["GIA-period", "period_sales", tr("到货后够卖（天）"),
                                                tr("调货"), tr("变化（箱）"), tr("原因"), "Codice Fornitore", tr("在途箱数"),
                                                "NO.", "Qtà Ordine", "ULT. ARRIVO", "QTA ULT. ARR.", "ULT. VENDITA",
-                                               "Immagine"]),
+                                               "Immagine", tr("标记")]),
                                         numeric_cols=[_col(k) for k in list(range(6, 18)) + [19, 20, 21, 32, 34, 37, 38, 39, 41]
                                                       + _EXTRA])
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed |
@@ -901,7 +910,7 @@ class DetailWindow(ToolWindow):
         self._zoom = 1.0
         for c, wd in enumerate(_perm((130, 104, 84, 76, 132, 270, 56, 50, 50, 50, 50, 62, 56, 62, 62, 66, 76, 72, 46, 46, 56, 56,
                                       56, 56, 54, 54, 54, 54, 54, 54, 70, 76, 80, 160, 110, 380, 96, 56,
-                                      46, 60, 88, 66, 88, THUMB0 + 10))):
+                                      46, 60, 88, 66, 88, THUMB0 + 10, 76))):
             hdr = self.table.horizontalHeaderItem(c)
             need = hh.word_width(hdr.text() if hdr else "")       # 最长的一个词放得下就行，其余的分行
             self.table.setColumnWidth(c, max(wd, need))
@@ -922,6 +931,10 @@ class DetailWindow(ToolWindow):
         self.table.cellDoubleClicked.connect(self._edit_transfer)     # 双击「调货」：选调出门店、填件数
         self.table.cellDoubleClicked.connect(self._open_transit)      # 双击「在途箱数」：看是哪几张单、标到货
         self.table.cellDoubleClicked.connect(self._open_card)         # 双击商品编号 / 条码 / 名称：商品详情
+        self.table.extra_menu = self._mark_menu                       # 右键格子：标颜色（在复制前面）
+        self.table.horizontalHeaderItem(_col(MARK_K)).setToolTip(
+            tr("颜色标记：点表头按颜色排序，右键表头按颜色筛选；鼠标停在格子上看是谁标的、备注"))
+        LM.prune(self.page.cfg)
         self.table.horizontalHeaderItem(TRANSFER_COL).setText(tr("调货") + " ✎")
         self.table.horizontalHeaderItem(CHANGE_COL).setToolTip(tr("订货箱数 − 建议箱数，括号里是为什么变：调货 / 手动改"))
         self.table.horizontalHeaderItem(REASON_COL).setToolTip(tr("系统为什么这么建议：库存够卖几天、订货周期里大约卖多少"))
@@ -1275,6 +1288,8 @@ class DetailWindow(ToolWindow):
             saved.insert(saved.index(11) + 1 if 11 in saved else len(saved), TRANSIT_K)
         if isinstance(saved, list) and saved and IMG_K not in saved:       # 2026-12-01 新加的「图片」：插在 NO. 后面（和订单文件一样）
             saved.insert(saved.index(NO_K) + 1 if NO_K in saved else 0, IMG_K)
+        if isinstance(saved, list) and saved and MARK_K not in saved:      # 2026-12-10 新加的「标记」：放最前面
+            saved.insert(0, MARK_K)
         if not cfg.get("detail_img_col_v1"):          # 2026-12-01 图片挪到自己一列：条码列以前加宽放图，宽度不要了
             (cfg.get("detail_widths") or {}).pop("4", None)
             cfg["detail_img_col_v1"] = True
@@ -1809,6 +1824,7 @@ class DetailWindow(ToolWindow):
         self._set_origin(None, render=False)     # 明细还是旧的：先不画详情栏
 
         self.detail = []
+        self._mark_painted = set()
         import reorder_service as _R
         self._m24, self._m24_state, self._m24_keys = {}, {}, _R.month_keys(24)     # 重新配货：每月销量重新读
         self._m24_token += 1
@@ -1906,10 +1922,10 @@ class DetailWindow(ToolWindow):
             f"{x['target']:.0f}" if x and isinstance(x.get("target"), (int, float)) else ""] +
             self._extra_texts(x, sug_c, d) + ["", self._transfer_text(sc, it, sid), "",
                                               "；".join(self._reason_lines(sc, it, sid)), it.get("sup_code") or "",
-                                              self._transit_text(it, sid)] + self._file_texts(it, x))
+                                              self._transit_text(it, sid)] + self._file_texts(it, x) + [""])
         keys = _perm(self._sort_keys(i, x, sug_c) + self._extra_keys(x, sug_c, d) +
                      [0.0, self._transfer_key(sc, it, sid), 0.0, vals[REASON_COL].lower(),
-                      str(it.get("sup_code") or ""), self._transit_boxes(it, sid)] + self._file_keys(it, x))
+                      str(it.get("sup_code") or ""), self._transit_boxes(it, sid)] + self._file_keys(it, x) + [99])
         num_cols, nf = self._num_cols, self._num_font
         ro = Qt.ItemIsSelectable | Qt.ItemIsEnabled
         for c in range(len(vals)):
@@ -1942,6 +1958,7 @@ class DetailWindow(ToolWindow):
             self._style_oldrec(i, i)
         self._style_transfer(i, i)
         self._style_route(i, i)
+        self._style_mark(i, i)
 
     # ---------- 在途（已经订了、还没到货）----------
     def _transit_of(self, it, sid):
@@ -2638,6 +2655,130 @@ class DetailWindow(ToolWindow):
             n = sum(dlg.adds.values())
             self.flash(tr("已加入 {0} 箱（标成手动改过，可以「恢复建议值」）", n))
 
+    # ---------- 颜色标记（line_marks）----------
+    def _mark_key(self, i):
+        sc, it, sid = self.detail[i]
+        return LM.key(sc["name"], sid, S.item_code(it) or f"row{it['row']}")
+
+    def _mark(self, i):
+        return LM.get(self.page.cfg, self._mark_key(i))
+
+    def _style_mark(self, i, r):
+        """「标记」列的文字 + 标了颜色的格子画上颜色（画在别的底色上面，见 erp_widgets.MARK_ROLE）"""
+        t = self.table
+        e = self._mark(i)
+        painted = self.__dict__.setdefault("_mark_painted", set())
+        if not e and i not in painted:
+            return                                  # 没标过（填表时「标记」格本来就是空的）
+        if e:
+            painted.add(i)
+        else:
+            painted.discard(i)
+        mc = _col(MARK_K)
+        for c in range(t.columnCount()):
+            cell = t.item(r, c)
+            if cell is None:
+                continue
+            if e and LM.covers(e, _ORDER[c]):
+                col = QColor(*LM.RGB[e["c"]])
+                col.setAlpha(48)
+                cell.setData(MARK_ROLE, col)
+            elif cell.data(MARK_ROLE) is not None:
+                cell.setData(MARK_ROLE, None)
+        cell = t.item(r, mc)
+        if cell is None:
+            return
+        cell.setText(f"● {tr(LM.NAMES[e['c']])}" if e else "")
+        cell.setData(KEY_ROLE, LM.sort_key(e))
+        cell.setToolTip(LM.tip(e))
+        if e:
+            cell.setForeground(QColor(*LM.RGB[e["c"]]))
+        else:
+            cell.setData(Qt.ForegroundRole, None)
+        f = cell.font()
+        f.setBold(bool(e))
+        cell.setFont(f)
+
+    @staticmethod
+    def _swatch(rgb):
+        from PySide6.QtGui import QPixmap, QIcon
+        pm = QPixmap(14, 14)
+        pm.fill(QColor(*rgb))
+        return QIcon(pm)
+
+    def _mark_rows(self, idx=None):
+        """要标的行（表格行号）：选中的；右键的那一行没选中就只标它"""
+        rows = self._target_rows()
+        if idx is not None and idx.isValid() and idx.row() not in rows:
+            rows = [idx.row()]
+        return [r for r in rows if self.table.item(r, 0) is not None]
+
+    def _color_menu(self, menu, rows, fields):
+        for k, name, rgb in LM.COLORS:
+            a = menu.addAction(self._swatch(rgb), tr(name))
+            a.triggered.connect(lambda _=False, k=k: self.set_marks(rows, k, fields))
+
+    def _mark_menu(self, menu, idx):
+        """右键格子：给这一格 / 整行标颜色、清除颜色（CopyHelper 的表格菜单调它）"""
+        if not self.detail or self._loading or not idx.isValid():
+            return False
+        rows = self._mark_rows(idx)
+        if not rows:
+            return False
+        n = len(rows)
+        field = _ORDER[idx.column()]
+        self._color_menu(menu.addMenu(tr("给这一格标颜色") if n == 1 else tr("给选中的 {0} 行的这一列标颜色", n)), rows, [field])
+        self._color_menu(menu.addMenu(tr("整行标颜色") if n == 1 else tr("选中的 {0} 行整行标颜色", n)), rows, None)
+        a = menu.addAction(tr("清除颜色"))
+        a.setEnabled(any(self._mark(self.table.item(r, 0).data(DI_ROLE)) for r in rows))
+        a.triggered.connect(lambda: self.clear_marks(rows))
+        return True
+
+    def _mark_button_menu(self, btn):
+        if not self.detail or self._loading:
+            self.flash(tr("还在载入，稍等一下"))
+            return
+        rows = self._mark_rows()
+        if not rows:
+            self.flash(tr("先选中要标颜色的行"))
+            return
+        m = QMenu(self)
+        self._color_menu(m, rows, None)
+        m.addSeparator()
+        a = m.addAction(tr("清除颜色"))
+        a.triggered.connect(lambda: self.clear_marks(rows))
+        m.exec(btn.mapToGlobal(btn.rect().bottomLeft()))
+
+    def set_marks(self, rows, color, fields=None, note=None, by=None):
+        by = by or self.page.settings.get("user_name") or ""
+        for r in rows:
+            i = self.table.item(r, 0).data(DI_ROLE)
+            LM.put(self.page.cfg, self._mark_key(i), color, fields, note, by)
+        save_settings(self.page.settings)
+        self.refresh_marks()
+        self.flash(tr("已标{0}：{1} 行", tr(LM.NAMES[LM.color_key(color)]), len(rows)))
+
+    def clear_marks(self, rows):
+        n = 0
+        for r in rows:
+            i = self.table.item(r, 0).data(DI_ROLE)
+            n += LM.clear(self.page.cfg, self._mark_key(i)) is not None
+        save_settings(self.page.settings)
+        self.refresh_marks()
+        self.flash(tr("已清除颜色：{0} 行", n))
+
+    def refresh_marks(self):
+        """颜色标记变了（人手标的、AI 标的）→ 重画「标记」列和格子颜色"""
+        if not self.detail or self._loading:
+            return
+        m = self.page.cfg.get(LM.CFG) or {}
+        painted = self.__dict__.setdefault("_mark_painted", set())
+        for i in range(len(self.detail)):
+            if i in painted or (m and self._mark_key(i) in m):
+                self._style_mark(i, self.pos[i])
+        if self.f_view.currentData() == "marked":
+            self._filter()
+
     def refresh_rows(self):
         """主窗口那边改了数（比如恢复建议值）→ 刷新显示"""
         if self._view == "sheet" and self.sheet.sc:
@@ -2843,6 +2984,8 @@ class DetailWindow(ToolWindow):
                 hide = not self._many(self._sugg(sc, sid, it["row"]))
             elif not hide and view == "oldrec":
                 hide = not self._oldrec_of(it, sid)
+            elif not hide and view == "marked":
+                hide = not self._mark(i)
             elif not hide and view == "urgent":    # 紧急缺货：库存（含在途）够卖不到 7 天（和起订量检查的红格一样算）
                 hide = not S.is_urgent(calc["demand"].get(sid, {}).get(it.get("db_code") or it["code"]))
             if not hide and text:

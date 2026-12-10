@@ -1293,6 +1293,15 @@ def step_value(cur, which, minimum=0):
     return int(new)
 
 
+MARK_ROLE = Qt.UserRole + 77      # 格子的颜色标记（QColor，半透明；line_marks / 订货明细「标颜色」），画在别的底色上面
+
+
+def paint_mark(p, rect, idx):
+    mk = idx.data(MARK_ROLE)
+    if mk is not None:
+        p.fillRect(rect, mk)
+
+
 class StepperDelegate(QStyledItemDelegate):
     """
     「订货箱数」这种能改的数字格：左边「−」右边「＋」两个小按钮，点一下减 / 加 1（不用双击再打字）；双击照旧可以直接输入。
@@ -1384,6 +1393,7 @@ class StepperDelegate(QStyledItemDelegate):
         if not self._editable(idx) or not self._fits(opt.rect):
             if bg is not None:
                 p.fillRect(opt.rect, bg)
+            paint_mark(p, opt.rect, idx)
             return super().paint(p, opt, idx)
         o = QStyleOptionViewItem(opt)
         self.initStyleOption(o, idx)
@@ -1392,6 +1402,7 @@ class StepperDelegate(QStyledItemDelegate):
         o.text = ""
         if bg is not None:
             p.fillRect(opt.rect, bg)
+        paint_mark(p, opt.rect, idx)
         w = opt.widget
         (w.style() if w else QApplication.style()).drawPrimitive(QStyle.PE_PanelItemViewItem, o, p, w)
 
@@ -1998,6 +2009,13 @@ class CopyHelper(QObject):
         sel = view.selectionModel().selectedIndexes() if view.selectionModel() else []
         rows_sel = _selected_rows(view, sel) if sel else []
         menu = QMenu(view)
+        extra = getattr(view, "extra_menu", None)       # 表格自己的操作（例如订货明细的「标颜色」）放在复制前面
+        if callable(extra):
+            try:
+                if extra(menu, idx):
+                    menu.addSeparator()
+            except Exception:
+                pass
         a_cell = menu.addAction(tr("复制这一格"))
         a_row = menu.addAction(tr("复制这一行"))
         a_sel = menu.addAction(tr("复制选中的 {0} 行", len(rows_sel))) if len(rows_sel) > 1 else None
@@ -3034,7 +3052,7 @@ class TableSortFilter(QObject):
         hh.customContextMenuRequested.connect(lambda p: self.filter_menu(hh.logicalIndexAt(p), hh.mapToGlobal(p)))
         hh.setToolTip(tr("点表头排序；右键点表头按这一列筛选"))
         table.setSortingEnabled(False)
-        self._fitted, self._auto_cols, self._saved_w = False, None, set()
+        self._fitted, self._auto_cols, self._saved_w, self._saved_wd = False, None, set(), {}
         self._chooser, self._reset_layout = None, None
 
     # ---- 列宽 / 列顺序 ----
@@ -3051,6 +3069,11 @@ class TableSortFilter(QObject):
         hh.setStretchLastSection(False)
         for c in self._auto_cols:
             if c in self._saved_w:
+                # 记住的列宽在这里才套上：remember 时这些列还是「按内容」宽度，setColumnWidth 不起作用
+                # （2026-12-10 用户：调货建议拖好的列宽重新打开又没了，「所有的列表都要记住」）
+                wd = (self._saved_wd or {}).get(c)
+                if wd:
+                    t.setColumnWidth(c, wd)
                 continue
             t.resizeColumnToContents(c)
             w = min(max(t.columnWidth(c), 56), self.MAX_AUTO_W)
@@ -3062,7 +3085,10 @@ class TableSortFilter(QObject):
     def remember(self, cfg, key, save, fields=None, default_hidden=(), ver=1):
         """列顺序 / 列宽 / 显示哪些列记在 cfg（fields = 每一列的固定编号，默认 0, 1, 2 …）"""
         fields = list(fields if fields is not None else range(self.t.columnCount()))
-        self._saved_w = {c for c, f in enumerate(fields) if str(f) in (cfg.get(key + "_widths") or {})}
+        sw = cfg.get(key + "_widths") or {}
+        self._saved_wd = {c: int(sw[str(f)]) for c, f in enumerate(fields)
+                          if isinstance(sw.get(str(f)), (int, float)) and sw.get(str(f)) > 20}
+        self._saved_w = set(self._saved_wd)
         reset = remember_columns(self.t, cfg, key, fields, save, ver)
         self._chooser = ColumnChooser(self.t, cfg, key + "_cols", fields, save, default_hidden, ver=ver)
 
@@ -3070,7 +3096,7 @@ class TableSortFilter(QObject):
             reset()
             cfg.pop(key + "_widths", None)
             save()
-            self._saved_w = set()
+            self._saved_w, self._saved_wd = set(), {}
             self._fit()
         self._reset_layout = reset_all
 

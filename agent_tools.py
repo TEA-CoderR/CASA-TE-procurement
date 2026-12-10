@@ -59,7 +59,22 @@ def _store_id(v):
     raise ValueError(f"不认识的门店：{v}")
 
 
+def _live_store(ctx, kind):
+    """连着程序窗口、窗口里这一页算过 → 窗口里的计算（用户屏幕上那一份）；否则 None"""
+    lv = ctx.get("live")
+    if lv is None or not hasattr(lv, "store_calc"):
+        return None
+    try:
+        return lv.store_calc(kind)
+    except Exception:
+        return None
+
+
 def _calc(ctx, kind):
+    # 2026-12-10 用户：AI 改的箱数程序里看不到 → 窗口开着、算过，就一律用窗口里那一份（看的、改的都是用户屏幕上的表）
+    c = _live_store(ctx, kind)
+    if c:
+        return c
     c = (ctx.get("calc") or {}).get(kind)
     if not c:
         raise RuntimeError("还没算过建议箱数，先调用 store_compute")
@@ -98,6 +113,10 @@ def store_list(ctx, args):
 
 def store_compute(ctx, args):
     kind = args["kind"]
+    if _live_store(ctx, kind):
+        out = _summary(ctx, kind)
+        out["说明"] = "用的是程序窗口里已经算好的结果（就是用户屏幕上那张表）；要重算请用户在窗口里点计算"
+        return out
     stores = [_store_id(x) for x in args.get("stores") or []] or None
     calc = C.store_compute(ctx["settings"], kind, _day(args), args.get("suppliers") or None, stores,
                            log=_log(ctx), progress=ctx.get("progress"), cancel=ctx.get("cancel"))
@@ -132,16 +151,102 @@ def store_result(ctx, args):
 def store_lines(ctx, args):
     calc = _calc(ctx, args["kind"])
     rows = C.store_lines(calc, args["supplier"], _store_id(args.get("store")), limit=int(args.get("limit") or 80))
+    import line_marks as LM
+    cfg = ctx["settings"].get(_cfg_key(args["kind"])) or {}
+    sup = C._find_scheda(calc, args["supplier"])["name"]
+
+    def mark(r):
+        e = LM.get(cfg, LM.key(sup, r["store_id"], r["code"] or f"row{r['row']}"))
+        return (LM.NAMES[e["c"]] + (f"：{e['n']}" if e.get("n") else "")) if e else None
     return [{"门店": r["store"], "行": r["row"], "编号": r["code"], "条码": r["ean"], "商品": r["name"],
-             "每箱": r["pack"], "件价": r["price"], "建议箱数": r["sugg"], "现在订": r["boxes"]} for r in rows]
+             "每箱": r["pack"], "件价": r["price"], "建议箱数": r["sugg"], "现在订": r["boxes"], "颜色标记": mark(r)}
+            for r in rows]
+
+
+def _changes(calc, items):
+    """[{supplier, store, row, boxes}] → [(供应商路径, 门店号, 行号, 箱数)]（先全部核对，有一行不对就一行都不改）"""
+    out = []
+    for a in items:
+        sc = C._find_scheda(calc, a["supplier"])
+        b = float(a["boxes"])
+        if not b.is_integer() or b < 0:
+            raise ValueError(f"箱数要是 0 或正整数（{a['supplier']} 第 {a['row']} 行：{a['boxes']}）：小数箱数只能在订货明细里人手填")
+        sid, row = _store_id(a["store"]), int(a["row"])
+        if sid is None:
+            raise ValueError("门店没填")
+        if row not in {it["row"] for it in sc.get("items") or []}:
+            raise ValueError(f"{sc['name']} 没有第 {row} 行")
+        out.append((sc["path"], sid, row, int(b)))
+    return out
+
+
+def _set_many(ctx, kind, items):
+    calc = _calc(ctx, kind)
+    ch = _changes(calc, items)
+    if calc.get("_live"):
+        done = ctx["live"].store_set_boxes(kind, ch)
+        where = "程序窗口里的订货明细已经跟着变了（可以在窗口里撤销）"
+    else:
+        names = {sc["path"]: sc["name"] for sc in calc["schede"]}
+        done = []
+        for path, sid, row, n in ch:
+            old = C.store_set_boxes(calc, names[path], sid, row, n)
+            if old != n:
+                done.append((path, names[path], sid, row, old, n))
+        _hook(ctx, "computed", kind, calc)
+        where = "没连着程序窗口：只改了 AI 这边的计算，生成订单时才写文件"
+    return done, where
+
+
+def _cfg_key(kind):
+    return "store_pdv" if kind == "pdv" else "store_orders"
+
+
+def store_mark_lines(ctx, args):
+    """订货明细标颜色（2026-12-10 用户：有问题、拿不准的标出颜色给我看）：只写本机设置，不改订单"""
+    import line_marks as LM
+    import store_orders as S
+    kind = args["kind"]
+    calc = _calc(ctx, kind)
+    entries = []
+    for a in args.get("marks") or []:
+        sc = C._find_scheda(calc, a["supplier"])
+        sid, row = _store_id(a["store"]), int(a["row"])
+        it = next((x for x in sc.get("items") or [] if x["row"] == row), None)
+        if it is None or sid is None:
+            raise ValueError(f"{sc['name']} 没有第 {row} 行（或门店没填）")
+        color = a.get("color")
+        color = None if str(color or "").strip() in ("", "清除", "none", "clear") else LM.color_key(color)
+        entries.append((LM.key(sc["name"], sid, S.item_code(it) or f"row{row}"), color, a.get("note") or ""))
+    lv = ctx.get("live")
+    if calc.get("_live") and lv is not None and hasattr(lv, "store_marks"):
+        lv.store_marks(kind, entries)
+        where = "程序窗口里的订货明细已经标上了"
+    else:
+        from settings import save_settings
+        cfg = ctx["settings"].setdefault(_cfg_key(kind), {})
+        for k, color, note in entries:
+            if color:
+                LM.put(cfg, k, color, None, note, "Claude")
+            else:
+                LM.clear(cfg, k)
+        save_settings(ctx["settings"])
+        where = "没连着程序窗口：记在设置里，下次打开订货明细看得到"
+    return f"标了 {sum(1 for e in entries if e[1])} 行、清除 {sum(1 for e in entries if not e[1])} 行（{where}）"
 
 
 def store_set_boxes(ctx, args):
-    calc = _calc(ctx, args["kind"])
-    sid = _store_id(args["store"])
-    old = C.store_set_boxes(calc, args["supplier"], sid, int(args["row"]), float(args["boxes"]))
-    _hook(ctx, "computed", args["kind"], calc)
-    return f"已改：{args['supplier']} · 门店 {sid} · 第 {args['row']} 行 {old} → {int(args['boxes'])} 箱（生成订单时才写文件）"
+    done, where = _set_many(ctx, args["kind"], [args])
+    if not done:
+        return "箱数没有变化"
+    _p, name, sid, row, old, n = done[0]
+    return f"已改：{name} · 门店 {sid} · 第 {row} 行 {old:g} → {n} 箱（{where}）"
+
+
+def store_set_boxes_many(ctx, args):
+    done, where = _set_many(ctx, args["kind"], args.get("changes") or [])
+    return {"改了几行": len(done), "说明": where,
+            "明细": [{"供应商": name, "门店": sid, "行": row, "原来": old, "现在": n} for _p, name, sid, row, old, n in done[:200]]}
 
 
 def _alloc_preview(ctx, args):
@@ -171,6 +276,8 @@ def store_generate_text(ctx, args):
 def store_generate(ctx, args):
     kind = args["kind"]
     calc = _calc(ctx, kind)
+    if calc.get("_live"):
+        raise RuntimeError("程序窗口开着：请用户在窗口里点「生成订单」（窗口里的调货、BMS 选择只有窗口知道，AI 这边生成会和屏幕上的不一样）")
     import store_orders as S
     res = C.store_allocate(ctx["settings"], calc, args.get("suppliers") or None, log=_log(ctx),
                            progress=ctx.get("progress"))
@@ -425,10 +532,25 @@ def build_tools():
         Tool("store_supplier_lines", "看一家供应商的订货明细（每家店每个商品：建议箱数、现在订几箱、每箱件数、件价）。",
              obj({"kind": KIND, "supplier": {"type": "string"}, "store": {"type": "string", "description": "只看这家店（可不填）"},
                   "limit": {"type": "integer"}}, ["kind", "supplier"]), store_lines, label="查看订货明细"),
-        Tool("store_set_boxes", "改一行的订货箱数（只改这次计算里的，生成订单时才写文件）。row 是 store_supplier_lines 返回的「行」。",
+        Tool("store_set_boxes", "改一行的订货箱数（程序窗口开着、算过时改的就是窗口里那张订货明细；没连窗口只改 AI 这边的计算，生成订单时才写文件）。row 是 store_supplier_lines 返回的「行」。",
              obj({"kind": KIND, "supplier": {"type": "string"}, "store": {"type": "string"}, "row": {"type": "integer"},
                   "boxes": {"type": "integer", "minimum": 0}}, ["kind", "supplier", "store", "row", "boxes"]),
              store_set_boxes, label="改订货箱数"),
+        Tool("store_set_boxes_many", "一次改好几行的订货箱数（例如把一批过季商品改成 0）。程序窗口开着、算过时改的就是窗口里那张订货明细（用户马上看得到、可以撤销）。"
+             "有一行对不上（供应商 / 行号 / 箱数不对）就一行都不改。",
+             obj({"kind": KIND, "changes": {"type": "array", "items": obj(
+                 {"supplier": {"type": "string"}, "store": {"type": "string"}, "row": {"type": "integer"},
+                  "boxes": {"type": "integer", "minimum": 0}}, ["supplier", "store", "row", "boxes"])}},
+                 ["kind", "changes"]),
+             store_set_boxes_many, label="批量改订货箱数"),
+        Tool("store_mark_lines", "订货明细标颜色（像 Excel 标底色）：有问题、拿不准、要用户看的行标出来，note 写为什么。"
+             "程序窗口开着就直接标在窗口里（用户可以按颜色排序 / 筛选）。只记在本机设置里，不改订单。color 填「清除」去掉颜色。",
+             obj({"kind": KIND, "marks": {"type": "array", "items": obj(
+                 {"supplier": {"type": "string"}, "store": {"type": "string"}, "row": {"type": "integer"},
+                  "color": {"type": "string", "description": "红色 / 橙色 / 黄色 / 绿色 / 蓝色 / 紫色，或「清除」"},
+                  "note": {"type": "string", "description": "备注：为什么标（鼠标停在格子上看得到）"}},
+                 ["supplier", "store", "row", "color"])}}, ["kind", "marks"]),
+             store_mark_lines, label="订货明细标颜色"),
         Tool("store_generate_orders", "生成采购订单（会写文件、登记待登记，程序会先弹窗让用户确认）。suppliers 不填 = 所有订得起来的供应商。",
              obj({"kind": KIND, "suppliers": sup_list}, ["kind"]), store_generate, write=True,
              confirm_text=store_generate_text, label="生成采购订单"),

@@ -1,4 +1,5 @@
 import os
+import time
 import re
 import gc
 import zipfile
@@ -44,6 +45,26 @@ def _safe_quit_excel(excel):
 # 用 Excel 计算公式并保存纯值副本
 # =====================
 _calculated_cache = {}  # 缓存已计算的文件，避免重复打开 Excel
+_CHUNK_CELLS = 20000    # 公式换纯值一次最多这么多格
+
+
+def _values_in_chunks(sheet):
+    """
+    公式换成纯值（Value = Value），一段一段做（2026-12-10 卡顿记录：整页一次换，几十万格的值在 Python 里转一遍，
+    这期间一直占着 Python，界面线程等不到，打开窗口卡 4–6 秒）。每段之间 Python 放手，界面不卡；结果和一次换一样。
+    """
+    used = sheet.UsedRange
+    rows, cols = int(used.Rows.Count), int(used.Columns.Count)
+    if rows * cols <= _CHUNK_CELLS:
+        used.Value = used.Value
+        return
+    top, left = int(used.Row), int(used.Column)
+    step = max(1, _CHUNK_CELLS // max(1, cols))
+    for r0 in range(0, rows, step):
+        r1 = min(rows, r0 + step) - 1
+        rng = sheet.Range(sheet.Cells(top + r0, left), sheet.Cells(top + r1, left + cols - 1))
+        rng.Value = rng.Value
+        time.sleep(0)                                   # 让界面线程轮一下
 
 def calculate_formulas(path):
     """
@@ -83,10 +104,13 @@ def calculate_formulas(path):
         # 遍历所有 sheet，将公式替换为纯值
         for sheet in wb.Sheets:
             try:
-                used = sheet.UsedRange
-                used.Value = used.Value
+                _values_in_chunks(sheet)
             except Exception:
-                pass
+                try:
+                    used = sheet.UsedRange
+                    used.Value = used.Value
+                except Exception:
+                    pass
 
         # 保存为纯值副本
         wb.SaveAs(calc_path, FileFormat=EXCEL_FILE_FORMAT_XLSX)

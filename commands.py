@@ -535,6 +535,20 @@ def portal_apply_receipts(settings, st, receipts, nxt, via="desktop", log=print)
     → {"receipts": 写了几条, "orders": [(单号, 字段, [平台收货])], "skipped": [(平台收货, 原因)], "cursor": 号}
     """
     import portal_sync as PS
+    # 门店在门店端手动加的单（程序里没有）：第一次有收货时在订单跟踪里建这张单（记 portal_ext，下次认得）
+    known = {str(o.get("portal_ext")): oid for oid, o in st.orders.items() if o.get("portal_ext")}
+    receipts = [dict(rc) for rc in receipts or []]
+    made = []
+    for rc in receipts:
+        ext = str(rc.get("extId") or "")
+        if rc.get("manual") and ext and ext not in st.orders:
+            if ext not in known:
+                known[ext] = st.add(PS.manual_order(rc))
+                made.append(known[ext])
+            rc["extId"] = known[ext]
+    if made:
+        audit(st.me, via, "portal_manual_orders", {"orders": made})
+        log(f"门店端：门店手动加的 {len(made)} 张单写进了订单跟踪（备注「门店手动加的单」）")
     ch, skipped = PS.changes_for(st, receipts)
     if ch:
         st.set_many([(oid, f) for oid, f, _ in ch], src="portal")
@@ -569,7 +583,324 @@ def portal_publish_orders(settings, rows, transit, via="desktop", session=None, 
         log("⚠ " + x)
     audit(None, via, "portal_publish_orders", {"orders": len(orders)},
           {"written": res.get("written"), "closed": res.get("closed"), "skipped": len(skipped)})
-    return {"written": res.get("written", 0), "closed": res.get("closed", 0), "skipped": skipped, "sent": True}
+    return {"written": res.get("written", 0), "closed": res.get("closed", 0), "skipped": skipped, "sent": True,
+            "bookings": list(res.get("bookings") or [])}
+
+
+def portal_apply_bookings(st, bookings, via="desktop", now=None, log=print):
+    """
+    门店在门店端 / 扫码枪上给单约的卸货（portal_publish_orders 回来的 bookings）写进订单：和预约平台查到的一样
+    （o["booking"]、约好的日期写进预计到货）。只改有变化的。→ [(单号, 字段)]
+    """
+    import booking_api as BA
+    import order_tracking as OT
+    changes = []
+    for b in bookings or []:
+        oid = b.get("extId")
+        o = st.orders.get(oid)
+        if not o:
+            continue
+        f = BA.changes_from(o, b, now=now)
+        if f:
+            if "booking" in f and not (o.get("booking") or {}).get("by"):
+                f["booking"]["by"] = "门店"
+            changes.append((oid, f))
+    if changes:
+        st.set_many(changes, src="booking")
+        audit(st.me, via, "portal_apply_bookings", {"orders": [oid for oid, _ in changes]})
+        for oid, f in changes:
+            o = st.orders.get(oid) or {}
+            log(f"门店约了卸货：{o.get('supplier') or ''} · {OT.store_label(o)} → {BA.text(f.get('booking') or o.get('booking'))}")
+    return changes
+
+
+def portal_receipt_photo(settings, portal_id, path, via="desktop"):
+    """门店收货拍的 bolla 照片存到 path（JPEG）。平台上没有 → None；有 → path"""
+    import portal_sync as PS
+    data = PS.photo(settings, portal_id)
+    if not data:
+        return None
+    with open(path, "wb") as f:
+        f.write(data)
+    audit(None, via, "portal_receipt_photo", {"receipt": portal_id, "path": path})
+    return path
+
+
+def products_publish(settings, db=None, via="desktop", session=None, log=print):
+    """扫码枪「Scheda prodotto」：全部商品（名称、卖价、特价、各门店库存）发到预约平台（product_publish）。
+    → {"rows", "parts", "removed"}。数据库只读；读不到商品就不发（不会把平台上的清空）"""
+    import product_publish as PP
+    import reorder_service as R
+    own = db is None
+    db = db or R.make_db((settings or {}).get("db") or None)
+    try:
+        rows = PP.read_rows(db, log=log)
+        try:
+            data_date = str(R.sales_latest(db) or "")[:10] or None
+        except Exception:                           # noqa: BLE001  没有日期就不写
+            data_date = None
+        res = PP.push(settings, rows, data_date, session=session)
+    finally:
+        if own:
+            try:
+                db.engine.dispose()
+            except Exception:
+                pass
+    audit(None, via, "products_publish", None, res)
+    log(f"扫码枪商品信息发好了：{res['rows']} 个商品（{res['parts']} 段）")
+    return res
+
+
+# ===================================================================== 门店调货（第 1 期，2026-12-05）
+def transfer_book(settings, me=None):
+    """打开共享的调货单记录（订单跟踪文件夹里的 Trasferimenti (programma)；没设置文件夹抛错）"""
+    import transfer_flow as TF
+    if not TF.folder_of(settings):
+        raise RuntimeError(tr("还没设置订单跟踪文件夹（采购订单跟踪 → 设置），调货单没地方记"))
+    return TF.load(settings, me=me)
+
+
+def transfers_create(settings, book, suggestions, via="desktop", min_sheet=None):
+    """SELL OUT 调货建议 → 每对门店一张草稿（不调出 / 不调入的店去掉、已经在调的商品不再出、一张不到 € 50 不出）。
+    → (新编号, 撤销步骤, 草稿)"""
+    import transfer_flow as TF
+    sheets = TF.from_suggestions(suggestions, settings, book, min_sheet)
+    if not sheets:
+        return [], [], []
+    ids, undo = book.create_many(sheets)
+    audit(book.me, via, "transfers_create", {"sheets": [(s["frm"], s["to"], len(s["lines"])) for s in sheets]},
+          {"ids": ids, "value": round(sum(s["value"] for s in sheets), 2)})
+    return ids, undo, sheets
+
+
+def transfers_read_sheet(settings, path, frm=None, to=None, db=None):
+    """手动调货单：上传的 Excel / CSV → 预览（transfer_import.build：合并同一个商品、配上数据库资料、每行要核对的问题）。
+    数据库只读；连不上照样出预览（全部标「没核对商品资料」）。不改任何东西"""
+    import transfer_import as TI
+    got = TI.read_sheet(path)
+    info, db_error = None, None
+    try:
+        info = transfers_lookup(settings, got["rows"], db=db)
+    except Exception as e:                         # noqa: BLE001  数据库连不上：预览里每行标出来
+        db_error = str(e)
+    out = TI.build(got["rows"], frm, to, info)
+    out.update(file=path, read=len(got["rows"]), has_stores=got["has_stores"], info=info, raw=got["rows"],
+               db_error=db_error)
+    return out
+
+
+def transfers_lookup(settings, rows, db=None):
+    """手动调货单的商品在数据库（只读）里按 EAN / 编号查：名称、大类、供应商、进价、各店库存（transfer_import.lookup）"""
+    import transfer_import as TI
+    own = db is None
+    if own:
+        import reorder_service as R
+        db = R.make_db((settings or {}).get("db") or None)
+    try:
+        return TI.lookup(db, rows)
+    finally:
+        if own:
+            try:
+                db.engine.dispose()
+            except Exception:
+                pass
+
+
+def transfers_manual(settings, book, sheets, note="", approve=True, via="desktop", today=None):
+    """
+    手动调货单（上传的调货单 / 手动加的商品，transfer_import.sheets_of 的结果）→ 每对门店一张。
+    approve=True：直接「待拣货」（同步后调出店扫码枪上看得到）；False：草稿（在调货页再批准）。
+    → (新编号, 撤销步骤)
+    """
+    import transfer_flow as TF
+    sheets = [dict(s, note=(note or "").strip()[:120]) for s in sheets or [] if s.get("lines")]
+    for s in sheets:
+        if int(s["frm"]) == int(s["to"]):
+            raise ValueError("调出、调入是同一家店")
+        for x in s["lines"]:
+            if not 0 < int(x["qty"]) <= TF.MAX_LINE_QTY:
+                raise ValueError(f"{x.get('name') or x.get('code')}：件数 {x['qty']} 不对")
+    if not sheets:
+        return [], []
+    ids, undo = book.create_many(sheets, src="manual")
+    if approve:
+        undo = undo + book.approve_many(ids, today=today)
+    audit(book.me, via, "transfers_manual", {"sheets": [(s["frm"], s["to"], len(s["lines"])) for s in sheets],
+                                             "approve": approve, "note": note},
+          {"ids": ids, "value": round(sum(float(s.get("value") or 0) for s in sheets), 2)})
+    return ids, undo
+
+
+def transfer_settings(settings):
+    """全部调货设置（「调货」页 →「调货设置」）：门店、SELL OUT 调货建议、调货单、订货时的调货（总仓采购 / DETERSIVO）"""
+    import bal_actions as BA
+    import transfer_flow as TF
+    import transfers as TR
+    so = (settings or {}).get("store_orders") or {}
+    return {"no_out": sorted(TF.no_out(settings)), "no_in": sorted(TF.no_in(settings)),
+            "suggest": BA.suggest_params(settings), "rules": TF.rules(settings),
+            "so_transfer": TR.config(so.get("transfer")), "ws_transfer": TR.config(TR.wholesale_raw(settings))}
+
+
+def transfer_settings_apply(settings, values, via="desktop"):
+    """
+    改调货设置（只改 values 里给了的块；不存文件，调用的人存 settings.json）。
+    values = transfer_settings() 那样的字典（可以只给一部分；suggest / rules 里只给要改的键）。→ 改完的全部设置
+    """
+    import bal_actions as BA
+    import transfer_flow as TF
+    import transfers as TR
+    v = dict(values or {})
+    tf = TF.cfg(settings)
+    before = transfer_settings(settings)
+    for k in ("no_out", "no_in"):
+        if k in v:
+            tf[k] = sorted({int(x) for x in v[k] or []})
+    if "suggest" in v:
+        cur = dict(tf.get("suggest") or {})
+        for k, x in (v["suggest"] or {}).items():
+            if k in BA.SUGGEST_KEYS:
+                f = float(x)
+                if f < 0 or (k == "keep_share" and f > 1):
+                    raise ValueError(f"{k} = {x} 不对")
+                cur[k] = f
+        tf["suggest"] = cur
+    if "rules" in v:
+        cur = dict(tf.get("rules") or {})
+        for k, x in (v["rules"] or {}).items():
+            if k in TF.RULE_KEYS:
+                f = float(x)
+                if f < 0:
+                    raise ValueError(f"{k} = {x} 不对")
+                cur[k] = f if k == "min_sheet" else int(f)
+        tf["rules"] = cur
+    if "so_transfer" in v:
+        so = settings.setdefault("store_orders", {})
+        so["transfer"] = dict(TR.config(so.get("transfer")), **(v["so_transfer"] or {}))
+    if "ws_transfer" in v:
+        settings["wholesale_transfer"] = dict(TR.config(TR.wholesale_raw(settings)), **(v["ws_transfer"] or {}))
+    TF.configure(settings)
+    after = transfer_settings(settings)
+    if not via.endswith("preview"):                  # MCP 先在副本上试的不记
+        audit(None, via, "transfer_settings", {k: after[k] for k in after if after[k] != before[k]})
+    return after
+
+
+def transfers_edit(book, tid, lines, note=None, via="desktop"):
+    undo = book.edit(tid, lines, note)
+    audit(book.me, via, "transfers_edit", {"id": tid, "lines": len(lines)})
+    return undo
+
+
+def transfers_approve(book, ids, via="desktop", today=None):
+    """批准（下一次同步发到门店扫码枪）→ 撤销步骤"""
+    undo = book.approve_many(list(ids), today=today)
+    audit(book.me, via, "transfers_approve", {"ids": list(ids)}, {"approved": len(undo)})
+    return undo
+
+
+def transfers_cancel(book, ids, why="", via="desktop"):
+    undo = book.cancel_many(list(ids), why=why)
+    audit(book.me, via, "transfers_cancel", {"ids": list(ids), "why": why}, {"cancelled": len(undo)})
+    return undo
+
+
+def transfers_close(book, ids, why="", via="desktop"):
+    """关单（接受差异 / 已经处理好了）。没走完的单门店那边一起关掉（下一次同步）"""
+    undo = book.close_many(list(ids), why=why)
+    audit(book.me, via, "transfers_close", {"ids": list(ids), "why": why}, {"closed": len(undo)})
+    return undo
+
+
+def transfers_undo(book, steps, via="desktop"):
+    book.undo(steps)
+    audit(book.me, via, "transfers_undo", {"steps": [list(x[:3]) for x in steps or []]})
+
+
+def transfers_sync(settings, book, db=None, via="desktop", session=None, log=print, publish=True, today=None):
+    """
+    和门店扫码枪同步一次：① 取回门店的拣货 / 收货（平台事件，取到哪记在 settings["transfer_flow"]["cursor"]，
+    调用的人负责存设置）② 数据库里认 DDT（db 给了才认；查不了只记日志）③ 四个数都对上的自动关单
+    ④ 批准了的单整份发到平台（publish）。→ {"events", "ddt": [(编号, DDT)], "closed": [编号], "sent", "ddt_error"}
+    """
+    import transfer_flow as TF
+    c = TF.cfg(settings)
+    book.reload()
+    events, nxt = TF.pull(settings, c.get("cursor") or 0, session=session)
+    n = book.apply_events(events)
+    c["cursor"] = int(nxt or 0)
+    out = {"events": n, "ddt": [], "closed": [], "sent": None, "ddt_error": None}
+    if db is not None:
+        try:
+            out["ddt"] = TF.match_ddt(book, db, today=today, log=log)
+        except Exception as e:
+            out["ddt_error"] = str(e)
+            log(tr("⚠ 调货单的 DDT 这次没认（数据库查不了）：{0}", R.db_error_text(e)))
+    out["closed"] = TF.auto_close(book)
+    if publish:
+        info = None
+        if db is not None:                       # 分类名字 + DDT 清单要的商家编号 / 编码 / 库存（查不了照样发）
+            try:
+                info = TF.ddt_info(db, book)
+            except Exception as e:               # noqa: BLE001
+                log(tr("⚠ 调货单的分类名字 / DDT 清单资料这次没查到（照样发）：{0}", R.db_error_text(e)))
+        out["sent"] = TF.push(settings, book, c["cursor"], session=session, info=info)
+    audit(book.me, via, "transfers_sync", {"cursor": c["cursor"]},
+          {"events": n, "ddt": out["ddt"], "closed": out["closed"], "sent": out["sent"]})
+    return out
+
+
+def transfers_from_order(settings, moves, label="", via="desktop", log=print, today=None, sync=True, session=None):
+    """
+    订货时算出来的门店间调货（生成订单 / DETERSIVO 开始比价，和导出的调货单 Excel 同一份）→ 调货单，直接「待拣货」
+    （用户 2026-12-08：订货审核时看过了，不用再批；同一天同两家店合成一张）。sync = 记好以后马上和门店同步一次
+    （发到扫码枪）。做不成只记日志、返回 error，不挡生成订单（Excel 调货单照样有）。
+    → {"created", "merged", "skipped", "undo", "sent", "error"}
+    """
+    import transfer_flow as TF
+    out = {"created": [], "merged": [], "skipped": [], "undo": [], "sent": None, "error": None}
+    sheets = TF.from_order(moves)
+    if not sheets:
+        return out
+    if (settings or {}).get("_dry_run"):
+        log(tr("[演练] 订货时的调货不写进门店调货（{0} 张）", len(sheets)))
+        return out
+    try:
+        book = transfer_book(settings)
+        res = TF.add_order(book, sheets, label=label, today=today)
+    except Exception as e:                      # noqa: BLE001  没设置订单跟踪文件夹 / 文件夹打不开
+        out["error"] = str(e)
+        log(tr("⚠ 订货时的调货没写进「门店调货」（只有 Excel 调货单）：{0}", e))
+        return out
+    out.update(res)
+    audit(book.me, via, "transfers_from_order", {"label": label, "sheets": [(s["frm"], s["to"], len(s["lines"])) for s in sheets]},
+          {"created": res["created"], "merged": res["merged"], "skipped": len(res["skipped"])})
+    if res["created"] or res["merged"]:
+        log(tr("✔ 门店调货：新开 {0} 张、并进 {1} 张（待拣货，门店扫码枪上看得到）", len(res["created"]), len(res["merged"])))
+    for frm, to, name in res["skipped"][:10]:
+        log(tr("⚠ 调货 {0} → {1}「{2}」今天已经在调（门店拣过了），这次没再出", TF.store_name(frm), TF.store_name(to), name))
+    import booking_api as BA
+    if sync and (res["created"] or res["merged"]) and BA.ready(settings):
+        try:
+            out["sent"] = transfers_sync(settings, book, via=via, session=session, log=log)["sent"]
+        except Exception as e:                  # noqa: BLE001  平台没更新 / 连不上：下次「和门店同步」再发
+            log(tr("⚠ 调货单这次没发到门店扫码枪（下次「和门店同步」再发）：{0}", e))
+    return out
+
+
+def transfers_export_ddt(settings, book, tid, path, db=None, via="desktop"):
+    """导出 ERP 能导入的调货 Excel（格式照 ERP 导出的 1323361.xlsx）。数据库查不了也照导，商家编号用 SELL OUT 带来的"""
+    import transfer_flow as TF
+    t = book.trs[tid]
+    prods, stock = {}, {}
+    if db is not None:
+        try:
+            prods, stock = TF.ddt_extra(db, t)
+        except Exception:
+            pass
+    TF.export_ddt(t, path, prods, stock)
+    audit(book.me, via, "transfers_export_ddt", {"id": tid, "path": path})
+    return path
 
 
 # ===================================================================== 邮件（第 1 阶段：只读摸底）
@@ -1911,6 +2242,9 @@ def store_allocate(settings, calc, suppliers=None, log=print, progress=None, act
     colli = {p: v for p, v in copy.deepcopy(calc["_ui"]["colli"]).items() if p in keep}
     edited = {k for k in calc.get("_edited") or set() if k[0] in keep}
     res = S.allocate(sub, colli, su["fill"], out_root, log=log, edited=edited, progress=progress)
+    mv = S.generated_transfers(sub, res)          # 订货时的调货 → 门店调货（待拣货）
+    if mv:
+        res["transfer_flow"] = transfers_from_order(settings, mv, S.transfer_label(mv), via=via, log=log)
     try:
         res["tracked"] = OT.register_store_orders(settings, res["written"], source=su["source"], log=log)
     except Exception as e:

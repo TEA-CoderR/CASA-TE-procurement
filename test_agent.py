@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """采购助手（agent / agent_tools）和不开窗口的总仓 / 门店采购命令（commands.store_*）"""
+import pytest
 import os
 
 import commands as C
@@ -203,3 +204,77 @@ def test_provider_choice_url_key_and_model(monkeypatch):
 def test_agent_settings_not_synced_company_wide():
     import company_sync
     assert "agent" in company_sync.SKIP_TOP
+
+
+def test_store_tools_use_the_open_window(tmp_path, monkeypatch):
+    """2026-12-10 用户：AI 改的箱数程序里看不到 → 窗口开着、算过，工具看的 / 改的都是窗口里那张表"""
+    import types
+    import mcp_bridge as MB
+    settings, _ = _pdv_setup(tmp_path, monkeypatch)
+    calc = C.store_compute(settings, "pdv", "周一", db=object(), log=lambda m: None)
+    ui = calc.pop("_ui")
+    sc = calc["schede"][0]
+    row = sc["items"][0]["row"]
+
+    class Detail:
+        def __init__(self):
+            self.undo, self.shown = [], 0
+
+        def _index_of(self, path, sid, r):
+            return 7
+
+        def _push_undo(self, olds):
+            self.undo.append(olds)
+
+        def refresh_rows(self):
+            self.shown += 1
+
+        def _update_status(self):
+            pass
+
+        def flash(self, t):
+            pass
+
+    class Page:
+        TITLE = "门店采购"
+
+        def __init__(self):
+            self.calc, self.colli, self.edited = calc, ui["colli"], set()
+            self.detail_win = Detail()
+            self.changed = []
+
+        def set_qty(self, sc, sid, r, n, refresh=True):
+            lines = self.colli.setdefault(sc["path"], {}).setdefault(sid, {})
+            lines[r] = n
+            self.edited.add((sc["path"], sid, r))
+
+        def lines_changed(self, path=None):
+            self.changed.append(path)
+
+    page = Page()
+    logs = []
+    win = types.SimpleNamespace(store_pdv=page, store_orders=None, log=logs.append, show_toast=lambda t: None)
+    live = MB.Live(win, lambda fn, wait=True, **k: fn())
+    ctx = {"settings": settings, "log": lambda m: None, "live": live}
+    tools = {t.name: t for t in AT.build_tools()}
+    computed = []
+    monkeypatch.setattr(C, "store_compute", lambda *a, **k: computed.append(1))
+    out = tools["store_compute"].run(ctx, {"kind": "pdv", "day": "周一"})
+    assert not computed and "窗口" in out["说明"]                       # 不另算一份
+    before = page.colli[sc["path"]][1][row]
+    got = tools["store_set_boxes_many"].run(ctx, {"kind": "pdv", "changes": [
+        {"supplier": "PROVA", "store": "FOIANO", "row": row, "boxes": 0}]})
+    assert got["改了几行"] == 1 and "窗口" in got["说明"]
+    assert page.colli[sc["path"]][1][row] == 0 and (sc["path"], 1, row) in page.edited     # 改的是窗口里的
+    assert page.changed == [sc["path"]] and page.detail_win.undo == [[(7, before)]] and page.detail_win.shown == 1
+    assert any("[AI]" in x for x in logs)
+    lines = tools["store_supplier_lines"].run(ctx, {"kind": "pdv", "supplier": "PROVA", "store": "FOIANO"})
+    assert all(x["现在订"] == 0 for x in lines if x["行"] == row)
+    # 有一行不对：一行都不改
+    with pytest.raises(ValueError):
+        tools["store_set_boxes_many"].run(ctx, {"kind": "pdv", "changes": [
+            {"supplier": "PROVA", "store": "MARLIA", "row": row, "boxes": 3},
+            {"supplier": "PROVA", "store": "MARLIA", "row": 99999, "boxes": 0}]})
+    assert page.colli[sc["path"]].get(2, {}).get(row, 0) != 3
+    with pytest.raises(RuntimeError):                                      # 窗口开着：生成订单在窗口里点
+        tools["store_generate_orders"].run(ctx, {"kind": "pdv"})

@@ -387,12 +387,18 @@ class StatusDelegate(QStyledItemDelegate):
         return QSize(opt.fontMetrics.horizontalAdvance(idx.data() or "") + 40, sz.height())
 
 
+_MARK_ROLE = Qt.UserRole + 77      # = erp_widgets.MARK_ROLE
+
+
 class _BgDelegate(QStyledItemDelegate):
     """样式表里的 QTableWidget::item 会盖住单元格自己的底色，这里先把底色画上"""
     def paint(self, p, opt, idx):
         bg = idx.data(Qt.BackgroundRole)
         if bg is not None:
             p.fillRect(opt.rect, bg)
+        mk = idx.data(_MARK_ROLE)
+        if mk is not None:                         # 颜色标记（订货明细「标颜色」）
+            p.fillRect(opt.rect, mk)
         if opt.state & QStyle.State_HasFocus:      # 表格可以点进去（为了 Ctrl+C 复制），但不画虚线焦点框
             from PySide6.QtWidgets import QStyleOptionViewItem
             opt = QStyleOptionViewItem(opt)
@@ -2967,7 +2973,9 @@ def _preload_libs():
     在后台先读进来（2026-11-04 提速），用到时不用再等
     """
     import importlib
-    for name in ("openpyxl", "service", "matcher", "pandas", "mail_client"):
+    # 2026-12-10 卡顿记录：第一次点「门店设置」「调货建议」「新建调货单」时现读 sellout / service 等，停 0.8–1.5 秒
+    for name in ("openpyxl", "service", "matcher", "pandas", "mail_client", "sellout", "bal_actions",
+                 "bal_actions_dialog", "transfer_import", "product_images", "perf_monitor"):
         try:
             importlib.import_module(name)
         except Exception:
@@ -3015,6 +3023,7 @@ class MainWindow(QMainWindow):
         (tr("采购管理"), [("store_orders", tr("LUCAS定制采购")), ("order", tr("DETERSIVO采购")),
                         ("tracking", tr("采购订单跟踪")), ("grid_db", tr("DETERSIVO 商品目录"))]),
         (tr("销售分析"), [("volantino", tr("促销分析")), ("sellout", tr("SELL OUT 分析"))]),
+        (tr("门店调货"), [("transfers", tr("门店调货"))]),
         (tr("分货管理"), [("distribution", tr("BMS 分货")), ("import", tr("导入 / 导出"))]),
         (tr("系统"), [("settings", tr("系统设置")), ("log", tr("运行日志"))]),
     ]
@@ -3042,6 +3051,8 @@ class MainWindow(QMainWindow):
             ("tracking", tr("订单"), "truck", ["tracking"]),
             ("grid", tr("Griglia"), "griglia", ["grid_db", "grid_req", "grid_hist", "griglia", "grid_sup"]),
             ("analysis", tr("分析"), "result", ["sellout", "volantino"]),
+            # 2026-12-08 用户：调货单独一个入口，放在分析下面、数据上面（手动调货单、SELL OUT / 订货来的调货单都在这里）
+            ("transfers", tr("调货"), "transfer", ["transfers"]),
             ("data", tr("数据"), "db", ["distribution", "import"]),     # 2026-12-02 BMS 分货（原「分货数据处理」），用户要放在数据入口
             ("settings", tr("设置"), "rules", ["settings", "log"])]
     # 2026-11-16 用户：点图标栏弹出的小菜单只放这一级的页面——比价结果 / 历史记录 / 起订规则 / 缺货找替代是 DETERSIVO采购
@@ -3131,6 +3142,8 @@ class MainWindow(QMainWindow):
         self.volantino = VolantinoPage(self, settings, _UI)
         from sellout_page import SelloutPage
         self.sellout = SelloutPage(self, settings, _UI)
+        from transfer_page import TransferPage
+        self.transfers = TransferPage(self, settings, _UI)
         builders = {
             "distribution": lambda: (self._make_distribution().build(), True),
             "import": lambda: (self._make_import().build(), True),
@@ -3150,6 +3163,7 @@ class MainWindow(QMainWindow):
             "tracking": lambda: (self.tracking.build(), False),
             "volantino": lambda: (self.volantino.build(), False),
             "sellout": lambda: (self.sellout.build(), False),
+            "transfers": lambda: (self.transfers.build(), False),
             "settings": lambda: (self.settings_page.build(), True),
             "log": lambda: (self._page_log(), True),
         }
@@ -3350,6 +3364,12 @@ class MainWindow(QMainWindow):
                 stores, ctx = SC.cached_store_data(settings, rows, quotes, log=log, with_ctx=True)
                 SC.publish_if_changed(settings, dict(meta, advice=ctx) if ctx else meta, rows, me, log=log, stores=stores)
                 self._scanner_pub_day = now.date()
+                try:                                 # 首页扫码的「Scheda prodotto」：全部商品 + 各门店库存
+                    import commands as CMD
+                    CMD.products_publish(settings, log=log)
+                except Exception as e:               # noqa: BLE001  明天再发；扫码枪离线时照样有 DETERSIVI 的数
+                    import reorder_service as R
+                    log(tr("⚠ 扫码枪商品信息没发成功：{0}", R.db_error_text(e)))
             except Exception as e:
                 import reorder_service as R
                 log(tr("⚠ 扫码枪目录自动发布没成功：{0}", R.db_error_text(e)))
@@ -4085,6 +4105,8 @@ class MainWindow(QMainWindow):
         self._paint_rail()
         if key == "home" and hasattr(self, "dashboard"):
             self.dashboard.refresh()
+        if key == "transfers" and hasattr(self, "transfers"):
+            self.transfers.shown()
         if key == "order" and hasattr(self, "price_mail"):
             self.price_mail.maybe_check(self.ws_root())      # 后台看邮件里有没有新报价（30 分钟最多一次）
 
@@ -4093,7 +4115,7 @@ class MainWindow(QMainWindow):
                 "settings": "settings_page", "order": "order_check", "distribution": "distribution",
                 "import": "import_page", "griglia": "griglia_page", "grid_db": "grid_db", "grid_sup": "grid_sup", "grid_req": "grid_req",
                 "grid_hist": "grid_hist", "tracking": "tracking",
-                "volantino": "volantino", "sellout": "sellout"}
+                "volantino": "volantino", "sellout": "sellout", "transfers": "transfers"}
 
     def apply_theme(self, qss=True):
         """

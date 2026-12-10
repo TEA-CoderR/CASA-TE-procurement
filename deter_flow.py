@@ -331,6 +331,9 @@ def write_batch(settings, rows, meta, root, price_dir, lists=(), log=print):
             SO.export_transfers(moves, os.path.join(day_dir, f"调货单_全部门店_{tag}.xlsx"))
         except Exception as e:
             problems.append(tr("调货单没写上：{0}", e))
+        import commands as C                           # 订货时的调货 → 门店调货（待拣货；演练模式 _dry_run 不写）
+        C.transfers_from_order(settings, [dict(m, supplier=m.get("supplier") or "DETERSIVO") for m in moves],
+                               "DETERSIVO · " + f"{datetime.now().day}/{datetime.now().month}", via="mcp", log=log)
     for sid in meta["stores"]:
         if sid not in folders:
             continue

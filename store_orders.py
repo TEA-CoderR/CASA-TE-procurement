@@ -17,7 +17,7 @@ import re
 import json
 import math
 import zipfile
-from datetime import datetime
+from datetime import date, datetime
 
 STORE_SHEETS = {1: "FOIANO", 2: "MARLIA", 3: "S.FILIPPO", 4: "S.MARCO", 5: "S.CONCORDIO"}
 BMS = "BMS"
@@ -1069,6 +1069,8 @@ def slow_restock(d, pack):
     """没货（库存 ≤ 0、没有在途）、近一年卖过、建议 0 箱，但一箱按一年平均销量够卖 ≤ SLOW_BOX_DAYS 天 → 补 1 箱。
     返回一箱够卖几天；不用补 → None"""
     if not d or float(d.get("inv_raw", d.get("inv")) or 0) > 0 or float(d.get("transit") or 0) > 0:
+        return None
+    if "【过季】" in str(d.get("decision") or ""):   # 2026-12-10 用户：过季的季节货不补（夏季货 12 月没货是正常的）
         return None
     rate = float(d.get("long_daily") or 0)
     if rate <= 0:
@@ -3011,6 +3013,24 @@ def compute(db, schede_paths, stores, days_list, reorder_cycle, log=print, use_s
     progress(2, "done", "", "", 100.0)
     return {"schede": schede, "demand": demand, "base": base, "missing": missing, "errors": errors,
             "stores": list(stores), "days": list(days_list), "transit": transit, "base_sugg": base_sugg}
+
+
+def generated_transfers(calc, res):
+    """这次真的生成了订单的供应商的调货（只生成一部分供应商时，别的供应商的调货不算：它们的箱数还没少订）"""
+    paths = {sc["path"] for _d, sc, _p in (res or {}).get("results") or []}
+    return [t for t in (calc or {}).get("transfers") or [] if t.get("path") in paths]
+
+
+def transfer_label(moves, today=None):
+    """调货单上写的来源：「订货 · MELONI、SAPI · 8/12」"""
+    today = today or date.today()
+    sups = []
+    for t in moves or []:
+        n = str(t.get("supplier") or "").strip()
+        if n and n not in sups:
+            sups.append(n)
+    s = "、".join(sups[:3]) + ("…" if len(sups) > 3 else "")
+    return "订货" + (" · " + s if s else "") + f" · {today.day}/{today.month}"
 
 
 def allocate(calc, colli, fill, out_root, log=print, date_tag=None, edited=None, only=None, progress=None, modes=None,
