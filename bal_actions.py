@@ -332,13 +332,56 @@ FILL_DAYS = 30        # 调入的店补到够卖 30 天
 MIN_VALUE = 10.0      # 一行调货的货值（件数 × 进价）不到 € 10 不值得调（和门店配货的调货设置一样）
 
 
+SEASON = 1            # 季节货单独算（用户 2026-12-10 选「季节货单独规则」：圣诞货以前一条建议都没有）
+
+
 # 设置里能改的（「调货」页 →「调货设置」→ 调货建议，存 settings["transfer_flow"]["suggest"]，全公司统一，2026-12-10）
-SUGGEST_KEYS = ("donor_days", "keep_days", "keep_share", "keep_min", "need_days", "fill_days", "min_value")
+SUGGEST_KEYS = ("donor_days", "keep_days", "keep_share", "keep_min", "need_days", "fill_days", "min_value", "season")
 
 
 def suggest_defaults():
     return {"donor_days": DONOR_DAYS, "keep_days": KEEP_DAYS, "keep_share": KEEP_SHARE, "keep_min": KEEP_MIN,
-            "need_days": NEED_DAYS, "fill_days": FILL_DAYS, "min_value": MIN_VALUE}
+            "need_days": NEED_DAYS, "fill_days": FILL_DAYS, "min_value": MIN_VALUE, "season": SEASON}
+
+
+# ---- 季节货（圣诞等）：采销平衡里是「季节货 · 不评判」，不会是压货的店，按以前的规则永远没有调货建议。
+# 改成：季节货不看采销平衡，每家店都可以调出（门店设置里不调出 / 不调入的照样去掉）；天数按「到季末还剩几天」算：
+# 调出店留够卖到季末的量（而且至少留库存的 keep_share、keep_min 件，不搬空），调入店补到够卖到季末；季末一过（或还没到季节）不调。
+def _easter(y):
+    a, b, c = y % 19, y // 100, y % 100
+    d, e = b // 4, b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = c // 4, c % 4
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    mo = (h + l - 7 * m + 114) // 31
+    return date(y, mo, (h + l - 7 * m + 114) % 31 + 1)
+
+
+def _windows(y):
+    """[(关键词, 季节开始, 季末)]：季末 = 节日前一天 / 当天（之后不再调）"""
+    ea = _easter(y)
+    return [(("NATAL", "CHRISTMAS", "XMAS", "PRESEP"), date(y, 10, 15), date(y, 12, 24)),
+            (("BEFANA",), date(y - 1, 11, 15), date(y, 1, 6)),
+            (("BEFANA",), date(y, 11, 15), date(y + 1, 1, 6)),
+            (("HALLOWEEN",), date(y, 9, 15), date(y, 10, 31)),
+            (("PASQUA",), ea - timedelta(days=50), ea),
+            (("CARNEVAL",), ea - timedelta(days=87), ea - timedelta(days=47))]
+
+
+def season_end(texts, today=None):
+    """商品名 / 供应商 / 分类里有季节词（sellout.SEASON_WORDS）而且今天在这个季节里 → 季末日期；不是季节货 / 不在季节里 → None"""
+    t = " ".join(str(x or "") for x in texts).upper()
+    today = today or date.today()
+    ends = [e for words, s, e in _windows(today.year) if s <= today <= e and any(w in t for w in words)]
+    return min(ends) if ends else None
+
+
+def is_season_item(r):
+    import sellout as SO
+    return SO.is_season(r.get("name"), r.get("sup_name"), r.get("cat_name"), r.get("mid"), r.get("small"))
 
 
 def suggest_params(settings=None):
@@ -361,20 +404,29 @@ def _cover(stock, daily):
     return max(0.0, stock) / daily
 
 
-def transfer_suggestions(rows, days, stores, donors=None, warehouse=0, params=None):
+def transfer_suggestions(rows, days, stores, donors=None, warehouse=0, params=None, today=None):
     """
     rows = SELL OUT 商品行（每行 per[门店] = {stock, sq, pq, pv, cost, sv}，库存是现在的）；days = 这段时间几天；
     stores = 参与的门店（仓库不算）；donors = {(门店, 供应商)}：只从这些「压货」的店 × 供应商调出（None = 都可以）。
     返回 [{code, ean, name, sup, sup_name, frm, to, qty, value, price, frm_stock, frm_days, to_stock, to_days, to_daily, dept}]，
-    货值大的在前。一个商品先给最缺的店，从多出来最多的店调；同一家调出店调给几家店时，留够自己的那份不重复算
+    货值大的在前。一个商品先给最缺的店，从多出来最多的店调；同一家调出店调给几家店时，留够自己的那份不重复算。
+    季节货（params["season"] 开着）：不看 donors，天数按到季末还剩几天（行里 season_end = 季末日期，别的行是 None）
     """
     days = max(1, int(days or 1))
     P = dict(suggest_defaults(), **(params or {}))
     donor_days, keep_days, keep_share, keep_min = P["donor_days"], P["keep_days"], P["keep_share"], P["keep_min"]
     need_days, fill_days, min_value = P["need_days"], P["fill_days"], P["min_value"]
     shops = [s for s in stores if s != warehouse]
+    today = today or date.today()
     out = []
     for r in rows:
+        r_donor_days, r_keep_days, r_need_days, r_fill_days, s_end = donor_days, keep_days, need_days, fill_days, None
+        if P.get("season") and is_season_item(r):
+            s_end = season_end((r.get("name"), r.get("sup_name"), r.get("cat_name"), r.get("mid"), r.get("small")), today)
+            if s_end is None:
+                continue                      # 季节过了（或还没到）：不调
+            left = max(1, (s_end - today).days + 1)
+            r_donor_days = r_keep_days = r_need_days = r_fill_days = left
         per = r.get("per") or {}
         price = None
         pq, pv = r.get("pq") or 0.0, r.get("pv") or 0.0
@@ -394,11 +446,11 @@ def transfer_suggestions(rows, days, stores, donors=None, warehouse=0, params=No
         # 多出来的（调出）
         spare = {}
         for s, (stock, daily) in info.items():
-            if donors is not None and (s, r.get("sup")) not in donors:
+            if s_end is None and donors is not None and (s, r.get("sup")) not in donors:
                 continue
-            if stock <= 0 or _cover(stock, daily) < donor_days:
+            if stock <= 0 or _cover(stock, daily) < r_donor_days:
                 continue
-            n = math.floor(stock - max(daily * keep_days, stock * keep_share, keep_min))
+            n = math.floor(stock - max(daily * r_keep_days, stock * keep_share, keep_min))
             if n >= 1:
                 spare[s] = n
         if not spare:
@@ -406,12 +458,12 @@ def transfer_suggestions(rows, days, stores, donors=None, warehouse=0, params=No
         # 缺的（调入）：最缺的先
         needs = []
         for s, (stock, daily) in info.items():
-            if s in spare or daily * need_days < 1 - 1e-9:
+            if s in spare or daily * r_need_days < 1 - 1e-9:
                 continue
             cov = _cover(stock, daily)
-            if cov >= need_days:
+            if cov >= r_need_days:
                 continue
-            want = math.ceil(daily * fill_days - max(0.0, stock))
+            want = math.ceil(daily * r_fill_days - max(0.0, stock))
             if want >= 1:
                 needs.append((cov, s, want))
         needs.sort()
@@ -428,7 +480,7 @@ def transfer_suggestions(rows, days, stores, donors=None, warehouse=0, params=No
             out.append({"code": r.get("code"), "ean": r.get("ean"), "name": r.get("name"), "sup": r.get("sup"),
                         "sup_name": r.get("sup_name"), "frm": frm, "to": s, "qty": q, "price": price,
                         "value": q * price, "frm_stock": fs, "frm_days": _cover(fs, fd), "to_stock": ts,
-                        "to_days": cov, "to_daily": td,
+                        "to_days": cov, "to_daily": td, "season_end": s_end,
                         "dept": " · ".join(x for x in (r.get("cat_name"), r.get("mid")) if x)})   # 扫码枪按部门排拣货顺序
     out.sort(key=lambda x: -x["value"])
     return out

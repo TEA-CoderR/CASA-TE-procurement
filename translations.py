@@ -6575,5 +6575,9 @@ TRANSLATIONS = {
     '拣好这么多天还没在 ITO 开 DDT：标红': ('Picked this many days and no DDT made in ITO yet: red', 'Preparato da questi giorni e DDT non ancora fatto in ITO: rosso'),
     '没收货标红': ('Not received: red after', 'Non ricevuto: rosso dopo'),
     '开了 DDT 这么多天调入店还没收货：标红': ('DDT made this many days ago and not received yet: red', 'DDT fatto da questi giorni e non ancora ricevuto: rosso'),
+    '季节货（圣诞等）不看压货：每家店都能调出，天数都按到季末还剩几天算（圣诞货算到 24/12），季末一过不再调。': ('Seasonal goods (Christmas etc.) ignore overstock: every store can send, and all days count to the end of the season (Christmas goods to 24/12); no transfers after the season ends.', 'Merce stagionale (Natale ecc.) senza guardare il sovrastock: ogni negozio può cedere, i giorni contano fino a fine stagione (Natale fino al 24/12); finita la stagione non si trasferisce più.'),
+    '季节货 · 按到季末（{0}）算': ('Seasonal goods · counted to season end ({0})', 'Merce stagionale · calcolata fino a fine stagione ({0})'),
+    '按到季末算': ('Count to season end', 'Calcola fino a fine stagione'),
+    '圣诞、复活节等季节货：不看采销平衡，每家店都能调出；调出店留够卖到季末的量（也照上面至少留库存、至少留几件），调入店补到够卖到季末；季末一过不再调（圣诞货算到 24/12）': ('Christmas, Easter and other seasonal goods: purchase/sales balance is ignored and every store can send; the sending store keeps enough to sell until season end (and the minimum stock above), the receiving store is filled up to season end; no transfers after the season (Christmas goods until 24/12)', 'Merce stagionale (Natale, Pasqua ecc.): non si guarda l\'equilibrio acquisti/vendite e ogni negozio può cedere; il negozio che cede tiene quanto basta fino a fine stagione (e la scorta minima sopra), quello che riceve viene rifornito fino a fine stagione; finita la stagione non si trasferisce (Natale fino al 24/12)'),
     # ==== B 新加的翻译写在这一行上面 ====
 }

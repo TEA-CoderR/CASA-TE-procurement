@@ -434,7 +434,9 @@ class TransferSuggestDialog(QDialog):
                "一行货值不到 € {4:g} 不调。销量按这次 SELL OUT 的时间段算，库存是现在的。\n"
                "「生成调货单」：表格里显示的行每对门店一张草稿（不调出 / 不调入的门店去掉，一张不到 € {7} 不出），在「门店调货」里审批后发到门店扫码枪。",
                f"{P['donor_days']:g}", f"{P['need_days']:g}", f"{P['keep_days']:g}", f"{P['fill_days']:g}",
-               P["min_value"], round(P["keep_share"] * 100), P["keep_min"], f"{TF.rules(settings)['min_sheet']:g}"))
+               P["min_value"], round(P["keep_share"] * 100), P["keep_min"], f"{TF.rules(settings)['min_sheet']:g}") +
+               ("\n" + tr("季节货（圣诞等）不看压货：每家店都能调出，天数都按到季末还剩几天算（圣诞货算到 24/12），季末一过不再调。")
+                if P.get("season") else ""))
         tot = sum(x["value"] for x in self.ts)
         sub = QLabel(tr("{0} 行 · {1:,.0f} 件 · 货值 €{2:,.0f}", len(self.ts), sum(x["qty"] for x in self.ts), tot) +
                      (" · " + note if note else ""))
@@ -501,7 +503,9 @@ class TransferSuggestDialog(QDialog):
 
     def _fill(self, i, k):
         self.ui.table_set_row(self.table, k, [self._text(i, c) for c in range(len(self.COLS))])
-        self.table.item(k, 5).setToolTip(self.ts[i]["name"] or "")
+        x = self.ts[i]
+        se = x.get("season_end")
+        self.table.item(k, 5).setToolTip((x["name"] or "") + ("\n" + tr("季节货 · 按到季末（{0}）算", f"{se:%d/%m}") if se else ""))
         if self.ts[i]["to_days"] < 3:
             self.table.item(k, 11).setForeground(QColor(T("err")))
 

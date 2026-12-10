@@ -614,6 +614,8 @@ class TransferSettingsDialog(QDialog):
                    "fill_days": num(P["fill_days"], 1, 365, suffix=tr(" 天")),
                    "min_value": num(P["min_value"], 0, 100000, 2)}
         self.sg["min_value"].setPrefix("€ ")
+        self.season_box = QCheckBox(tr("按到季末算"))
+        self.season_box.setChecked(bool(P.get("season")))
         _form_rows(g, [
             (tr("调出店够卖至少"), self.sg["donor_days"], tr("调出店这个商品够卖这么多天以上才调出（这段时间一件没卖、还有库存的也算）")),
             (tr("调出店留够销量"), self.sg["keep_days"], tr("调出店自己留够这么多天的销量，多的才调")),
@@ -622,6 +624,8 @@ class TransferSettingsDialog(QDialog):
             (tr("调入店够卖不到"), self.sg["need_days"], tr("调入店这个商品够卖不到这么多天才补（而且这些天里卖得掉 1 件）")),
             (tr("调入店补到够卖"), self.sg["fill_days"], tr("补到够卖这么多天")),
             (tr("一行至少"), self.sg["min_value"], tr("一行调货的货值（件数 × 进价）太少不值得拣货")),
+            (tr("季节货"), self.season_box, tr("圣诞、复活节等季节货：不看采销平衡，每家店都能调出；调出店留够卖到季末的量（也照上面至少留库存、至少留几件），"
+                                              "调入店补到够卖到季末；季末一过不再调（圣诞货算到 24/12）")),
         ])
         v.addLayout(g)
         v.addStretch()
@@ -687,6 +691,7 @@ class TransferSettingsDialog(QDialog):
         so = self.settings.get("store_orders") or {}
         sug = {k: float(b.value()) for k, b in self.sg.items()}
         sug["keep_share"] = round(sug["keep_share"] / 100.0, 4)
+        sug["season"] = 1.0 if self.season_box.isChecked() else 0.0
         rl = {k: float(b.value()) if k == "min_sheet" else int(b.value()) for k, b in self.rl.items()}
         return {"no_out": sorted(s for s, (a, _b) in self.boxes.items() if not a.isChecked()),
                 "no_in": sorted(s for s, (_a, b) in self.boxes.items() if not b.isChecked()),

@@ -167,7 +167,8 @@ def _build_rows(ctx, rows, frm, to):
 SETTING_NAMES = {
     "no_out": "不调出的门店", "no_in": "不调入的门店",
     "suggest": "SELL OUT 调货建议（donor_days 调出店够卖至少几天 / keep_days 调出店留几天销量 / keep_share 至少留库存的比例 0–1 / "
-               "keep_min 至少留几件 / need_days 调入店够卖不到几天才补 / fill_days 补到几天 / min_value 一行至少 €）",
+               "keep_min 至少留几件 / need_days 调入店够卖不到几天才补 / fill_days 补到几天 / min_value 一行至少 € / "
+               "season 1 = 季节货（圣诞等）不看压货、天数按到季末算，0 = 和别的货一样）",
     "rules": "调货单（min_sheet 一张至少 € / due_days 批准后几天拣好 / late_pick 没拣几天标红 / late_ddt 没开 DDT 几天标红 / "
              "late_recv 没收货几天标红）",
     "so_transfer": "总仓采购订货时的调货（enabled、mode waste/all、waste_ratio、keep_cycles、item_min_value、min_value、exclude_stores）",
