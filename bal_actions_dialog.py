@@ -423,12 +423,20 @@ class TransferSuggestDialog(QDialog):
     # 双击一行打开商品详情（和订货明细一样）
     COLS = ["调出门店", "调入门店", "供应商", "Cod.Art.", "EAN", "品名", "件数", "货值 €",
             "调出店销量", "调出店库存", "调出店够卖（天）", "调出店调后够卖（天）",
-            "调入店销量", "调入店库存", "调入店够卖（天）", "调入店调后够卖（天）", "调货原因"]
-    NUM = tuple(range(6, 16))
+            "调入店销量", "调入店库存", "调入店够卖（天）", "调入店调后够卖（天）", "调货原因",
+            # 2026-12-10 用户「再加点有价值的信息，我可以选择放进去列表」：下面这些默认不显示，「显示的列」里勾
+            "件价 €", "部门", "调出店每天卖", "调入店每天卖", "调出店进货", "调入店进货", "调出店销售率", "调入店销售率",
+            "调出店销售额 €", "调入店销售额 €", "调出店调后库存", "调入店调后库存", "各店合计库存", "各店合计销量", "季末"]
+    NUM = tuple(range(6, 16)) + tuple(range(17, 31))
     KEYS = {6: "qty", 7: "value", 8: "frm_sold", 9: "frm_stock", 10: "frm_days", 11: "frm_after",
-            12: "to_sold", 13: "to_stock", 14: "to_days", 15: "to_after"}
+            12: "to_sold", 13: "to_stock", 14: "to_days", 15: "to_after",
+            17: "price", 19: "frm_daily", 20: "to_daily", 21: "frm_pq", 22: "to_pq", 23: "frm_rate", 24: "to_rate",
+            25: "frm_sv", 26: "to_sv", 27: "frm_left", 28: "to_left", 29: "all_stock", 30: "all_sold"}
     FIELDS = ["frm", "to", "sup", "code", "ean", "name", "qty", "value", "frm_sold", "frm_stock", "frm_days", "frm_after",
-              "to_sold", "to_stock", "to_days", "to_after", "why"]
+              "to_sold", "to_stock", "to_days", "to_after", "why",
+              "price", "dept", "frm_daily", "to_daily", "frm_pq", "to_pq", "frm_rate", "to_rate", "frm_sv", "to_sv",
+              "frm_left", "to_left", "all_stock", "all_sold", "season_end"]
+    HIDDEN = ("ean",) + tuple(FIELDS[17:])
 
     def __init__(self, parent, ui, rows, settings, note="", period=""):
         super().__init__(parent)
@@ -462,7 +470,17 @@ class TransferSuggestDialog(QDialog):
                 11: tr("调出店调走以后还够卖几天"),
                 14: tr("调入店现在的库存够卖几天（0 = 没货了）"),
                 15: tr("调入店收到以后够卖几天"),
-                16: tr("为什么建议这一行：压货的店多出来的货，或者季节货按到季末算")}
+                16: tr("为什么建议这一行：压货的店多出来的货，或者季节货按到季末算"),
+                17: tr("一件的进价（货值 = 件数 × 件价）"),
+                18: tr("商品的部门（门店拣货按部门排）"),
+                19: tr("调出店这段时间平均每天卖几件"), 20: tr("调入店这段时间平均每天卖几件"),
+                21: tr("调出店这段时间进了几件"), 22: tr("调入店这段时间进了几件"),
+                23: tr("调出店销售率 = 这段时间卖了几件 ÷ 进了几件（低 = 进多了卖不动）"),
+                24: tr("调入店销售率 = 这段时间卖了几件 ÷ 进了几件（高 = 进的都卖掉了）"),
+                25: tr("调出店这段时间的销售额"), 26: tr("调入店这段时间的销售额"),
+                27: tr("调出店调走以后剩几件"), 28: tr("调入店收到以后有几件"),
+                29: tr("这次看的所有门店现在的库存加起来"), 30: tr("这次看的所有门店这段时间卖的加起来"),
+                31: tr("季节货的季末（之后不再调）")}
         for c, t in tips.items():
             h = self.table.horizontalHeaderItem(c)
             if h is not None:
@@ -473,7 +491,7 @@ class TransferSuggestDialog(QDialog):
         self.ctl = TableSortFilter(self.table, lambda: len(self.ts), self._text, self._fill, key=self._key,
                                    numeric=self.NUM)
         self.cfg = TF.cfg(settings)
-        self.ctl.remember(self.cfg, "suggest_table", self._save, self.FIELDS, default_hidden=("ean",))
+        self.ctl.remember(self.cfg, "suggest_table", self._save, self.FIELDS, default_hidden=self.HIDDEN, ver=2)
         self.table.doubleClicked.connect(lambda ix: self.open_item(ix.row()))
         self.table.setToolTip(tr("双击一行打开商品详情"))
         bar.addWidget(ColumnFilterBox(self.ctl, 0, tr("调出门店")))
@@ -534,7 +552,20 @@ class TransferSuggestDialog(QDialog):
                 x["name"] or "", f"{x['qty']:,}", f"{x['value']:,.2f}",
                 self._num(x.get("frm_sold")), f"{x['frm_stock']:,.0f}", self._days(x["frm_days"]), self._days(x.get("frm_after")),
                 self._num(x.get("to_sold")), f"{x['to_stock']:,.0f}", self._days(x["to_days"]), self._days(x.get("to_after")),
-                self.why(x)][c]
+                self.why(x), f"{x.get('price') or 0:,.2f}", x.get("dept") or "",
+                self._dec(x.get("frm_daily")), self._dec(x.get("to_daily")),
+                self._num(x.get("frm_pq")), self._num(x.get("to_pq")), self._pct(x.get("frm_rate")), self._pct(x.get("to_rate")),
+                self._num(x.get("frm_sv")), self._num(x.get("to_sv")), self._num(x.get("frm_left")), self._num(x.get("to_left")),
+                self._num(x.get("all_stock")), self._num(x.get("all_sold")),
+                f"{x['season_end']:%d/%m/%Y}" if x.get("season_end") else ""][c]
+
+    @staticmethod
+    def _dec(v):
+        return "—" if v is None else f"{v:,.2f}"
+
+    @staticmethod
+    def _pct(v):
+        return "—" if v is None else f"{v * 100:,.0f}%"
 
     def _key(self, i, c):
         x = self.ts[i]

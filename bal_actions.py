@@ -404,6 +404,21 @@ def _cover(stock, daily):
     return max(0.0, stock) / daily
 
 
+def _pq(per, s):
+    return float((per.get(s) or {}).get("pq") or 0.0)
+
+
+def _sv(per, s):
+    return float((per.get(s) or {}).get("sv") or 0.0)
+
+
+def _rate(per, s):
+    """销售率 = 这段时间卖了几件 ÷ 进了几件（没进货 = None）"""
+    x = per.get(s) or {}
+    pq = float(x.get("pq") or 0.0)
+    return float(x.get("sq") or 0.0) / pq if pq > 0 else None
+
+
 def transfer_suggestions(rows, days, stores, donors=None, warehouse=0, params=None, today=None):
     """
     rows = SELL OUT 商品行（每行 per[门店] = {stock, sq, pq, pv, cost, sv}，库存是现在的）；days = 这段时间几天；
@@ -486,6 +501,11 @@ def transfer_suggestions(rows, days, stores, donors=None, warehouse=0, params=No
                         # 看得出为什么调（用户 2026-12-10「要能判断调出门店和调入门店的销售数据」）：这段时间卖了几件、调完够卖几天
                         "days": days, "frm_daily": fd, "frm_sold": fd * days, "to_sold": td * days,
                         "frm_after": _cover(rem[frm], fd), "to_after": _cover(ts + q, td),
+                        # 表格里可以选显示的（默认不显示）：两边的进货、销售额、销售率（卖了 / 进了）、调后库存，各店合计
+                        "frm_left": rem[frm], "to_left": ts + q,
+                        "frm_pq": _pq(per, frm), "to_pq": _pq(per, s), "frm_sv": _sv(per, frm), "to_sv": _sv(per, s),
+                        "frm_rate": _rate(per, frm), "to_rate": _rate(per, s),
+                        "all_stock": sum(v[0] for v in info.values()), "all_sold": sum(v[1] for v in info.values()) * days,
                         "dept": " · ".join(x for x in (r.get("cat_name"), r.get("mid")) if x)})   # 扫码枪按部门排拣货顺序
     out.sort(key=lambda x: -x["value"])
     return out

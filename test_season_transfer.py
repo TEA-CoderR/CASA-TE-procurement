@@ -77,8 +77,10 @@ def test_suggest_dialog_columns_and_double_click(monkeypatch, tmp_path):
     dlg = D.TransferSuggestDialog(None, U, rows, {"show_images": False})
     assert dlg.table.columnCount() == len(D.TransferSuggestDialog.COLS)
     assert dlg.table.isColumnHidden(4) and not dlg.table.isColumnHidden(0)      # EAN 默认不显示
+    assert all(dlg.table.isColumnHidden(c) for c in range(17, len(dlg.COLS)))    # 加的信息列默认不显示，自己勾
     texts = [dlg._text(0, c) for c in range(len(dlg.COLS))]
     assert texts[8] == "18" and texts[12] == "90" and "24/12" in texts[16]
+    assert texts[17] == "5.00" and texts[19] == "0.20" and texts[29] == "6" and texts[31] == "24/12/2026"
     dlg.open_item(0)
     assert seen and seen[0]["code"] == "1"
     dlg.deleteLater()
