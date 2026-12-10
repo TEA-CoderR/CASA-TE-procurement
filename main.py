@@ -387,12 +387,18 @@ class StatusDelegate(QStyledItemDelegate):
         return QSize(opt.fontMetrics.horizontalAdvance(idx.data() or "") + 40, sz.height())
 
 
+_MARK_ROLE = Qt.UserRole + 77      # = erp_widgets.MARK_ROLE
+
+
 class _BgDelegate(QStyledItemDelegate):
     """样式表里的 QTableWidget::item 会盖住单元格自己的底色，这里先把底色画上"""
     def paint(self, p, opt, idx):
         bg = idx.data(Qt.BackgroundRole)
         if bg is not None:
             p.fillRect(opt.rect, bg)
+        mk = idx.data(_MARK_ROLE)
+        if mk is not None:                         # 颜色标记（订货明细「标颜色」）
+            p.fillRect(opt.rect, mk)
         if opt.state & QStyle.State_HasFocus:      # 表格可以点进去（为了 Ctrl+C 复制），但不画虚线焦点框
             from PySide6.QtWidgets import QStyleOptionViewItem
             opt = QStyleOptionViewItem(opt)

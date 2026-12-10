@@ -39,7 +39,7 @@ def test_big_boxes_flags_amount_and_pieces_pasted_as_boxes():
 def test_image_column_first_and_keeps_saved_order():
     import store_detail_window as SW
     assert SW._ORDER.index(SW.IMG_K) == SW._ORDER.index(SW.NO_K) + 1     # 和订单文件一样：NO. 后面就是图片
-    assert len(set(SW._ORDER)) == len(SW._ORDER) == SW.IMG_K + 1
+    assert len(set(SW._ORDER)) == len(SW._ORDER) == SW.MARK_K + 1
 
 
 def test_wrap_header_grows_when_column_narrow():

@@ -306,6 +306,31 @@ class Live:
             return done
         return self.ui(go)
 
+    def store_marks(self, kind, entries):
+        """（界面线程）标颜色 / 清除：entries = [(行键, 颜色或 None, 备注)]；订货明细窗口跟着重画"""
+        def go():
+            import line_marks as LM
+            from settings import save_settings
+            p = self.store_page(kind)
+            if p is None:
+                raise RuntimeError("窗口里没有这一页")
+            for k, color, note in entries:
+                if color:
+                    LM.put(p.cfg, k, color, None, note, "Claude")
+                else:
+                    LM.clear(p.cfg, k)
+            save_settings(p.settings)
+            dw = getattr(p, "detail_win", None)
+            if dw is not None:
+                try:
+                    dw.refresh_marks()
+                    dw.flash(f"Claude 标了 {len(entries)} 行的颜色")
+                except RuntimeError:
+                    pass
+            self.win.log(f"[AI] 订货明细标颜色 {len(entries)} 行（{p.TITLE}）")
+            return len(entries)
+        return self.ui(go)
+
     def _store_result_folder(self, store):
         """这一批里这家店的比价文件夹（设置里这一批的 → 今天的文件夹）；没有 None"""
         import reorder_service as R

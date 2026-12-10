@@ -66,6 +66,7 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
 - 总仓采购 / 门店采购（2026-12-10 用户：「我程序里面为什么没有看到你的改动」）：窗口开着、这一页算过 → `store_compute` 不另算、直接用窗口那一份，
   `store_result` / `store_supplier_lines` 读窗口里的箱数，`store_set_boxes` / `store_set_boxes_many` 用 `Live.store_set_boxes` 改窗口里的表
   （和人手改一样：标成改过、起订量检查跟着变、订货明细刷新、窗口里可以撤销）；有一行对不上一行都不改。窗口开着时 `store_generate_orders` 不做（请用户在窗口里点生成订单）。测试 test_agent.py。
+- `store_mark_lines`（2026-12-10）：订货明细标颜色（红 / 橙 / 黄 / 绿 / 蓝 / 紫，「清除」去掉）+ 备注；窗口开着直接标在窗口里（`Live.store_marks`），没开记在本机设置 `color_marks`（不同步给同事，60 天自动清）。只改本机设置、不改订单，所以不用两步。`store_supplier_lines` 多一列「颜色标记」。测试 test_line_marks.py。
 
 ## 第 5 期：缺货找替代（2026-12-06 用户：「直接把之前的缺失查找换成这个功能」）
 - `deter_replacements`（只读）：检查结果里要订、几家批发商都没报价的商品 → 这周报价里最相似的（和 Griglia「找替代商品」同一套打分），

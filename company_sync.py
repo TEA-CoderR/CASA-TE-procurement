@@ -24,8 +24,8 @@ SKIP_TOP = {"last_folder", "requests_view", "sync_root", "theme", "ui_dark_v2", 
             "agent",  # 采购助手的服务商 / 模型每台电脑自己选（密钥本来就只在本机，2026-11-13）
             "portal_sync"}  # 门店收货同步：哪台电脑负责、取到第几条收货，每台电脑自己的（2026-12-02）
 # 某一块里面不同步的
-SKIP_IN = {"store_orders": {"folder", "day", "skip", "moq_override", "stores", "last_dir", "detail_view", "detail_list_v1"},
-           "store_pdv": {"detail_view", "detail_list_v1"},
+SKIP_IN = {"store_orders": {"folder", "day", "skip", "moq_override", "stores", "last_dir", "detail_view", "detail_list_v1", "color_marks"},
+           "store_pdv": {"detail_view", "detail_list_v1", "color_marks"},   # 颜色标记每台电脑自己的（2026-12-10）
            "reorder": {"store", "last_dir", "last_file"},
            "distribution": {"folder", "last_dir", "last_file"},
            "import_page": {"folder", "last_dir", "last_file"},

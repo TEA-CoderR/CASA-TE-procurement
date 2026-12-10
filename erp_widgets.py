@@ -1293,6 +1293,15 @@ def step_value(cur, which, minimum=0):
     return int(new)
 
 
+MARK_ROLE = Qt.UserRole + 77      # 格子的颜色标记（QColor，半透明；line_marks / 订货明细「标颜色」），画在别的底色上面
+
+
+def paint_mark(p, rect, idx):
+    mk = idx.data(MARK_ROLE)
+    if mk is not None:
+        p.fillRect(rect, mk)
+
+
 class StepperDelegate(QStyledItemDelegate):
     """
     「订货箱数」这种能改的数字格：左边「−」右边「＋」两个小按钮，点一下减 / 加 1（不用双击再打字）；双击照旧可以直接输入。
@@ -1384,6 +1393,7 @@ class StepperDelegate(QStyledItemDelegate):
         if not self._editable(idx) or not self._fits(opt.rect):
             if bg is not None:
                 p.fillRect(opt.rect, bg)
+            paint_mark(p, opt.rect, idx)
             return super().paint(p, opt, idx)
         o = QStyleOptionViewItem(opt)
         self.initStyleOption(o, idx)
@@ -1392,6 +1402,7 @@ class StepperDelegate(QStyledItemDelegate):
         o.text = ""
         if bg is not None:
             p.fillRect(opt.rect, bg)
+        paint_mark(p, opt.rect, idx)
         w = opt.widget
         (w.style() if w else QApplication.style()).drawPrimitive(QStyle.PE_PanelItemViewItem, o, p, w)
 
@@ -1998,6 +2009,13 @@ class CopyHelper(QObject):
         sel = view.selectionModel().selectedIndexes() if view.selectionModel() else []
         rows_sel = _selected_rows(view, sel) if sel else []
         menu = QMenu(view)
+        extra = getattr(view, "extra_menu", None)       # 表格自己的操作（例如订货明细的「标颜色」）放在复制前面
+        if callable(extra):
+            try:
+                if extra(menu, idx):
+                    menu.addSeparator()
+            except Exception:
+                pass
         a_cell = menu.addAction(tr("复制这一格"))
         a_row = menu.addAction(tr("复制这一行"))
         a_sel = menu.addAction(tr("复制选中的 {0} 行", len(rows_sel))) if len(rows_sel) > 1 else None
