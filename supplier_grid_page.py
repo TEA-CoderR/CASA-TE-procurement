@@ -36,6 +36,8 @@ O_WIDTH = {"NO.": 44, "COD.ART.": 76, "CODICE FORNITORE": 100, "CODICE EAN": 136
            "PZ*COLLI": 80, "COLLI": 56, "QTÀ ORDINE": 90, "PREZZO NETTO": 104, "IMPORTO": 96}
 O_ROW = 48                        # 原表的行高（SCHEDA 是 35 磅 ≈ 47 像素）；图片跟着小一点
 O_IMG = 40
+ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.6, 1.6, 0.1   # 缩放（和 DETERSIVO 商品目录一样）
+FONT0, HEAD0 = 13, 12
 O_NUM = {"NO.", "PZ*COLLI", "COLLI", "QTÀ ORDINE"}
 
 
@@ -90,6 +92,9 @@ class SupplierGridPage:
         self.mode = ((settings or {}).get("supplier_grid_cols") or {}).get("view") or "excel"   # 原表 / 精简
         self.okeys, self.ocols, self._built = [], {}, None
         self.thumbs2 = self.fill1 = None
+        self._zoom = 1.0
+        self._px = FONT0
+        self._fids = []
         self.page = None
         self.thumbs = None
         self.running = False
@@ -217,6 +222,15 @@ class SupplierGridPage:
         self.mode_seg.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.mode_seg.changed.connect(self._set_mode)
         bar.addWidget(self.mode_seg)
+        from PySide6.QtWidgets import QMenu
+        self.b_freeze = QPushButton(tr("冻结列"))
+        self.b_freeze.setObjectName("Chip")
+        self.b_freeze.setCursor(Qt.PointingHandCursor)
+        self.b_freeze.setToolTip(tr("左右滚的时候前面几列不动（和 Excel「冻结窗格」一样）"))
+        self._freeze_menu = QMenu(self.b_freeze)
+        self._freeze_menu.aboutToShow.connect(self._fill_freeze_menu)
+        self.b_freeze.setMenu(self._freeze_menu)
+        bar.addWidget(self.b_freeze)
         right.v.addLayout(bar)
 
         # 改了还没保存：一行提示 + 保存改动 / 放弃改动
@@ -254,6 +268,8 @@ class SupplierGridPage:
                                 last_w=200, cfg=cfg, key="items_fill_user", save=save)
         # 原表的列和「记住列」在第一次读到数据时建（_ensure_cols：每家供应商的表头合起来）
         right.v.addWidget(self.t, 1)
+        right.v.addLayout(self._zoom_bar())
+        self._setup_freeze_zoom()
         body.addWidget(right, 1)
         lay.addLayout(body, 1)
         self.page = w
@@ -518,6 +534,7 @@ class SupplierGridPage:
         self.ctl.remember(cfg, "items2", save, fids, default_hidden=(C_BOX,), ver=1)
         self.ctl._chooser.forced = self._forced
         img = next((N0 + n for n, k in enumerate(keys) if info[k]["img"]), None)
+        self._fids = fids
         if img is not None and self.thumbs is not None and self.thumbs2 is None:
             self.thumbs2 = _add_thumbs(t, self.settings, col=img)
             self.thumbs2.size = min(self.thumbs2.size, O_IMG)
@@ -529,7 +546,175 @@ class SupplierGridPage:
             self.fill1 = FillColumn(t, N0 + keys.index("DESCRIZIONE PRODOTTO"), min_w=260, last_w=96, cfg=cfg,
                                     key="orig_fill_user", save=save)
         self._built = tuple(keys)
+        self.frozen.copy_delegates()
         self._apply_cols()
+
+    # ------------------------------------------------------------------ 冻结列 / 缩放（和 DETERSIVO 商品目录一样）
+    def _zoom_bar(self):
+        from PySide6.QtWidgets import QSlider
+        foot = QHBoxLayout()
+        foot.setSpacing(6)
+        hint = QLabel(tr("Ctrl + 滚轮缩放"))
+        hint.setObjectName("Faint")
+        foot.addStretch()
+        foot.addWidget(hint)
+        b_out, b_in = QPushButton("−"), QPushButton("+")
+        for b in (b_out, b_in):
+            b.setFixedSize(30, 28)
+            b.setStyleSheet("QPushButton { padding: 0; min-height: 0; font-size: 16px; font-weight: 600; }")
+            b.setCursor(Qt.PointingHandCursor)
+        b_out.setToolTip(tr("缩小（Ctrl −）"))
+        b_in.setToolTip(tr("放大（Ctrl +）"))
+        b_out.clicked.connect(lambda: self.zoom_by(-ZOOM_STEP))
+        b_in.clicked.connect(lambda: self.zoom_by(ZOOM_STEP))
+        self.zoom_slider = QSlider(Qt.Horizontal)
+        self.zoom_slider.setRange(int(ZOOM_MIN * 100), int(ZOOM_MAX * 100))
+        self.zoom_slider.setSingleStep(10)
+        self.zoom_slider.setPageStep(10)
+        self.zoom_slider.setFixedWidth(120)
+        self.zoom_slider.setValue(100)
+        self.zoom_slider.valueChanged.connect(lambda v: self.zoom_to(v / 100.0))
+        self.zoom_lbl = QPushButton("100%")
+        self.zoom_lbl.setFixedSize(60, 28)
+        self.zoom_lbl.setStyleSheet("QPushButton { padding: 0; min-height: 0; }")
+        self.zoom_lbl.setCursor(Qt.PointingHandCursor)
+        self.zoom_lbl.setToolTip(tr("点一下回到 100%（Ctrl 0）"))
+        self.zoom_lbl.clicked.connect(lambda: self.zoom_to(1.0))
+        for x in (b_out, self.zoom_slider, b_in, self.zoom_lbl):
+            foot.addWidget(x)
+        return foot
+
+    def _setup_freeze_zoom(self):
+        from PySide6.QtGui import QKeySequence, QShortcut
+        from griglia_catalog_page import FrozenCols, _WheelZoom
+        t = self.t
+        self._keys = QObject(t)                    # FrozenCols 要（DETERSIVO 的粘贴 / 清空，这里不用）
+        t.viewport().installEventFilter(_WheelZoom(self))
+        self.frozen = FrozenCols(self)
+        for seq, fn in ((QKeySequence.ZoomIn, lambda: self.zoom_by(ZOOM_STEP)), ("Ctrl+=", lambda: self.zoom_by(ZOOM_STEP)),
+                        (QKeySequence.ZoomOut, lambda: self.zoom_by(-ZOOM_STEP)), ("Ctrl+0", lambda: self.zoom_to(1.0))):
+            sc = QShortcut(QKeySequence(seq), t)
+            sc.setContext(Qt.WidgetWithChildrenShortcut)
+            sc.activated.connect(fn)
+        self._apply_zoom(float(self._cfg().get("zoom") or 1.0), scale_cols=False, render=False)
+
+    def _cfg(self):
+        return self.settings.setdefault("supplier_grid_cols", {})
+
+    def _save(self):
+        import settings as ST
+        ST.save_settings(self.settings)
+
+    def zoom_by(self, d):
+        self.zoom_to(self._zoom + d)
+
+    def zoom_to(self, z):
+        z = round(max(ZOOM_MIN, min(ZOOM_MAX, z)), 2)
+        if abs(z - self._zoom) < 1e-6:
+            return
+        self._apply_zoom(z)
+        self._cfg()["zoom"] = z
+        self._save()
+
+    def _img_sizes(self):
+        """(原表 Immagine 列的图, 精简商品列的图, 行高)，按现在的缩放"""
+        import product_images as PI
+        z = self._zoom
+        base = getattr(self, "_thumb0", None) or (self.thumbs.size if self.thumbs is not None else 0)
+        self._thumb0 = base
+        if self.mode != "simple":
+            img = max(18, int(round(O_IMG * z)))
+            return img, max(18, int(round(base * z))), max(20, int(round(O_ROW * z)))
+        rowh = int(round((PI.row_height(self.settings) if self.thumbs is not None else 38) * z))
+        return max(18, int(round(O_IMG * z))), max(18, int(round(base * z))), max(20, rowh)
+
+    def _apply_zoom(self, z, scale_cols=True, render=True):
+        """字号、表头、图片、行高按比例；列宽跟着放大缩小（记的是缩放后的宽度，重开程序不会再乘一次）"""
+        t = self.t
+        ratio = z / self._zoom if self._zoom else 1.0
+        self._zoom = z
+        if scale_cols and abs(ratio - 1) > 1e-6:
+            for c in range(t.columnCount()):
+                t.setColumnWidth(c, max(28, int(round(t.columnWidth(c) * ratio))))
+        self._px = max(8, int(round(FONT0 * z)))
+        t.setStyleSheet(f"QTableWidget::item {{ padding: 2px {max(3, int(round(8 * z)))}px; }}")
+        t.horizontalHeader().setStyleSheet(
+            f"QHeaderView::section {{ font-size: {max(8, int(round(HEAD0 * z)))}px; "
+            f"padding: {max(3, int(round(9 * z)))}px {max(3, int(round(8 * z)))}px; }}")
+        self._row_h()
+        pct = int(round(z * 100))
+        self.zoom_lbl.setText(f"{pct}%")
+        self.zoom_slider.blockSignals(True)
+        self.zoom_slider.setValue(pct)
+        self.zoom_slider.blockSignals(False)
+        if render and self.book is not None:
+            self.ctl.render()
+
+    def freeze_fid(self):
+        """冻到哪一列（那一列的编号）；None = 不冻结。默认：原表冻到品名（SCHEDA 冻结的是整张表的列，放不下），精简冻商品"""
+        if not self._fids:
+            return None
+        v = self._cfg().get("freeze_" + self.mode, "default")
+        if v == "default":
+            v = "o:DESCRIZIONE PRODOTTO" if self.mode != "simple" else 0
+        return v if v in self._fids else None
+
+    def set_freeze(self, fid):
+        self._cfg()["freeze_" + self.mode] = fid
+        self._save()
+        self.frozen.later()
+
+    def _freeze_note(self, n):
+        want = self.freeze_fid()
+        if want is None:
+            self.b_freeze.setText(tr("冻结列"))
+            return
+        self.b_freeze.setText(tr("冻结 {0} 列", n) if n else tr("冻结列"))
+        tip = tr("左右滚的时候前面几列不动（和 Excel「冻结窗格」一样）")
+        c = self._fids.index(want)
+        if not n or (self.frozen.fids and self.frozen.fids[-1] != want):
+            tip += "\n" + tr("表格太窄，想冻到「{0}」放不下，只冻了前 {1} 列。收起分类栏 / 详情栏或缩小一点就能多冻几列",
+                              self.t.horizontalHeaderItem(c).text(), n)
+        self.b_freeze.setToolTip(tip)
+
+    def _fill_freeze_menu(self):
+        m = self._freeze_menu
+        m.clear()
+        if not self._fids:
+            return
+        t, hh = self.t, self.t.horizontalHeader()
+        cur = t.currentIndex()
+        if cur.isValid() and not t.isColumnHidden(cur.column()):
+            name = t.horizontalHeaderItem(cur.column()).text()
+            m.addAction(tr("冻结到选中的这一列「{0}」", name),
+                        lambda f=self._fids[cur.column()]: self.set_freeze(f))
+            m.addSeparator()
+        want = self.freeze_fid()
+        n = 0
+        for vis in range(t.columnCount()):
+            c = hh.logicalIndex(vis)
+            if t.isColumnHidden(c):
+                continue
+            a = m.addAction(tr("冻结到「{0}」", t.horizontalHeaderItem(c).text() or "—"),
+                            lambda f=self._fids[c]: self.set_freeze(f))
+            a.setCheckable(True)
+            a.setChecked(self._fids[c] == want)
+            n += 1
+            if n >= 8:
+                break
+        m.addSeparator()
+        m.addAction(tr("不冻结"), lambda: self.set_freeze(None))
+
+    def _double(self, ix, view=None):
+        """冻住的那几列上双击：图片 → 放大看；能改的格子 Qt 自己打开编辑框"""
+        c, k = ix.column(), ix.row()
+        if c != getattr(self, "_img_col", None) or self.thumbs2 is None:
+            return
+        i = self.ctl.row_at(k)
+        if i is None:
+            return
+        import product_images as PI
+        PI.preview(self.win, self.rows[i]["ean"], self.settings)
 
     def _head_w(self, text):
         """表头文字放得下的宽度（表头是粗体，右对齐的数字列表头以前被截掉左边）"""
@@ -539,12 +724,26 @@ class SupplierGridPage:
         return QFontMetrics(f).horizontalAdvance(text or "") + 30
 
     def _row_h(self):
-        """行高：原表照 SCHEDA（矮一点、图小一点），精简照设置里的图片大小"""
-        import product_images as PI
+        """行高：原表照 SCHEDA（矮一点、图小一点），精简照设置里的图片大小；都乘缩放"""
+        img, simg, h = self._img_sizes()
+        if self.thumbs2 is not None:
+            self.thumbs2.size = img
+        if self.thumbs is not None:
+            self.thumbs.size = simg
+        fz = getattr(self, "frozen", None)
+        if fz is not None:
+            for d in fz.thumbs:
+                d.size = img if d.ean_col == getattr(self, "_img_col", None) else simg
+        hh = self.t.horizontalHeader()
+        if hasattr(hh, "set_bands") and hh.bands:
+            hh.set_bands(hh.bands, max(16, int(round(22 * self._zoom))))
+            if fz is not None:
+                fz.v.horizontalHeader().set_bands(hh.bands, hh.band_h)
         vh = self.t.verticalHeader()
-        h = O_ROW if self.mode != "simple" else (PI.row_height(self.settings) if self.thumbs is not None else 38)
         if vh.defaultSectionSize() != h:
             vh.setDefaultSectionSize(h)
+        if fz is not None:
+            fz.later()
 
     def _set_mode(self, m):
         self.mode = m
@@ -592,6 +791,7 @@ class SupplierGridPage:
         for fc in (self.fill0, self.fill1):
             if fc is not None:
                 QTimer.singleShot(0, fc.fit)
+        self.frozen.later()
 
     def _order_like_scheda(self):
         """一家供应商：原表的列照它 SCHEDA 从左到右的顺序摆（CENTURY 那一列空表头夹在中间）。
@@ -760,6 +960,14 @@ class SupplierGridPage:
                     tip += "\n" + tr("{0} · {1} · 生效 {2}", (last["t"] or "")[:16].replace("T", " "), last["who"],
                                       last.get("eff") or "")
                 it.setToolTip(tip)
+        px = self._px
+        if px != FONT0:                                   # 缩放：每一格的字号
+            for c in range(t.columnCount()):
+                it = t.item(k, c)
+                if it is not None:
+                    f = it.font()
+                    f.setPixelSize(px)
+                    it.setFont(f)
         t.blockSignals(b)
 
     # ------------------------------------------------------------------ 操作
