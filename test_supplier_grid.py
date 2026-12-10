@@ -412,3 +412,93 @@ def test_writeback_refuses_when_check_fails(tmp_path):
     except RuntimeError as e:
         assert "核对没通过" in str(e)
     assert _wb_value(path, "FOIANO", "J6") == 1.5
+
+
+# ------------------------------------------------------------------ 原表（12-10：和 SCHEDA 一样的列）
+def _odd_scheda(path):
+    """不标准的两种：Codice Fornitore 后面多一列空表头（CENTURY），后面还有分组的列（JAVYK）；第 4 行写分组"""
+    wb = Workbook()
+    _ana(wb)
+    ws = wb.create_sheet("GRIGLIA ")
+    for _ in range(3):
+        ws.append([])
+    ws.append(["DETTAGLIO ORDINE"] + [None] * 11 + ["PVP", None])
+    ws.append(["NO.", "Immagine", "Cod.Art.", "Codice Fornitore", None, "Codice EAN", "Descrizione Prodotto",
+               "PZ*COLLI", "Colli", "Qtà Ordine", "PREZZO NETTO", "IMPORTO", "PVP CASA & TE", "FOIANO"])
+    ws.append([1, "=DISPIMG(\"ID_1\",1)", "301", "C-1", 1, "8001234567925", "TAPPETO", 6, 2, 12, 1.2345, 14.81, 3.9,
+               "SI"])
+    for c in ("K6", "L6", "M6"):
+        ws[c].number_format = "#,##0.00 €"
+    wb.save(path)
+
+
+def test_original_layout_columns_values_and_text(tmp_path):
+    p = str(tmp_path / "SCHEDA ODD 0101.xlsx")
+    _odd_scheda(p)
+    s = SG.read_scheda(p, "pdv", "周一")
+    cols = s["layout"]["cols"]
+    assert [c["name"] for c in cols][:6] == ["NO.", "Immagine", "Cod.Art.", "Codice Fornitore", "", "Codice EAN"]
+    assert cols[4]["key"] == "#E" and cols[1]["img"] and cols[13]["name"] == "FOIANO"
+    assert [c["group"] for c in cols] == ["DETTAGLIO ORDINE"] * 12 + ["PVP"] * 2
+    assert {c["name"]: c["f"] for c in cols if c["f"]} == {"Cod.Art.": "code", "Codice Fornitore": "sup_code",
+                                                         "Codice EAN": "ean", "Descrizione Prodotto": "desc",
+                                                         "PZ*COLLI": "pack", "PREZZO NETTO": "price"}
+    assert [c["fmt"] for c in cols][10:13] == ["money"] * 3
+    it = s["items"][0]
+    assert it["raw"][0] == 1 and it["raw"][1] is None and it["raw"][4] == 1 and it["raw"][13] == "SI"
+    assert it["raw"][2] is None                                    # 程序认得的字段不重复存
+    b = SG.Book({"suppliers": [s]})
+    it["price"] = 1.3                                              # 程序里改过的：原表显示改后的
+    sh = SG.sheet(b, s["id"])
+    assert sh["heads"][4] == ("E", "", "DETTAGLIO ORDINE") and not sh["std"]
+    assert sh["rows"][0] == ["1", "", "301", "C-1", "1", "8001234567925", "TAPPETO", "6", "2", "12", "1.30 €",
+                             "14.81 €", "3.90 €", "SI"]
+    assert SG.cell_text({"fmt": "money"}, 1.2345) == "1.2345 €" and SG.cell_text({"fmt": "money"}, 1234.5) == "1,234.50 €"
+    assert SG.cell_text({}, 12.0) == "12" and SG.cell_text({}, None) == ""
+
+
+def test_original_layout_old_import_uses_standard_columns(tmp_path):
+    settings, _root = _setup(tmp_path)
+    s = SG.read_scheda(SG.sources(settings)[0][2], "central", "周一")
+    assert [c["name"] for c in s["layout"]["cols"]] == ["NO.", "Immagine", "Cod.Art.", "Codice Fornitore", "Codice EAN",
+                                                        "Descrizione Prodotto", "PZ*COLLI", "Colli", "Qtà Ordine",
+                                                        "PREZZO NETTO", "IMPORTO"]
+    s.pop("layout")                                                # 12-10 以前导入的：没有记原表的列
+    for it in s["items"]:
+        it.pop("raw", None)
+    sh = SG.sheet(SG.Book({"suppliers": [s]}), s["id"])
+    assert sh["std"] and len(sh["heads"]) == 11
+    assert sh["rows"][0] == ["", "", "101", "A-1", "8001234567895", "DETERSIVO 1L", "12", "", "", "1.50 €", ""]
+
+
+def test_original_layout_other_grid_pages_mapped_by_header(tmp_path):
+    """门店采购几页 GRIGLIA（SAIS）：第二页的列顺序不一样也按表头对上"""
+    p = str(tmp_path / "SCHEDA SAIS 0101.xlsx")
+    wb = Workbook()
+    _ana(wb)
+    _grid(wb.create_sheet("GRIGLIA A"), [("401", "S-1", "8001234567932", "SECCHIO", 4, 2.0)])
+    ws = wb.create_sheet("GRIGLIA B")
+    for _ in range(4):
+        ws.append([])
+    ws.append(["NO.", "Immagine", "Cod.Art.", "Codice Fornitore", "Codice EAN", "Descrizione Prodotto", "PZ*COLLI",
+               "Qtà Ordine", "Colli", "PREZZO NETTO", "IMPORTO"])          # Colli / Qtà 换了位置
+    ws.append([7, None, "402", "S-2", "8001234567949", "SCOPA", 6, 30, 5, 1.0, 30])
+    wb.save(p)
+    s = SG.read_scheda(p, "pdv", "周一")
+    b = SG.Book({"suppliers": [s]})
+    rows = SG.sheet(b, s["id"])["rows"]
+    assert rows[1][0] == "7" and rows[1][7] == "5" and rows[1][8] == "30"          # Colli 5、Qtà 30 放回原表的列
+
+
+def test_mcp_supplier_grid_sheet(tmp_path):
+    import mcp_tools as MT
+    settings, _root = _setup(tmp_path)
+    ctx = {"settings": settings}
+    assert "错误" in MT.supplier_grid_sheet(ctx, {})                 # 还没导入
+    SG.import_all(settings)
+    lst = MT.supplier_grid_sheet(ctx, {})["供应商"]
+    assert {x["名字"] for x in lst} == {"ACME", "BETA"}
+    r = MT.supplier_grid_sheet(ctx, {"supplier": "acme", "contains": "sapone"})
+    assert r["供应商"] == "ACME" and r["一共几行"] == 2 and [c["表头"] for c in r["列"]][9] == "PREZZO NETTO"
+    assert r["行"][0][5] == "SAPONE 500ML"
+    assert "supplier_grid_sheet" in {t.name for t in MT.build_tools()}
