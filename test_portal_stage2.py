@@ -139,3 +139,59 @@ def test_mcp_portal_tools(tmp_path, monkeypatch):
     assert [x["单号"] for x in r["约了卸货的在途单"]] == [a] and r["约了卸货的在途单"][0]["谁约的"] == "门店"
     with pytest.raises(RuntimeError):
         MP.portal_receipt_photo({"settings": {}}, {})
+
+
+def test_product_sales_months_per_store(monkeypatch):
+    """每家店近 24 个月月销量：前 12 个 = 去年同月，最后一个 = 本月；没卖的店 / 没卖的商品不发；一段 SALES_CHUNK 个编号"""
+    import pandas as pd
+    import product_publish as PP
+    import reorder_service as R
+    asked = []
+
+    def fake(sql, db, params):
+        sid = int(sql.split("vendite_list_")[1].split()[0])
+        asked.append((sid, len(params) - 1, params[-1]))
+        data = {1: [(4401, 2026, 12, 3), (4401, 2025, 12, 5), (4401, 2024, 12, 9), (77, 2026, 1, 2.5)],
+                2: [(4401, 2026, 11, -0.0), (88, 2026, 12, 0)]}.get(sid, [])
+        return pd.DataFrame([{"c": c, "y": y, "m": m, "q": q} for c, y, m, q in data if c in params[:-1]], columns=["c", "y", "m", "q"])
+    monkeypatch.setattr(R, "read_sql_retry", fake)
+    monkeypatch.setattr(PP, "SALES_CHUNK", 2)
+    sales, month = PP.read_sales(None, ["4401", "77", "88", "x"], today=TODAY, log=lambda *_: None)
+    assert month == "2026-12"
+    a = sales["4401"]["1"]
+    assert len(a) == 24 and a[-1] == 3 and a[11] == 5 and sum(a) == 8      # 2024-12 不在 24 个月里
+    assert sales["77"]["1"][12] == 2.5                                       # 2026-01 = 第 13 个
+    assert "2" not in sales["4401"] and "88" not in sales                    # 一件没卖：不发
+    assert {s for s, _, _ in asked} == {1, 2, 3, 4, 5} and max(n for _, n, _ in asked) == 2
+    assert asked[0][2] == date(2025, 1, 1)
+    rows = [["1", "4401"], ["2", "99"]]
+    PP.add_sales(rows, sales)
+    assert rows[0][9] == sales["4401"] and rows[1][9] is None and len(rows[1]) == 10
+
+
+def test_product_push_falls_back_without_sales(monkeypatch):
+    """老平台不认销量（VALIDATION）：去掉第 10 项重发，价格库存照发；别的错照样报"""
+    import booking_api as BA
+    import product_publish as PP
+    sent = []
+
+    def call(settings, method, path, body=None, session=None):
+        sent.append(body)
+        if "salesMonth" in body:
+            raise BA.BookingApiError("VALIDATION", "rows.0: too many items")
+        return {"removed": 1}
+    monkeypatch.setattr(BA, "_call", call)
+    row = ["1", "4401", "DASH", "", "", 9.9, None, None, {"1": 2.0}, {"1": [0] * 23 + [3]}]
+    res = PP.push({}, [row], None, sales_month="2026-12", log=lambda *_: None)
+    assert res["sales"] is False and res["removed"] == 1
+    assert len(sent) == 2 and len(sent[1]["rows"][0]) == 9 and "salesMonth" not in sent[1]
+    sent.clear()
+    monkeypatch.setattr(BA, "_call", lambda *a, **k: sent.append(k.get("body") or a[3]) or {"removed": 0})
+    res = PP.push({}, [row], None, sales_month="2026-12", log=lambda *_: None)
+    assert res["sales"] is True and sent[0]["salesMonth"] == "2026-12" and len(sent[0]["rows"][0]) == 10
+
+    def boom(*a, **k):
+        raise BA.BookingApiError("NETWORK", "giù")
+    monkeypatch.setattr(BA, "_call", boom)
+    with pytest.raises(BA.BookingApiError):
+        PP.push({}, [row], None, sales_month="2026-12", log=lambda *_: None)

@@ -6,6 +6,11 @@
 分几段发到预约平台 /api/erp/products（一段最多 PART 行），最后一段发完平台才把这次没发的商品删掉。
 只发有用的：某家店（或仓库）有库存的，或者最近一年有过价格的都发；全公司都是 0 而且没价格的不发（几万个死商品）。
 数据库查询按编号分段（PAGE 行一段），大查询会被 VPN 丢包（见 reorder_service.big_query_blocked）。
+
+2026-12-10 用户（扫码枪 Scheda prodotto 要看所有商品的销量）：每行第 10 项 = 每家店近 SALES_MONTHS 个月每月卖了几件
+  {门店号: [件数 × 24]}（从旧到新，前 12 个 = 去年同月，最后一个 = 本月、还没过完；一件没卖的店不发；全没卖 = None），
+  每段多带 salesMonth = 最后一个月 'YYYY-MM'。算法和 scanner_catalog.store_history 一样（vendite_list_N 按月合计）。
+  老平台不认第 10 项（会回 VALIDATION）：那次自动去掉销量重发，价格和库存照发。settings["product_sales"] = False 就不发销量。
 """
 import math
 import uuid
@@ -14,6 +19,9 @@ from datetime import date
 PART = 4000
 PAGE = 2000
 STORES = (0, 1, 2, 3, 4, 5)
+SALES_STORES = (1, 2, 3, 4, 5)        # vendite_list_N（0 = 仓库，没有销售）
+SALES_MONTHS = 24
+SALES_CHUNK = 1000
 
 
 def _num(v):
@@ -114,17 +122,95 @@ def read_rows(db, log=print, today=None):
     return out
 
 
-def push(settings, rows, data_date=None, session=None):
-    """分段发到平台。→ {"rows", "parts", "removed"}。一段失败就停（平台上还是上一次完整的那份）"""
+def _qty(v):
+    try:
+        q = float(v or 0)
+    except (TypeError, ValueError):
+        return 0
+    if math.isnan(q):
+        return 0
+    return int(q) if q == int(q) else round(q, 1)
+
+
+def read_sales(db, codes, today=None, log=print):
+    """
+    每家店每个商品近 SALES_MONTHS 个月每月卖了几件 → ({编号: {"门店号": [件数 × 24]}}, 'YYYY-MM' 最后一个月)。
+    只读；一家店一家店、SALES_CHUNK 个编号一段查（大查询会被 VPN 丢包）。一件没卖的店不放进去。
+    """
+    import reorder_service as R
+    keys = R.month_keys(SALES_MONTHS, today)
+    pos = {k: i for i, k in enumerate(keys)}
+    since = date(keys[0][0], keys[0][1], 1)
+    ids = sorted({int(c) for c in codes if str(c).strip().lstrip("-").isdigit()})
+    out = {}
+    for sid in SALES_STORES:
+        for i in range(0, len(ids), SALES_CHUNK):
+            chunk = ids[i:i + SALES_CHUNK]
+            ph = ", ".join(["%s"] * len(chunk))
+            df = R.read_sql_retry(
+                f"SELECT CodArticolo AS c, YEAR(Data) AS y, MONTH(Data) AS m, SUM(Qta) AS q FROM vendite_list_{sid} "
+                f"WHERE CodArticolo IN ({ph}) AND Data >= %s GROUP BY CodArticolo, YEAR(Data), MONTH(Data)",
+                db, (*chunk, since))
+            for r in df.to_dict("records"):
+                try:
+                    c, k = str(int(r["c"])), (int(r["y"]), int(r["m"]))
+                except (TypeError, ValueError):
+                    continue
+                if k not in pos:
+                    continue
+                arr = out.setdefault(c, {}).setdefault(str(sid), [0] * SALES_MONTHS)
+                arr[pos[k]] = _qty(r["q"])
+    for c in list(out):
+        out[c] = {s: a for s, a in out[c].items() if any(a)} or None
+        if out[c] is None:
+            del out[c]
+    n = sum(len(v) for v in out.values())
+    log(f"扫码枪商品信息：{len(out)} 个商品有销量（{n} 个「商品 × 门店」）")
+    return out, f"{keys[-1][0]}-{keys[-1][1]:02d}"
+
+
+def add_sales(rows, sales):
+    """每行加第 10 项（{门店号: [24 个月]}，没卖过 = None）。改 rows 里的行"""
+    for r in rows:
+        while len(r) < 9:
+            r.append(None)
+        r[9:10] = [sales.get(r[1])]
+    return rows
+
+
+def _strip_sales(rows):
+    return [r[:9] for r in rows]
+
+
+def push(settings, rows, data_date=None, session=None, sales_month=None, log=print):
+    """
+    分段发到平台。→ {"rows", "parts", "removed", "sales"}。一段失败就停（平台上还是上一次完整的那份）。
+    sales_month = 行里带了销量（第 10 项）：老平台第一段回 VALIDATION 就去掉销量从头重发（"sales": False）。
+    """
     import booking_api as BA
     if not rows:
         raise RuntimeError("一个商品都没读到，这次不发（发空的会把扫码枪的商品信息全清掉）")
-    up = uuid.uuid4().hex[:16]
     parts = max(1, math.ceil(len(rows) / PART))
-    removed = 0
-    for k in range(parts):
-        res = BA._call(settings, "POST", "/api/erp/products",
-                       body={"upload": up, "part": k, "parts": parts, "dataDate": data_date,
-                             "rows": rows[k * PART:(k + 1) * PART]}, session=session)
-        removed = int(res.get("removed") or 0)
-    return {"rows": len(rows), "parts": parts, "removed": removed}
+
+    def send(rs, month):
+        up = uuid.uuid4().hex[:16]
+        removed = 0
+        for k in range(parts):
+            body = {"upload": up, "part": k, "parts": parts, "dataDate": data_date, "rows": rs[k * PART:(k + 1) * PART]}
+            if month:
+                body["salesMonth"] = month
+            res = BA._call(settings, "POST", "/api/erp/products", body=body, session=session)
+            removed = int(res.get("removed") or 0)
+        return removed
+
+    with_sales = bool(sales_month) and any(len(r) > 9 for r in rows)
+    if with_sales:
+        try:
+            removed = send(rows, sales_month)
+            return {"rows": len(rows), "parts": parts, "removed": removed, "sales": True}
+        except Exception as e:                       # noqa: BLE001
+            if getattr(e, "code", "") != "VALIDATION":
+                raise
+            log("扫码枪商品信息：平台还不认销量（没更新），这次只发价格和库存")
+    removed = send(_strip_sales(rows), None)
+    return {"rows": len(rows), "parts": parts, "removed": removed, "sales": False}
