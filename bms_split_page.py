@@ -2,7 +2,7 @@
 """
 BMS 分货（2026-12-02 第一期，替换旧的「分货数据处理」）：
 BMS 到了货 → 对到哪张订单（订单文件 = 分货单）→ 每家店分几件（照分货单；少到 / 多到 / 换款按规则建议，标出来要人看）
-→ 导出门店分货清单（意大利文，导出后逐行核对）。数据库只读；改的件数先记在本机（bms_split_edits.json）。
+→ 导出门店分货清单（意大利文，导出后逐行核对）。数据库只读；改的件数、确认等人工记录记在同步文件夹（bms_split_notes，同事都看得到）。
 业务逻辑都在 bms_split.py（有测试），这里只有界面。
 """
 import os
@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineE
 
 import bms_split as B
 from i18n import tr
+
+NOTES_POLL_MS = 20000
 from theme import T
 
 LIST_HEADS = ["供应商", "状态"]            # 到货日期、件数在鼠标提示里（列表要窄，右边才放得下五家店）
@@ -58,7 +60,7 @@ class BmsSplitPage:
         self.win, self.settings, self.ui = win, settings, ui
         self.res, self.tasks, self.cur = None, [], None
         self.thumbs = None
-        self.edits = B.load_edits()
+        self.notes = None              # 人工记录（bms_split_notes）：读完数据才有
         self.view = "all"
         self.page = None
         self.running = False
@@ -81,7 +83,7 @@ class BmsSplitPage:
         self.hero = Hero(tr("BMS 分货"), tr("还没读取"), tip=tr(
             "BMS 到了货，程序把入库单对到订单文件（分货单），算好每家店分几件：照分货单分；少到的按比例、整箱优先；"
             "多到的按各店订的比例加；供应商换的款先补原款没到的店。要人看的标出来，确认后导出门店分货清单。"
-            "只读数据库，改的件数记在这台电脑上"))
+            "只读数据库；改的件数、确认记在同步文件夹，同事电脑也看得到"))
         self.b_manual = self.hero.add(button(tr("手动分货"), self._manual, tip=tr(
             "程序对不上入库记录或分货单时用：选入库记录文件（管理系统导出的 CARICO：商品编号 / 商品条码 / 商家编码 / "
             "商品名称 / 入货价格 / 数量）和分货单（订单文件），照同样的规则算每家店分几件")))
@@ -141,15 +143,15 @@ class BmsSplitPage:
         self.b_file = button(tr("打开订单文件"), self._open_file, tip=tr("用 Excel 打开这张单的订单文件（分货单）"))
         self.b_stores = button(tr("凑单门店"), self._set_stores, tip=tr(
             "这张 BMS 单是哪几家店凑的：同事做的订单文件五家店都在、有的店是直接送门店的时候，在这里勾选，"
-            "只按这几家店的分货单分（只记在这台电脑上，可以恢复）"))
+            "只按这几家店的分货单分（同事电脑也一样，可以恢复）"))
         self.b_reset = button(tr("恢复程序建议"), self._reset, tip=tr("去掉这张单上手改的件数和确认，回到程序算的"))
         self.b_export = button(tr("导出门店分货清单"), self._export, primary=True,
                                tip=tr("意大利文 Excel：总表（拣货用）+ 每家店一页；存好后逐行和程序的分配核对，对不上就不留文件"))
         from page_kit import more_menu
         self.b_more, self.acts = more_menu([
-            (tr("更换分货单"), self._change_plan, tr("程序找的订单文件不对：自己选这张单的分货单（只记在这台电脑上）")),
+            (tr("更换分货单"), self._change_plan, tr("程序找的订单文件不对：自己选这张单的分货单（同事电脑也一样）")),
             (tr("恢复自动找的分货单"), self._auto_plan, tr("去掉手动换的分货单，回到程序按供应商和日期找的")),
-            (tr("删除这张手动分货"), self._remove_manual, tr("只删这台电脑上的记录，不动文件")),
+            (tr("删除这张手动分货"), self._remove_manual, tr("只删这张手动分货的记录，不动文件")),
             None,
             (tr("导出要关联的新条码"), self._export_links,
              tr("确认过「是同一商品」的换条码汇总成 Excel，给负责录数据的人在管理系统里把新条码关联到原商品（程序只读数据库，不自己加）")),
@@ -176,7 +178,7 @@ class BmsSplitPage:
         bar.addWidget(self.search)
         bar.addStretch()
         self.b_same = button(tr("是同一商品"), lambda: self._swap(True), tip=tr(
-            "选中的疑似换条码：到的就是订的那个商品，只是换了条码 → 按原商品照分货单分；以后的单子也这样认（记在这台电脑上）"))
+            "选中的疑似换条码：到的就是订的那个商品，只是换了条码 → 按原商品照分货单分；以后的单子也这样认（同事电脑也一样）"))
         self.b_notsame = button(tr("不是同一商品"), lambda: self._swap(False), tip=tr(
             "选中的疑似换条码：不是同一个商品（例如换了颜色 / 尺寸）→ 照订单外商品分，以后不再标"))
         self.b_unlink = button(tr("取消关联"), self._unlink, tip=tr("选中的商品：去掉「是同一商品」，换了条码到的那几件回到订单外商品"))
@@ -225,11 +227,49 @@ class BmsSplitPage:
         w.showEvent = lambda e: (QWidget.showEvent(w, e), self._on_show())
         self.page = w
         self._show(None)
+        # 同事（或 AI 通过 MCP）改了共享记录：看着这一页的时候每 20 秒看一眼，有变化就套上（不重读数据库）
+        self._notes_timer = QTimer(w)
+        self._notes_timer.setInterval(NOTES_POLL_MS)
+        self._notes_timer.timeout.connect(self._sync_notes)
+        self._notes_timer.start()
         return w
 
     def _on_show(self):
         if self.res is None and not self.running:
             QTimer.singleShot(0, self.refresh)
+        else:
+            QTimer.singleShot(0, self._sync_notes)
+
+    def _sync_notes(self):
+        """共享记录有别人新写的 → 重新合一遍、不读数据库重算每张单；别人换了分货单 / 加了手动分货要重读文件 → 提示刷新"""
+        n = self.notes
+        if n is None or not self.res or self.running or self.page is None or not self.page.isVisible():
+            return
+        if self.t.state() == QAbstractItemView.EditingState:
+            return                                   # 正在改格子：等下一次
+        try:
+            if not n.changed():
+                return
+            before = (repr(n.manual.get("uploads")), repr(n.manual.get("plans")))
+            n.reload()
+        except OSError:
+            return
+        if (repr(n.manual.get("uploads")), repr(n.manual.get("plans"))) != before:
+            self.win.show_toast(tr("同事换了分货单或加了手动分货：点「刷新」重新读"), ms=8000,
+                                action=(tr("刷新"), self.refresh))
+        for k, t in enumerate(self.tasks):
+            t["order"]["stores_set"] = list(n.manual["stores"].get(str(t["id"])) or [])
+            self.tasks[k] = B.rebuild(t, self.res.get("ctx") or {}, n.edits, n.links)
+        self.res["tasks"] = self.tasks
+        if self.cur:
+            self.cur = next((t for t in self.tasks if t["id"] == self.cur["id"]), None)
+        self._paint_kpis()
+        self.ctl_t.render()
+        if self.cur:
+            self._after_change()
+            self._sel_changed()
+        else:
+            self._show(None)
 
     # ------------------------------------------------------------------ 读数据（后台线程 + 分步骤进度）
     def refresh(self):
@@ -281,7 +321,7 @@ class BmsSplitPage:
             return
         self.res = res
         self.tasks = res["tasks"]
-        self.edits = B.load_edits()
+        self.notes = res.get("notes") or B.notes_for(self.settings, me=self._me())   # 读数据时已经读好（没有：测试）
         keep = getattr(self, "_pending_pick", None) or (self.cur["id"] if self.cur else None)
         self._pending_pick = None
         self._paint_kpis()
@@ -569,11 +609,20 @@ class BmsSplitPage:
         if v != x["alloc"].get(s, 0):
             QTimer.singleShot(0, lambda: self._set(x, s, max(0, v)))     # 编辑框关掉以后再重画这一行
 
+    @property
+    def edits(self):
+        return self.notes.edits if self.notes is not None else {}
+
+    def _links(self):
+        return self.notes.links if self.notes is not None else {"yes": {}, "no": {}}
+
     def _set(self, x, s, v):
-        t = self.cur
-        B.set_edit(self.edits, t["id"], x["key"], s, v, by=self._me())
-        B.apply_edit(t, x["key"], s, v)
-        self._save_edits()
+        import commands as C
+        try:
+            C.bms_split_set_cells(self.settings, self.cur, [(x["key"], s, v)], actor=self._me(), notes=self.notes)
+        except Exception as e:          # noqa: BLE001  同步文件夹写不了
+            QMessageBox.warning(self.win, tr("BMS 分货"), tr("改的件数存不了：{0}", e))
+            return
         self._after_change()
 
     def _ack(self):
@@ -588,10 +637,13 @@ class BmsSplitPage:
                 "这几个商品各店合计和到货对不上（或件数是负的），先改好件数再确认：\n{0}",
                 "\n".join("· " + x["desc"] for x in bad[:8])))
             return
-        for x in xs:
-            B.set_edit(self.edits, self.cur["id"], x["key"], "ok", True, by=self._me())
-            B.apply_edit(self.cur, x["key"], "ok", True)
-        self._save_edits()
+        import commands as C
+        try:
+            C.bms_split_set_cells(self.settings, self.cur, [(x["key"], "ok", True) for x in xs], actor=self._me(),
+                                  notes=self.notes)
+        except Exception as e:          # noqa: BLE001
+            QMessageBox.warning(self.win, tr("BMS 分货"), str(e))
+            return
         self._after_change()
         self.win.show_toast(tr("已确认 {0} 个商品", len(xs)))
 
@@ -601,11 +653,15 @@ class BmsSplitPage:
             self.win.show_toast(tr("这张单没有手改过"))
             return
         if QMessageBox.question(self.win, tr("恢复程序建议"),
-                                tr("去掉 {0} 这张单上手改的件数和确认，回到程序算的？（只改这台电脑上记的）",
+                                tr("去掉 {0} 这张单上手改的件数和确认，回到程序算的？（同事电脑上也会变回去）",
                                    t["order"]["supplier"])) != QMessageBox.Yes:
             return
-        B.clear_edits(self.edits, t["id"])
-        self._save_edits()
+        import commands as C
+        try:
+            C.bms_split_clear(self.settings, t, actor=self._me(), notes=self.notes)
+        except Exception as e:          # noqa: BLE001
+            QMessageBox.warning(self.win, tr("BMS 分货"), str(e))
+            return
         for x in t["lines"]:
             x["alloc"] = {s: n for s, n in x["suggested"].items() if n or s in x["planned"]}
             x["bms"] = x["A"] - sum(x["alloc"].values())
@@ -614,12 +670,6 @@ class BmsSplitPage:
             x["flags"] = B.checks(x)
         B.finish(t)
         self._after_change()
-
-    def _save_edits(self):
-        try:
-            B.save_edits(self.edits)
-        except OSError as e:
-            QMessageBox.warning(self.win, tr("BMS 分货"), tr("改的件数存不了：{0}", e))
 
     def _after_change(self):
         self._paint_head()
@@ -683,12 +733,12 @@ class BmsSplitPage:
         if yes:
             msg = "\n".join(f"· {x['desc']}  →  {x['swap']['desc']}" for x in xs[:10])
             if QMessageBox.question(self.win, tr("是同一商品"), tr(
-                    "确认到的就是订的商品（换了条码）？按原商品照分货单分，以后的单子这个新条码也这样认（只记在这台电脑上，"
+                    "确认到的就是订的商品（换了条码）？按原商品照分货单分，以后的单子这个新条码也这样认（同事电脑也这样认，"
                     "不改数据库；新条码要在管理系统里关联，可以「导出要关联的新条码」）：\n{0}", msg)) != QMessageBox.Yes:
                 return
         try:
             for x in xs:
-                C.bms_split_link(self.settings, self.cur, x["key"], yes, actor=self._me())
+                C.bms_split_link(self.settings, self.cur, x["key"], yes, actor=self._me(), notes=self.notes)
         except Exception as e:
             QMessageBox.warning(self.win, tr("BMS 分货"), str(e))
             return
@@ -701,7 +751,7 @@ class BmsSplitPage:
         if not xs:
             return
         for x in xs:
-            C.bms_split_unlink(self.settings, self.cur, x["key"], actor=self._me())
+            C.bms_split_unlink(self.settings, self.cur, x["key"], actor=self._me(), notes=self.notes)
         self._rebuild_cur()
         self.win.show_toast(tr("已取消 {0} 个商品的换条码关联", len(xs)))
 
@@ -722,9 +772,9 @@ class BmsSplitPage:
             if k is None or not self.res:
                 return
             cur = self.tasks[k]
-            C.bms_split_set_stores(self.settings, cur, stores, actor=self._me())
+            C.bms_split_set_stores(self.settings, cur, stores, actor=self._me(), notes=self.notes)
             cur["order"]["stores_set"] = list(stores or [])
-            n = B.rebuild(cur, self.res.get("ctx") or {}, self.edits, B.load_links())
+            n = B.rebuild(cur, self.res.get("ctx") or {}, self.edits, self._links())
             self.tasks[k] = n
             if self.cur and self.cur["id"] == n["id"]:
                 self.cur = n
@@ -732,7 +782,7 @@ class BmsSplitPage:
             self._after_change() if self.cur else (self._paint_kpis(), self.ctl_t.render())
             if toast:
                 txt = " · ".join(B.STORE_SHORT[s] for s in n["stores"])
-                self.win.show_toast(tr("{0}：按 {1} 重新分货了（只记在这台电脑上）", n["order"]["supplier"], txt),
+                self.win.show_toast(tr("{0}：按 {1} 重新分货了", n["order"]["supplier"], txt),
                                     ms=6000, action=(tr("撤销"), lambda: apply(old, False)))
         apply(new)
 
@@ -740,7 +790,7 @@ class BmsSplitPage:
         """改了换条码确认以后只重算这一张（不重读数据库）"""
         if not self.cur or not self.res:
             return
-        t = B.rebuild(self.cur, self.res.get("ctx") or {}, self.edits, B.load_links())
+        t = B.rebuild(self.cur, self.res.get("ctx") or {}, self.edits, self._links())
         k = next(i for i, x in enumerate(self.tasks) if x["id"] == self.cur["id"])
         self.tasks[k] = t
         self.cur = t
@@ -750,7 +800,7 @@ class BmsSplitPage:
     def _export_links(self):
         from erp_widgets import open_file
         import commands as C
-        if not B.load_links()["yes"]:
+        if not self._links()["yes"]:
             self.win.show_toast(tr("还没有确认过「是同一商品」的换条码"))
             return
         cfg = self.settings.setdefault("bms_split", {})
@@ -760,7 +810,7 @@ class BmsSplitPage:
         if not path:
             return
         try:
-            n = C.bms_split_export_links(self.settings, path, actor=self._me())
+            n = C.bms_split_export_links(self.settings, path, actor=self._me(), notes=self.notes)
         except Exception as e:
             QMessageBox.warning(self.win, tr("导出要关联的新条码"), str(e))
             return
@@ -794,7 +844,7 @@ class BmsSplitPage:
         if not path:
             return
         _pl, err = BusyDialog.run(self.win, tr("更换分货单"), tr("正在读分货单"),
-                                  lambda: C.bms_split_set_plan(self.settings, t, path, actor=self._me()))
+                                  lambda: C.bms_split_set_plan(self.settings, t, path, actor=self._me(), notes=self.notes))
         if err:
             QMessageBox.warning(self.win, tr("更换分货单"), str(err))
             return
@@ -805,7 +855,7 @@ class BmsSplitPage:
         import commands as C
         t = self.cur
         if t:
-            C.bms_split_set_plan(self.settings, t, None, actor=self._me())
+            C.bms_split_set_plan(self.settings, t, None, actor=self._me(), notes=self.notes)
             self._pending_pick = t["id"]
             self.refresh()
 
@@ -815,10 +865,10 @@ class BmsSplitPage:
         if not t or not t["order"].get("manual"):
             return
         if QMessageBox.question(self.win, tr("删除这张手动分货"), tr(
-                "删除 {0} 这张手动分货？（只删这台电脑上的记录，入库记录和分货单文件不动）", t["order"]["supplier"])) \
+                "删除 {0} 这张手动分货？（入库记录和分货单文件不动）", t["order"]["supplier"])) \
                 != QMessageBox.Yes:
             return
-        C.bms_split_manual_remove(self.settings, t["id"], actor=self._me())
+        C.bms_split_manual_remove(self.settings, t["id"], actor=self._me(), notes=self.notes)
         self.refresh()
 
     def _show_unmatched(self):
@@ -903,7 +953,7 @@ class StoresDialog(QDialog):
         lab = QLabel(tr("哪几家店凑的这张 BMS 单") + "  ⓘ")
         lab.setObjectName("Section")
         lab.setToolTip(tr("只按勾上的店的分货单分；没勾的店订的商品不算这张单的（到了就算订单外商品）。"
-                          "只记在这台电脑上，可以恢复成程序自己认的"))
+                          "同事电脑也一样，可以恢复成程序自己认的"))
         v.addWidget(lab)
         guess = task.get("stores_guess") or []
         cur = guess or task.get("stores") or []
@@ -1011,7 +1061,7 @@ class ManualDialog(QDialog):
         import commands as C
         rc, pl, sup = self.e_rc.text(), self.e_plan.text(), self.e_sup.text().strip()
         tid, err = BusyDialog.run(self, tr("手动分货"), tr("正在读入库记录和分货单"),
-                                  lambda: C.bms_split_manual_add(self.page.settings, rc, pl, sup, actor=self.page._me()))
+                                  lambda: C.bms_split_manual_add(self.page.settings, rc, pl, sup, actor=self.page._me(), notes=self.page.notes))
         if err:
             QMessageBox.warning(self, tr("手动分货"), str(err))
             return

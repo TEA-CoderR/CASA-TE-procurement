@@ -52,7 +52,7 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
   → 用户只说哪几行不对 → `deter_review_apply`（accept / overrides）。用户纠正时说出的规律 `deter_rule_add`（两步）记进
   真 DETERSIVO 工作文件夹 `_AI采购规则.json`（同步文件夹，几台电脑共用；演练也写这一份），`deter_rule_remove` 删。规则：`deter_rules.py`。
 - 采购助手里会改数据的另两个也接进来了（两步）：`store_generate_orders_prepare`（总仓 / 门店采购生成订单）、`order_mail_send_prepare`（发订单邮件）。
-- 还没接的（以后照 CLAUDE.md「每个新功能都要同时接进 MCP」补）：Griglia 编辑 / 替代商品、门店申请、扫码枪、预约平台、SELLOUT、BMS 分货的修改、订单文件改动同步、邮件核对之外的邮箱操作、设置修改。
+- 还没接的（以后照 CLAUDE.md「每个新功能都要同时接进 MCP」补）：Griglia 编辑 / 替代商品、门店申请、扫码枪、预约平台、SELLOUT、订单文件改动同步、邮件核对之外的邮箱操作、设置修改。
 - 界面里的 `order_check.confirm` 还是自己那份写法（和 `deter_flow.write_batch` 一样）；以后界面改调 deter_flow。MCP 正式模式不写 settings.json（`wholesale_batch`、审核记录不存），界面「批发商比价」按文件夹认最新结果。
 
 ## 第 4 期：程序窗口和 MCP 连在一起（2026-12-06 用户：「我们不能一起调用同一个程序窗口？」）
@@ -84,6 +84,17 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
 - `transfer_manual_prepare`（两步）：手动调货单。file = Excel / CSV 路径（件数 + EAN 或编号；写了 Da / A 门店列的按表格）或 lines = [{ean / code, qty}]；from / to = 调出 / 调入门店；approve = false 建成草稿（默认直接待拣货）。预览列出挡住的行（找不到商品、件数不对、门店不对）和要核对的行（调出店库存不够、一行 ≥ € 1,000、件数 ≥ 500）。业务：`transfer_import.py` + `commands.transfers_read_sheet / transfers_manual`；测试 test_transfer_import.py。
 - 订货时的调货不用单独调：`store_generate_orders` / `deter_confirm` 生成订单时自动写成「待拣货」的调货单（`commands.transfers_from_order`）。
 - 演练模式下写操作都挡住（调货单是真的共享记录）。业务：`transfer_flow.py` + `commands.transfers_*`；测试 test_mcp_transfer.py。
+
+## 第 7 期：BMS 分货的修改（2026-12-11，`mcp_bms.py`）
+- 只读（以前就有，在 `agent_tools`）：`bms_split_list`（到了货的 BMS 单）、`bms_split_detail`（每个商品：**商品键**、分货单、到了、建议、已调拨、手改过 / 已确认、疑似换条码）。
+- 两步（改的是同步文件夹 `订单跟踪文件夹\Distribuzione BMS (programma)` 里共享的记录，同事电脑都看得到；`apply_change` 后能 `undo_change`）：
+  - `bms_split_set_prepare`：changes = [{item, store, qty}]（store = 1–5 / FOIANO… / BMS），confirm = [item…]；确认的商品各店合计要等于到货，不然挡住。
+  - `bms_split_reset_prepare`（恢复程序建议）、`bms_split_stores_prepare`（凑单门店，空列表 = 恢复程序认的）、`bms_split_plan_prepare`（换分货单 / 恢复自动找的）、
+    `bms_split_link_prepare`（疑似换条码 same / not_same / unlink）、`bms_split_manual_prepare` / `bms_split_manual_remove_prepare`（手动分货）。
+- 直接做（只写本机 Excel）：`bms_split_export`（门店分货清单，导出后逐行核对，红字不导出）、`bms_split_export_links`（要在管理系统里关联的新条码）。
+- item = 商品键 / 编号 / 条码；order = 单号 / 供应商名。准备之前先套上同事刚写的记录（`mcp_bms._res`）。演练模式下写操作都挡住。
+- 程序窗口开着、看着 BMS 分货页时每 20 秒看一眼共享记录，AI 改的会自己套上（`bms_split_page._sync_notes`）。
+- 业务：`bms_split_notes.py`（共享记录）+ `commands.bms_split_*`；测试 test_mcp_bms.py、test_bms_split_notes.py。
 
 ### 门店端订单跟踪第 2 期 / 扫码枪商品信息（2026-12-08，`mcp_portal.py`）
 - `portal_order_bookings`（只读）：门店在门店端 / 扫码枪上约了卸货的在途单（日期、上午 / 下午、谁约的）和门店手动加的单。
