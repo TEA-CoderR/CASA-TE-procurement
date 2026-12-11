@@ -4,7 +4,7 @@
 """
 import json
 
-COMPANY_DEFAULTS_VER = 54          # v3.3.60 发布时同步
+COMPANY_DEFAULTS_VER = 55          # v3.3.61 发布时同步
 
 COMPANY_DEFAULTS = json.loads(r'''
 {
@@ -67,7 +67,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "lines_columns_ver": 2,
   "lines_thumb_w": 1,
   "lines_widths": {
-   "0": 522,
+   "0": 512,
    "1": 136,
    "10": 104,
    "11": 58,
@@ -291,17 +291,38 @@ COMPANY_DEFAULTS = json.loads(r'''
   "replace_columns_ver": 6,
   "replace_log_cols_hidden": [],
   "replace_log_cols_hidden_ver": 3,
+  "replace_log_columns": [
+   "at",
+   "by",
+   "old_name",
+   "old",
+   "old_price",
+   "old_sup",
+   "name",
+   "new",
+   "price",
+   "sup",
+   "diff",
+   "size",
+   "in",
+   "file"
+  ],
   "replace_log_columns_ver": 3,
   "replace_log_widths": {
    "at": 133,
    "by": 70,
+   "diff": 76,
    "file": 381,
    "in": 92,
    "name": 280,
-   "new": 132,
+   "new": 160,
    "old": 133,
    "old_name": 280,
-   "size": 110
+   "old_price": 84,
+   "old_sup": 150,
+   "price": 84,
+   "size": 110,
+   "sup": 150
   },
   "replace_widths": {
    "best": 76,
@@ -860,7 +881,7 @@ COMPANY_DEFAULTS = json.loads(r'''
    "102": 56,
    "103": 94,
    "104": 102,
-   "105": 223,
+   "105": 287,
    "106": 56,
    "107": 46,
    "108": 66,
@@ -1211,7 +1232,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "list_columns_ver": 1,
   "list_widths": {
    "0": 120,
-   "1": 5356,
+   "1": 5430,
    "2": 134,
    "3": 130,
    "4": 56,
