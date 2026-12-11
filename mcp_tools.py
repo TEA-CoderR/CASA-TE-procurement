@@ -452,6 +452,9 @@ def apply_change(ctx, args):
     if t["kind"] in EXTRA_KINDS:                 # DETERSIVO / 采购助手的写操作：各自的模块执行
         res = EXTRA_KINDS[t["kind"]](ctx, t["kind"], a)
         ctx["tickets"].pop(tk, None)
+        if isinstance(res, dict) and "_undo" in res:         # 能撤销的（BMS 分货）：记下怎么改回去
+            ctx.setdefault("undo", {})[tk] = (t["kind"], res.pop("_undo"))
+            res["撤销"] = f"undo_change(ticket=\"{tk}\")"
         C.audit((ctx.get("actor") or "Claude"), "mcp", "apply_" + t["kind"], {k: str(v)[:300] for k, v in a.items()},
                 {"result": str(res)[:500]})
         return res
@@ -522,8 +525,13 @@ def undo_change(ctx, args):
     u = (ctx.get("undo") or {}).get(tk)
     if not u:
         raise RuntimeError("这个确认号没有能撤销的修改（只有这次连接里做的能撤销；以前的请在程序里改回去）")
-    st = _store(ctx)
     kind, data = u
+    if kind in EXTRA_UNDO:
+        res = EXTRA_UNDO[kind](ctx, data)
+        ctx["undo"].pop(tk, None)
+        C.audit(ctx.get("actor") or "Claude", "mcp", "undo_" + kind, {"ticket": tk}, {"result": str(res)[:300]})
+        return res
+    st = _store(ctx)
     if kind == "mail":
         C.mail_undo(st, data, via="mcp")
         n = len(data)
@@ -575,9 +583,20 @@ def _apply_deter(ctx, kind, a):
     return MD.apply(ctx, kind, a)
 
 
+def _apply_bms(ctx, kind, a):
+    import mcp_bms as MB
+    return MB.apply(ctx, kind, a)
+
+
+def _undo_bms(ctx, step):
+    import mcp_bms as MB
+    return MB.undo(ctx, step)
+
+
+EXTRA_UNDO = {"bms_split": _undo_bms}
 EXTRA_KINDS = {"agent": _apply_agent, "deter_confirm": _apply_deter, "deter_compare": _apply_deter, "deter_send": _apply_deter,
                "deter_rule_add": _apply_deter, "deter_rule_remove": _apply_deter, "deter_replace": _apply_deter,
-               "transfer": _apply_transfer, "portal": _apply_portal}
+               "transfer": _apply_transfer, "portal": _apply_portal, "bms_split": _apply_bms}
 AGENT_WRITE = ("store_generate_orders", "order_mail_send")      # orders_update / mail_apply 已经有 MCP 自己的 *_prepare
 
 
@@ -682,7 +701,8 @@ def build_tools():
     import mcp_deter as MD
     import mcp_transfer as MTR
     import mcp_portal as MP
-    return tools + MD.tools() + MTR.tools() + MP.tools() + write_tools()
+    import mcp_bms as MB
+    return tools + MD.tools() + MTR.tools() + MP.tools() + MB.tools() + write_tools()
 
 
 def call(tools, ctx, name, args):

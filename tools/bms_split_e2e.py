@@ -42,6 +42,9 @@ real_cache = B.plan_cache_path()
 if os.path.exists(real_cache):
     shutil.copy(real_cache, os.path.join(TMP, "plans.json"))           # 复制一份读过的分货单（快），不动原来的
 B.plan_cache_path = lambda: os.path.join(TMP, "plans.json")
+import bms_split_notes as N                                              # 共享记录（同步文件夹）也换到临时文件夹
+N.folder_of = lambda settings: os.path.join(TMP, "shared")
+B.shared_marker_path = lambda: os.path.join(TMP, "shared.done")
 ST.save_settings = lambda *a, **k: None                                 # 页面会记列宽：这次不存
 QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
 WARN = []

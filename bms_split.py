@@ -474,23 +474,22 @@ def save_links(data, path=None):
     os.replace(tmp, p)
 
 
+def link_rec(arr_line, item, supplier="", by=""):
+    """「换条码关联」要记的内容：订的那个商品（old_*）+ 到的这一行（new_*）"""
+    return {"old_key": item["key"], "old_code": item.get("code") or "", "old_ean": item.get("ean") or "",
+            "old_sc": item.get("sup_code") or "", "old_desc": item.get("desc") or "",
+            "new_code": code_key(arr_line.get("code")), "new_ean": ean_key(arr_line.get("ean")),
+            "new_desc": arr_line.get("desc") or "", "supplier": supplier, "by": by,
+            "at": datetime.now().isoformat(timespec="seconds")}
+
+
 def set_link(links, arr_line, item, yes, supplier="", by=""):
     """人确认「是同一商品」（yes=True）/「不是」→ 记下来；同一个到货标识以后的单子也认（yes）或不再标（no）"""
+    import bms_split_notes as N
     lid = link_id(arr_line)
     if not lid:
         raise ValueError("这一行没有商品编号也没有条码，记不了")
-    rec = {"old_key": item["key"], "old_code": item.get("code") or "", "old_ean": item.get("ean") or "",
-           "old_sc": item.get("sup_code") or "", "old_desc": item.get("desc") or "",
-           "new_code": code_key(arr_line.get("code")), "new_ean": ean_key(arr_line.get("ean")),
-           "new_desc": arr_line.get("desc") or "", "supplier": supplier, "by": by,
-           "at": datetime.now().isoformat(timespec="seconds")}
-    if yes:
-        links["yes"][lid] = rec
-        links["no"].pop(f"{lid}|{item['key']}", None)
-    else:
-        links["no"][f"{lid}|{item['key']}"] = rec
-        if (links["yes"].get(lid) or {}).get("old_key") == item["key"]:
-            links["yes"].pop(lid, None)
+    N.put_link(links, lid, link_rec(arr_line, item, supplier, by), yes)
     return links
 
 
@@ -1246,8 +1245,35 @@ def bms_orders(rows, today=None, days=ORDER_DAYS):
     return out
 
 
+def shared_marker_path():
+    import bms_split_notes as N
+    return N.marker_path()
+
+
+def notes_for(settings, me=None, migrate=True):
+    """
+    人工记录（改的件数、确认、手动分货、换分货单、凑单门店、换条码确认）：设置了订单跟踪文件夹 → 同步文件夹里共享的
+    （bms_split_notes.SharedNotes，第一次用时把这台电脑以前本机记的搬过去）；没设置 → 本机（和第一期一样）
+    """
+    import bms_split_notes as N
+    if not me:
+        import bal_actions as BA
+        me = BA.me_of(settings)
+    f = N.folder_of(settings)
+    if not f:
+        return N.LocalNotes(edits_path(), manual_path(), links_path(), me=me).reload()
+    n = N.SharedNotes(f, me=me).reload()
+    if migrate:
+        try:
+            n.import_local(load_edits(edits_path()), load_manual(manual_path()), load_links(links_path()),
+                           marker=shared_marker_path())
+        except OSError:
+            pass                                     # 搬不了下次再搬（标记没写）
+    return n
+
+
 def load(settings, db=None, st=None, today=None, log=None, progress=None, read_plan_fn=None, cache_path=None,
-         manual_path_fn=None, edits_path_fn=None, links_path_fn=None):
+         notes=None):
     """
     读全部：→ {"tasks": [到了货的 BMS 单的分货任务], "unmatched": [对不上 BMS 单的入库单], "errors": [...]}
     progress(步骤号, 文字, 细节=None, 这一步做了几成=None)。在后台线程里调。
@@ -1260,10 +1286,7 @@ def load(settings, db=None, st=None, today=None, log=None, progress=None, read_p
     today = today or date.today()
     log = log or (lambda *a: None)
     progress = progress or (lambda *a: None)
-    # 本机记录的位置：None = 用本模块的 manual_path / edits_path / links_path（调用时才取，测试 monkeypatch 得到）；False = 不用
-    manual_path_fn = manual_path if manual_path_fn is None else manual_path_fn
-    edits_path_fn = edits_path if edits_path_fn is None else edits_path_fn
-    links_path_fn = links_path if links_path_fn is None else links_path_fn
+    notes = notes if notes is not None else notes_for(settings)       # 人工记录（共享的 / 没设置订单跟踪文件夹就本机）
     if cache_path is None and read_plan_fn is None:
         cache_path = plan_cache_path()
     read_plan_fn = read_plan_fn or read_plan
@@ -1305,9 +1328,9 @@ def load(settings, db=None, st=None, today=None, log=None, progress=None, read_p
                 continue
             claimed.add(k)
             todo.append((o, f, how))
-        man = load_manual(manual_path_fn()) if manual_path_fn else {"uploads": [], "plans": {}, "stores": {}}
+        man = notes.manual
         for o in orders:                       # 人手动换过分货单的单子
-            p = man["plans"].get(str(o["id"]))
+            p = notes.path(man["plans"].get(str(o["id"])))
             if p and os.path.exists(p):
                 todo = [x for x in todo if x[0]["id"] != o["id"]]
                 todo.append((o, {"path": p}, "manual"))
@@ -1324,6 +1347,7 @@ def load(settings, db=None, st=None, today=None, log=None, progress=None, read_p
         manual = []                            # 手动分货：上传的入库记录文件 + 分货单
         for u in man["uploads"]:
             try:
+                u = dict(u, receipt=notes.path(u["receipt"]), plan=notes.path(u["plan"]))
                 a = read_receipt(u["receipt"], u.get("supplier") or "")
                 pl, _hit = cache.get(u["plan"], read_plan_fn)
                 manual.append((u, a, pl))
@@ -1363,8 +1387,7 @@ def load(settings, db=None, st=None, today=None, log=None, progress=None, read_p
                 db.engine.dispose()
             except Exception:
                 pass
-    edits = load_edits(edits_path_fn() if edits_path_fn else None)
-    links = load_links(links_path_fn()) if links_path_fn else {"yes": {}, "no": {}}
+    edits, links = notes.edits, notes.links
     ctx = {"barcodes": barcodes, "transfers": transfers, "cover": cover, "sales": sales}
     tasks = []
     for oid, arr in by_order.items():
@@ -1383,7 +1406,7 @@ def load(settings, db=None, st=None, today=None, log=None, progress=None, read_p
     tasks.sort(key=lambda t: (t["state"] == DONE, -(t["first_arrival"] or date.min).toordinal()))
     unmatched.sort(key=lambda a: a["date"] or date.min, reverse=True)
     return {"tasks": tasks, "unmatched": unmatched, "errors": errors, "today": today,
-            "orders": orders, "barcodes": barcodes, "ctx": ctx}
+            "orders": orders, "barcodes": barcodes, "ctx": ctx, "notes": notes}
 
 
 def manual_order(u, a):

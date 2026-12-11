@@ -2436,7 +2436,7 @@ def order_file_sync_undo(st, undos, via="desktop", actor=None):
     audit(actor or st.me, via, "order_file_sync_undo", {"n": len(undos)}, None)
 
 
-# ===================================================================== BMS 分货（2026-12-02 第一期：只读 + 导出门店分货清单）
+# ===================================================================== BMS 分货（2026-12-02 第一期；12-11 人工记录改成同步文件夹共享）
 def bms_split_load(settings, today=None, log=print, progress=None, actor=None, via="desktop", st=None, db=None):
     """到了 BMS 的货 → 每张单的分货任务（bms_split.load；只读数据库 / 订单跟踪 / 订单文件，不改任何东西）"""
     import bms_split as B
@@ -2470,38 +2470,103 @@ def bms_split_export(settings, task, path, actor=None, via="desktop"):
     return path
 
 
-def bms_split_manual_add(settings, receipt, plan, supplier="", actor=None, via="desktop", path=None):
+def _bms_notes(settings, notes=None, actor=None, edits=None, manual=None, links=None):
+    """BMS 分货的人工记录：传了 notes 用它；传了本机文件路径（测试）→ 本机；不然 bms_split.notes_for（共享的）"""
+    import bms_split as B
+    import bms_split_notes as N
+    if notes is not None:
+        return notes
+    if edits or manual or links:
+        return N.LocalNotes(edits, manual, links, me=actor or "").reload()
+    return B.notes_for(settings, me=actor or None)
+
+
+def bms_split_set_cells(settings, task, cells, actor=None, via="desktop", notes=None):
+    """
+    改件数 / 确认（cells = [(商品 key, 门店号 / "bms" / "ok", 值)]）：记下来（同步文件夹，同事都看得到）并改好 task 上的数 → task。
+    件数要是 0 以上的整数；确认的商品各店合计要等于到货（和页面上「确认选中商品」一样的检查）
+    """
+    import bms_split as B
+    keys = {x["key"]: x for x in task["lines"]}
+    clean = []
+    for key, field, value in cells:
+        if key not in keys:
+            raise RuntimeError(tr("这张单没有这个商品：{0}", key))
+        field = str(field)
+        if field == "ok":
+            value = bool(value)
+        elif field == "bms" or field in B.STORES:
+            try:
+                value = int(value)
+            except (TypeError, ValueError):
+                raise RuntimeError(tr("件数要是整数：{0}", value))
+            if value < 0:
+                raise RuntimeError(tr("件数不能是负的：{0}", value))
+        else:
+            raise RuntimeError(tr("不认识的格子：{0}（只能是门店号 1–5 / bms / ok）", field))
+        clean.append((key, field, value))
+    for key, field, value in clean:
+        if field == "ok" and value:
+            x = dict(keys[key])
+            for k2, f2, v2 in clean:
+                if k2 == key and f2 in B.STORES:
+                    x["alloc"] = dict(x["alloc"], **{f2: v2})
+            x["bms"] = x["A"] - sum(x["alloc"].values())
+            if any(lv == B.BLOCK for lv, _f in B.checks(dict(x, acked=True))):
+                raise RuntimeError(tr("{0}：各店合计和到货对不上（或件数是负的），先改好件数再确认", x["desc"]))
+    n = _bms_notes(settings, notes, actor)
+    before = {(k, f): ((n.edits.get(str(task["id"])) or {}).get(k) or {}).get(f) for k, f, _v in clean}
+    n.set_cells(task["id"], clean)
+    for key, field, value in clean:
+        B.apply_edit(task, key, field, value)
+    audit(actor or settings.get("user_name") or "", via, "bms_split_set_cells",
+          {"order": task["id"], "supplier": task["order"].get("supplier"), "cells": clean[:50]},
+          {"before": {f"{k}|{f}": v for (k, f), v in before.items()}})
+    return task
+
+
+def bms_split_clear(settings, task, keys=None, actor=None, via="desktop", notes=None):
+    """恢复程序建议：去掉这张单（或这几个商品）手改的件数和确认 → 去掉了几个商品"""
+    n = _bms_notes(settings, notes, actor)
+    have = dict(n.edits.get(str(task["id"])) or {})
+    gone = [k for k in have if not keys or k in keys]
+    n.clear(task["id"], keys)
+    audit(actor or settings.get("user_name") or "", via, "bms_split_clear",
+          {"order": task["id"], "supplier": task["order"].get("supplier"), "keys": list(keys or [])},
+          {"before": {k: have[k] for k in gone}})
+    return len(gone)
+
+
+def bms_split_manual_add(settings, receipt, plan, supplier="", actor=None, via="desktop", path=None, notes=None):
     """
     手动分货（用户 2026-12-03：程序对不上入库记录 / 分货单时，自己上传）：入库记录文件（CARICO 模板）+ 分货单（订单文件）。
-    先读一遍两个文件（读不了就报错、不记），记在这台电脑上（bms_split_manual.json），刷新后和自动的单一起显示 → 单号
+    先读一遍两个文件（读不了就报错、不记）。共享记录：不在同步文件夹里的文件复制一份进去（同事电脑也打得开）→ 单号
     """
     import bms_split as B
     a = B.read_receipt(receipt, supplier)
     pl = B.read_plan(plan)
     if not pl["items"]:
         raise RuntimeError(tr("分货单里读不到商品（要有门店页 FOIANO / MARLIA…、GRIGLIA PER TUTTI PDV，或门店名做列名的表）"))
-    data = B.load_manual(path)
-    tid = B.add_upload(data, receipt, plan, supplier or a["supplier"], by=actor or "")
-    B.save_manual(data, path)
+    n = _bms_notes(settings, notes, actor, manual=path)
+    tid = "m:" + os.path.splitext(os.path.basename(receipt))[0]
+    n.add_upload(tid, receipt, plan, supplier or a["supplier"])
     audit(actor or settings.get("user_name") or "", via, "bms_split_manual_add",
           {"receipt": receipt, "plan": plan, "supplier": supplier or a["supplier"]},
           {"id": tid, "lines": len(a["lines"]), "pcs": sum(x["qty"] for x in a["lines"]), "plan_items": len(pl["items"])})
     return tid
 
 
-def bms_split_manual_remove(settings, task_id, actor=None, via="desktop", path=None):
-    """删掉一张手动分货（只删这台电脑上的记录，不动文件）"""
-    import bms_split as B
-    data = B.load_manual(path)
-    n = len(data["uploads"])
-    data["uploads"] = [u for u in data["uploads"] if u.get("id") != task_id]
-    B.save_manual(data, path)
-    audit(actor or settings.get("user_name") or "", via, "bms_split_manual_remove", {"id": task_id},
-          {"removed": n - len(data["uploads"])})
-    return n - len(data["uploads"])
+def bms_split_manual_remove(settings, task_id, actor=None, via="desktop", path=None, notes=None):
+    """删掉一张手动分货（只删记录，不动入库记录 / 分货单文件）→ 删了几张"""
+    n = _bms_notes(settings, notes, actor, manual=path)
+    k = sum(1 for u in n.manual["uploads"] if u.get("id") == task_id)
+    if k:
+        n.remove_upload(task_id)
+    audit(actor or settings.get("user_name") or "", via, "bms_split_manual_remove", {"id": task_id}, {"removed": k})
+    return k
 
 
-def bms_split_set_plan(settings, task, plan, actor=None, via="desktop", path=None):
+def bms_split_set_plan(settings, task, plan, actor=None, via="desktop", path=None, notes=None):
     """一张单换一个分货单（自动找的不对时）：先读一遍，读得到商品才记 → read_plan 的结果；plan=None 恢复自动找的"""
     import bms_split as B
     pl = None
@@ -2509,76 +2574,64 @@ def bms_split_set_plan(settings, task, plan, actor=None, via="desktop", path=Non
         pl = B.read_plan(plan)
         if not pl["items"]:
             raise RuntimeError(tr("分货单里读不到商品（要有门店页 FOIANO / MARLIA…、GRIGLIA PER TUTTI PDV，或门店名做列名的表）"))
-    data = B.load_manual(path)
-    if task["order"].get("manual"):
-        u = next((u for u in data["uploads"] if u.get("id") == task["id"]), None)
-        if u is not None and plan:
-            u["plan"] = plan
-    elif plan:
-        data["plans"][str(task["id"])] = plan
-    else:
-        data["plans"].pop(str(task["id"]), None)
-    B.save_manual(data, path)
+    n = _bms_notes(settings, notes, actor, manual=path)
+    old = n.manual["plans"].get(str(task["id"]))
+    n.set_plan(task["id"], plan)
     audit(actor or settings.get("user_name") or "", via, "bms_split_set_plan",
           {"order": task["id"], "supplier": task["order"].get("supplier"), "plan": plan},
-          {"plan_items": len(pl["items"]) if pl else None})
+          {"plan_items": len(pl["items"]) if pl else None, "before": old})
     return pl
 
 
-def bms_split_set_stores(settings, task, stores, actor=None, via="desktop", path=None):
+def bms_split_set_stores(settings, task, stores, actor=None, via="desktop", path=None, notes=None):
     """
-    指定一张 BMS 单是哪几家店凑的（过渡期同事做的订单文件五家店都在、程序认不出来时，用户 2026-12-05 GLOBO）：
-    只记在这台电脑上（bms_split_manual.json）；stores 空 / None = 恢复程序自己认的 → 记下的门店号列表
+    指定一张 BMS 单是哪几家店凑的（过渡期同事做的订单文件五家店都在、程序认不出来时，用户 2026-12-05 GLOBO）。
+    stores 空 / None = 恢复程序自己认的 → 记下的门店号列表
     """
     import bms_split as B
     st = sorted({str(s) for s in (stores or []) if str(s) in B.STORES})
-    data = B.load_manual(path)
-    old = data["stores"].get(str(task["id"]))
-    if st:
-        data["stores"][str(task["id"])] = st
-    else:
-        data["stores"].pop(str(task["id"]), None)
-    B.save_manual(data, path)
+    n = _bms_notes(settings, notes, actor, manual=path)
+    old = n.manual["stores"].get(str(task["id"]))
+    n.set_stores(task["id"], st)
     audit(actor or settings.get("user_name") or "", via, "bms_split_set_stores",
           {"order": task["id"], "supplier": task["order"].get("supplier"), "stores": st}, {"before": old})
     return st
 
 
-def bms_split_link(settings, task, key, yes, actor=None, via="desktop", path=None):
+def bms_split_link(settings, task, key, yes, actor=None, via="desktop", path=None, notes=None):
     """
-    疑似换条码：人确认「是同一商品」（yes=True）/「不是同一商品」。记在这台电脑上（bms_split_links.json），
-    以后的单子这个新编号 / 条码也按原商品认。不改数据库（程序只读）；要关联的新条码用 bms_split_export_links 导出给人去录
+    疑似换条码：人确认「是同一商品」（yes=True）/「不是同一商品」。以后的单子这个新编号 / 条码也按原商品认。
+    不改数据库（程序只读）；要关联的新条码用 bms_split_export_links 导出给人去录 → links
     """
     import bms_split as B
     ln = next(x for x in task["lines"] if x["key"] == key)
     sw = ln.get("swap")
     if not sw:
         raise RuntimeError(tr("这一行没有疑似换条码"))
-    links = B.load_links(path)
-    B.set_link(links, ln, sw, yes, supplier=task["order"].get("supplier") or "", by=actor or "")
-    B.save_links(links, path)
+    lid = B.link_id(ln)
+    if not lid:
+        raise RuntimeError(tr("这一行没有商品编号也没有条码，记不了"))
+    n = _bms_notes(settings, notes, actor, links=path)
+    n.link(lid, B.link_rec(ln, sw, supplier=task["order"].get("supplier") or "", by=actor or ""), yes)
     audit(actor or settings.get("user_name") or "", via, "bms_split_link",
-          {"order": task["id"], "new": B.link_id(ln), "old": sw.get("code") or sw.get("ean"), "yes": bool(yes)}, None)
-    return links
+          {"order": task["id"], "new": lid, "old": sw.get("code") or sw.get("ean"), "yes": bool(yes)}, None)
+    return n.links
 
 
-def bms_split_unlink(settings, task, key, actor=None, via="desktop", path=None):
+def bms_split_unlink(settings, task, key, actor=None, via="desktop", path=None, notes=None):
     """取消「是同一商品」：这个商品下面换了条码到的那几行回到订单外商品"""
-    import bms_split as B
     ln = next(x for x in task["lines"] if x["key"] == key)
-    links = B.load_links(path)
     ids = [sw["id"] for sw in ln.get("swap_in") or ()]
-    for lid in ids:
-        B.unset_link(links, lid)
-    B.save_links(links, path)
+    n = _bms_notes(settings, notes, actor, links=path)
+    n.unlink(ids)
     audit(actor or settings.get("user_name") or "", via, "bms_split_unlink", {"order": task["id"], "ids": ids}, None)
-    return links
+    return n.links
 
 
-def bms_split_export_links(settings, out, actor=None, via="desktop", path=None):
+def bms_split_export_links(settings, out, actor=None, via="desktop", path=None, notes=None):
     """确认过的换条码 → Excel（给负责录数据的人在管理系统里关联新条码）→ 几条"""
     import bms_split as B
-    n = B.export_links(B.load_links(path), out)
+    n = B.export_links(_bms_notes(settings, notes, actor, links=path).links, out)
     audit(actor or settings.get("user_name") or "", via, "bms_split_export_links", {"path": out}, {"rows": n})
     return n
 
