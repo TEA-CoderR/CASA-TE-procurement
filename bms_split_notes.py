@@ -11,6 +11,12 @@ BMS 分货的人工记录（2026-12-11 用户选「共享记录 + 接进 MCP」�
 - 没设置订单跟踪文件夹的电脑照旧记在本机（LocalNotes），和以前一样。
 - 第一次用共享记录时把这台电脑以前本机记的搬过去一次（import 事件），本机的文件不删（cache 里留一个已搬过的标记）。
 
+扫码枪分货（2026-12-11 用户「1 可以，2 在扫码枪上要可以直接改，3 DDT 是我们这边生成门店清单导入 ITO」）也记在这里：
+  send / unsend（发到 / 撤回 BMS 扫码枪）、scan（扫码枪的事件：放好了 / 改件数 / 某店齐了 / 问办公室，按平台事件号去重；
+  改件数直接变成 edit，by 写扫码枪上的名字）、ddt / unddt（这家店的 ITO 清单生成了 = DDT 在做）、close（这张单扫码枪分完了）。
+  scan {"tasks": {单号: {sent, placed {商品 key: [门店号]}, ready {门店号: {by, at}}, ddt {门店号: 日期}, notes [...], closed}},
+        "pids": {平台事件号}}
+
 读出来的三份数据和以前的本机文件一样的格式（bms_split.build_task / load 不用改）：
   edits  {单号: {商品 key: {门店号 / "bms" / "ok": 值, by, at}}}
   manual {"uploads": [{id, receipt, plan, supplier, by, at}], "plans": {单号: 分货单路径}, "stores": {单号: [门店号]}}
@@ -42,6 +48,63 @@ def empty():
     return {}, {"uploads": [], "plans": {}, "stores": {}}, {"yes": {}, "no": {}}
 
 
+def empty_scan():
+    return {"tasks": {}, "pids": set()}
+
+
+def scan_task(scan, tid):
+    return scan["tasks"].setdefault(str(tid), {"sent": None, "placed": {}, "ready": {}, "ddt": {}, "notes": [], "closed": None})
+
+
+SCANNER = "（扫码枪）"
+
+
+def _scan_event(p, edits, scan, at):
+    """平台上 BMS 扫码枪的一条事件（bms_split_event）→ 扫码枪状态；改件数直接记成人工修改（不用办公室再改一次）"""
+    tid = str(p.get("extId") or "")
+    if not tid:
+        return
+    st = scan_task(scan, tid)
+    k, key = p.get("kind"), p.get("lineKey")
+    stores = [str(s) for s in p.get("stores") or ()]
+    who = str(p.get("byName") or "") + SCANNER
+    if k in ("placed", "unplaced") and key:
+        cur = set(st["placed"].get(key) or ())
+        cur = cur | set(stores) if k == "placed" else cur - set(stores)
+        if cur:
+            st["placed"][key] = sorted(cur)
+        else:
+            st["placed"].pop(key, None)
+        if k == "unplaced":
+            for s in stores:
+                st["ready"].pop(s, None)
+    elif k == "qty" and key:
+        alloc = {str(s): int(n) for s, n in (p.get("alloc") or {}).items()}
+        c = edits.setdefault(tid, {}).setdefault(key, {})
+        for s in ("1", "2", "3", "4", "5"):
+            if s in alloc or s in c or s in stores:
+                c[s] = int(alloc.get(s, 0))
+        c["bms"] = int(p.get("bms") or 0)
+        c["cnt"] = int(p.get("counted") or 0)
+        c.pop("ok", None)                      # 件数变了：要不要再看由提示决定
+        c["by"], c["at"] = who, at
+        left = [s for s in st["placed"].get(key) or () if s not in stores]
+        if left:
+            st["placed"][key] = left
+        else:
+            st["placed"].pop(key, None)
+        for s in stores:
+            st["ready"].pop(s, None)
+    elif k == "ready":
+        for s in stores:
+            st["ready"][s] = {"by": str(p.get("byName") or ""), "at": at}
+    elif k == "unready":
+        for s in stores:
+            st["ready"].pop(s, None)
+    elif k == "note":
+        st["notes"].append({"key": key or "", "text": str(p.get("text") or ""), "by": str(p.get("byName") or ""), "at": at})
+
+
 # ===================================================================== 改数据（共享 / 本机都用这几个）
 def put_link(links, lid, rec, yes):
     """确认「是同一商品」（yes）/「不是」：和 bms_split.set_link 一样的规则"""
@@ -55,11 +118,35 @@ def put_link(links, lid, rec, yes):
             links["yes"].pop(lid, None)
 
 
-def apply_event(e, edits, manual, links):
-    """一条记录 → 改三份数据（读的时候按时间一条条放）"""
+def apply_event(e, edits, manual, links, scan=None):
+    """一条记录 → 改三份数据 + 扫码枪状态（读的时候按时间一条条放）"""
     k = e.get("e")
     by, at = e.get("by") or "", str(e.get("t") or "")[:19]
-    if k == "edit":                            # 改件数 / 确认：cells = [[商品 key, 门店号 / bms / ok, 值]]
+    if scan is None:
+        scan = empty_scan()
+    if k == "scan":                            # 扫码枪的事件（几台电脑都取回同一条：按平台事件号只算一次）
+        for p in e.get("evs") or ():
+            pid = int(p.get("id") or 0)
+            if pid and pid in scan["pids"]:
+                continue
+            scan["pids"].add(pid)
+            _scan_event(p, edits, scan, str(p.get("at") or at)[:19])
+    elif k == "send":
+        st = scan_task(scan, e["task"])
+        st["sent"], st["closed"] = {"by": by, "at": at}, None
+    elif k == "unsend":
+        scan_task(scan, e["task"])["sent"] = None
+    elif k == "close":
+        scan_task(scan, e["task"])["closed"] = {"by": by, "at": at, "why": e.get("why") or ""}
+    elif k == "ddt":
+        st = scan_task(scan, e["task"])
+        for s in e.get("stores") or ():
+            st["ddt"][str(s)] = e.get("day") or at[:10]
+    elif k == "unddt":
+        st = scan_task(scan, e["task"])
+        for s in e.get("stores") or ():
+            st["ddt"].pop(str(s), None)
+    elif k == "edit":                            # 改件数 / 确认：cells = [[商品 key, 门店号 / bms / ok, 值]]
         d = edits.setdefault(str(e["task"]), {})
         for key, field, value in e.get("cells") or ():
             c = d.setdefault(key, {})
@@ -124,6 +211,7 @@ class _Base:
 
     def __init__(self):
         self.edits, self.manual, self.links = empty()
+        self.scan = empty_scan()
 
     # ---- 改（子类管怎么存）----
     def _do(self, evs):
@@ -159,6 +247,33 @@ class _Base:
         if lids:
             self._do([{"e": "unlink", "lids": list(lids)}])
 
+    # ---- 扫码枪（只有共享记录才有：同步文件夹里，几台电脑都看得到）----
+    def send(self, task_id):
+        self._do([{"e": "send", "task": str(task_id)}])
+
+    def unsend(self, task_id):
+        self._do([{"e": "unsend", "task": str(task_id)}])
+
+    def close(self, task_id, why=""):
+        self._do([{"e": "close", "task": str(task_id), "why": why}])
+
+    def set_ddt(self, task_id, stores, day=None):
+        self._do([{"e": "ddt", "task": str(task_id), "stores": [str(s) for s in stores], "day": day or _now()[:10]}])
+
+    def unset_ddt(self, task_id, stores):
+        self._do([{"e": "unddt", "task": str(task_id), "stores": [str(s) for s in stores]}])
+
+    def add_scan(self, events):
+        """平台取回的扫码枪事件 → 记下没记过的（按事件号）→ 新的几条"""
+        new = [dict(p, at=str(p.get("at") or "")) for p in events or () if int(p.get("id") or 0) not in self.scan["pids"]]
+        if new:
+            self._do([{"e": "scan", "evs": new}])
+        return len(new)
+
+    def scan_of(self, task_id):
+        return self.scan["tasks"].get(str(task_id)) or {"sent": None, "placed": {}, "ready": {}, "ddt": {}, "notes": [],
+                                                         "closed": None}
+
     def _keep(self, path, tid):
         return path
 
@@ -192,7 +307,7 @@ class LocalNotes(_Base):
         for e in evs:
             e.setdefault("t", _now())
             e.setdefault("by", self.me)
-            apply_event(e, self.edits, self.manual, self.links)
+            apply_event(e, self.edits, self.manual, self.links, self.scan)
         ep, mp, lp = self.paths
         kinds = {e["e"] for e in evs}
         if ep and kinds & {"edit", "clear"}:
@@ -258,9 +373,10 @@ class SharedNotes(_Base):
     def reload(self):
         sig = self.signature()
         self.edits, self.manual, self.links = empty()
+        self.scan = empty_scan()
         for e in self.events():
             try:
-                apply_event(e, self.edits, self.manual, self.links)
+                apply_event(e, self.edits, self.manual, self.links, self.scan)
             except (KeyError, TypeError, ValueError):
                 continue                                 # 坏的一行不影响别的
         self._sig = sig
@@ -275,7 +391,7 @@ class SharedNotes(_Base):
             for e in evs:
                 f.write(json.dumps(e, ensure_ascii=False, default=str) + "\n")
         for e in evs:
-            apply_event(e, self.edits, self.manual, self.links)
+            apply_event(e, self.edits, self.manual, self.links, self.scan)
         self._sig = self.signature()
 
     # ---- 文件 ----

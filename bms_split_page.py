@@ -53,6 +53,10 @@ def _add_thumbs(table, settings):
 
 class _Sig(QObject):
     done = Signal(object)
+    scan = Signal(object)            # 和扫码枪同步完（后台线程）
+
+
+SCAN_POLL_MS = 60000                 # 有单在扫码枪上分的时候，看着这一页每分钟和扫码枪同步一次
 
 
 class BmsSplitPage:
@@ -66,6 +70,8 @@ class BmsSplitPage:
         self.running = False
         self.sig = _Sig()
         self.sig.done.connect(self._loaded)
+        self.sig.scan.connect(self._scan_synced)
+        self.scan_busy = False
 
     def _me(self):
         cfg = self.settings.get("tracking") or {}
@@ -156,7 +162,21 @@ class BmsSplitPage:
             (tr("导出要关联的新条码"), self._export_links,
              tr("确认过「是同一商品」的换条码汇总成 Excel，给负责录数据的人在管理系统里把新条码关联到原商品（程序只读数据库，不自己加）")),
         ])
-        for b in (self.b_file, self.b_stores, self.b_reset, self.b_more, self.b_export):
+        # 扫码枪（2026-12-11）：核对好 →「发到扫码枪」；BMS 扫码枪上放好 / 改件数 / 齐了 →「生成 ITO 清单」导入 ITO 做 DDT
+        self.b_scan = CountButton(tr("发到扫码枪"), None)
+        self.b_scan.setObjectName("Primary")
+        self.b_scan.clicked.connect(self._scan_main)
+        self.acts_scan = {}
+        self.b_more.menu().addSeparator()
+        for name, fn, tip in ((tr("和扫码枪同步"), lambda: self._scan_sync(quiet=False),
+                               tr("取回 BMS 扫码枪上放好的 / 改的件数 / 齐了的店，发出去的单再发一次（有单在扫码枪上时每分钟自动同步）")),
+                              (tr("从扫码枪撤回"), self._scan_unsend, tr("这张单不在扫码枪上分了（扫码枪上打的勾留着，再发会接着用）"))):
+            a = self.b_more.menu().addAction(name)
+            a.setToolTip(tip)
+            a.triggered.connect(fn)
+            self.acts_scan[name] = a
+        self.b_export.setObjectName("")
+        for b in (self.b_file, self.b_stores, self.b_reset, self.b_more, self.b_export, self.b_scan):
             head.addWidget(b, 0, Qt.AlignTop)
         right.v.addLayout(head)
 
@@ -232,6 +252,10 @@ class BmsSplitPage:
         self._notes_timer.setInterval(NOTES_POLL_MS)
         self._notes_timer.timeout.connect(self._sync_notes)
         self._notes_timer.start()
+        self._scan_timer = QTimer(w)
+        self._scan_timer.setInterval(SCAN_POLL_MS)
+        self._scan_timer.timeout.connect(lambda: self._scan_sync(quiet=True))
+        self._scan_timer.start()
         return w
 
     def _on_show(self):
@@ -363,6 +387,9 @@ class BmsSplitPage:
         if c == 0:
             return t["order"]["supplier"]
         if c == 1:
+            import bms_scanner as BS
+            if self.notes is not None and BS.state_of(self.notes, t["id"])["sent"]:
+                return tr("扫码枪分完") if BS.state_of(self.notes, t["id"])["closed"] else tr("扫码枪分货中")
             return tr(B.STATE_TEXT[t["state"]])
         return ""
 
@@ -412,8 +439,9 @@ class BmsSplitPage:
     def _show(self, t):
         self.cur = t
         on = t is not None
-        for b in (self.b_file, self.b_stores, self.b_reset, self.b_export, self.b_ack, self.b_more):
+        for b in (self.b_file, self.b_stores, self.b_reset, self.b_export, self.b_ack, self.b_more, self.b_scan):
             b.setEnabled(on)
+        self._paint_scan()
         self._sel_changed()
         if on:
             man = bool(t["order"].get("manual"))
@@ -458,7 +486,18 @@ class BmsSplitPage:
                 T("warn"), tr("对单没把握：同一家供应商有几张差不多的单，先打开订单文件核对是不是这张"))
         if not t.get("has_plan"):
             sub += "<br><span style='color:{0}'>{1}</span>".format(T("err"), tr("读不到分货单：每家店分几件要你自己定"))
+        import bms_scanner as BS
+        import html as _h
+        if self.notes is not None:
+            stt = BS.status_text(t, self.notes)
+            if stt:
+                sub += "<br><b>" + _h.escape(tr(stt)) + "</b>"
+            for q in BS.state_of(self.notes, t["id"])["notes"][-3:]:
+                desc = next((x["desc"] for x in t["lines"] if x["key"] == q["key"]), "")
+                sub += "<br><span style='color:{0}'>{1}</span>".format(T("warn"), _h.escape(tr(
+                    "扫码枪 {0}（{1}）：{2}", q["by"], desc or "—", q["text"])))
         self.d_sub.setText(sub)
+        self._paint_scan()
 
     def _set_view(self, k):
         self.view = k
@@ -671,6 +710,151 @@ class BmsSplitPage:
         B.finish(t)
         self._after_change()
 
+    # ------------------------------------------------------------------ 扫码枪
+    def _paint_scan(self):
+        import bms_scanner as BS
+        t = self.cur
+        if not hasattr(self, "b_scan"):
+            return
+        st = BS.state_of(self.notes, t["id"]) if (t and self.notes is not None) else None
+        if not st or not st["sent"] or st["closed"]:
+            self.b_scan.setText(tr("发到扫码枪"))
+            self.b_scan.set_count(None)
+            self.b_scan.setToolTip(tr("核对好了（没有要看的、没有红字）→ 发到 BMS 扫码枪：扫一件看到每家店几件，放好打勾；"
+                                      "件数不对在扫码枪上直接改，这里马上看得到"))
+        else:
+            ready = [s for s, p in BS.progress(t, self.notes).items() if p["ready"] and not p["ddt"]]
+            self.b_scan.setText(tr("生成 ITO 清单"))
+            self.b_scan.set_count(len(ready) or None)
+            self.b_scan.setToolTip(tr("扫码枪上齐了的店：一店一个 Excel（导入 ITO 做 DDT），生成后扫码枪上这家店就不能再改"))
+        on = bool(st and st["sent"] and not st["closed"])
+        self.acts_scan[tr("从扫码枪撤回")].setEnabled(on)
+
+    def _scan_main(self):
+        import bms_scanner as BS
+        t = self.cur
+        if not t:
+            return
+        st = BS.state_of(self.notes, t["id"]) if self.notes is not None else None
+        if st and st["sent"] and not st["closed"]:
+            return self._scan_ito()
+        self._scan_send()
+
+    def _scan_send(self):
+        import bms_scanner as BS
+        import commands as C
+        from erp_widgets import BusyDialog
+        t = self.cur
+        bad = BS.send_problems(t)
+        if bad:
+            QMessageBox.information(self.win, tr("发到扫码枪"), tr("这张单还不能发：") + "\n· " + "\n· ".join(tr(b) for b in bad))
+            return
+        per = " · ".join(f"{B.STORE_SHORT[s]} {n:,}" for s, n in t["per_store"].items() if n)
+        r = QMessageBox.question(self.win, tr("发到扫码枪"), tr(
+            "{0}：{1} 个商品发到 BMS 扫码枪（{2}）。\n仓库扫一件就看到每家店几件；扫码枪上改的件数直接算数，这里也会变。"
+            "\n记在同步文件夹，同事电脑也看得到；可以撤回。", t["order"]["supplier"], len(t["lines"]), per))
+        if r != QMessageBox.Yes:
+            return
+        res, err = BusyDialog.run(self.win, tr("发到扫码枪"), tr("正在发到平台"),
+                                  lambda: C.bms_scanner_send(self.settings, t, actor=self._me(), notes=self.notes, tasks=self.tasks))
+        if err:
+            QMessageBox.warning(self.win, tr("发到扫码枪"), str(err))
+            self._after_change()
+            return
+        self.win.log(tr("BMS 分货：{0} 发到扫码枪", t["order"]["supplier"]))
+        self._after_change()
+        self.win.show_toast(tr("已发到 BMS 扫码枪"), ms=8000, action=(tr("撤销"), self._scan_unsend))
+
+    def _scan_unsend(self):
+        import commands as C
+        from erp_widgets import BusyDialog
+        t = self.cur
+        if not t:
+            return
+        _r, err = BusyDialog.run(self.win, tr("从扫码枪撤回"), tr("正在发到平台"),
+                                 lambda: C.bms_scanner_unsend(self.settings, t, actor=self._me(), notes=self.notes, tasks=self.tasks))
+        if err:
+            QMessageBox.warning(self.win, tr("从扫码枪撤回"), str(err))
+        self._after_change()
+
+    def _scan_sync(self, quiet=True):
+        """后台和扫码枪同步（取回 + 再发）；quiet = 定时的：没有单在扫码枪上 / 页面没在看就不做"""
+        import bms_scanner as BS
+        import commands as C
+        if self.scan_busy or self.running or not self.res or self.notes is None or not getattr(self.notes, "shared", False):
+            return
+        if quiet and (self.page is None or not self.page.isVisible()
+                      or not any(BS.is_open(self.notes, t["id"]) for t in self.tasks)):
+            return
+        import booking_api as BA
+        if not BA.ready(self.settings):
+            if not quiet:
+                QMessageBox.information(self.win, tr("和扫码枪同步"), tr("还没设置预约平台（设置 → 预约平台）"))
+            return
+        self.scan_busy = True
+        tasks, notes, me = self.tasks, self.notes, self._me()
+
+        def work():
+            try:
+                out = C.bms_scanner_sync(self.settings, tasks, actor=me, notes=notes)
+                self.sig.scan.emit((out, None, quiet))
+            except Exception as e:                    # noqa: BLE001
+                self.sig.scan.emit((None, str(e), quiet))
+        threading.Thread(target=work, name="bms-scanner-sync", daemon=True).start()
+
+    def _scan_synced(self, payload):
+        out, err, quiet = payload
+        self.scan_busy = False
+        if err:
+            self.win.log(tr("⚠ BMS 扫码枪同步没成功：{0}", err))
+            if not quiet:
+                QMessageBox.warning(self.win, tr("和扫码枪同步"), err)
+            return
+        if out["events"] or not quiet:
+            self.win.log(tr("BMS 扫码枪：取回 {0} 条", out["events"]))
+        if self.cur:
+            self._after_change()
+            self._sel_changed()
+        else:
+            self.ctl_t.render()
+        if not quiet:
+            self.win.show_toast(tr("和扫码枪同步好了：取回 {0} 条", out["events"]))
+
+    def _scan_ito(self):
+        import bms_scanner as BS
+        import commands as C
+        from erp_widgets import BusyDialog, open_file
+        t = self.cur
+        dlg = ItoDialog(self.win, t, BS.progress(t, self.notes))
+        if dlg.exec() != QDialog.Accepted or not dlg.stores:
+            return
+        stores = dlg.stores
+        prog = BS.progress(t, self.notes)
+        not_ready = [s for s in stores if not prog[s]["ready"]]
+        force = False
+        if not_ready:
+            r = QMessageBox.question(self.win, tr("生成 ITO 清单"), tr(
+                "{0} 在扫码枪上还没「齐了」，确定照程序现在的件数生成？", " · ".join(B.STORE_NAMES[s] for s in not_ready)))
+            if r != QMessageBox.Yes:
+                return
+            force = True
+        res, err = BusyDialog.run(self.win, tr("生成 ITO 清单"), tr("正在读商家编码 / BMS 库存（只读）、写清单并逐行核对"),
+                                  lambda: C.bms_scanner_export_ito(self.settings, t, stores, actor=self._me(), notes=self.notes,
+                                                                   force=force, tasks=self.tasks))
+        if err:
+            QMessageBox.warning(self.win, tr("生成 ITO 清单"), str(err))
+            return
+        files = res["files"]
+        for s, p in files:
+            self.win.log(tr("BMS 分货：{0} 的 ITO 清单 {1}", B.STORE_NAMES[s], p))
+        self._after_change()
+        if files:
+            open_file(self.win, os.path.dirname(files[0][1]))
+            done = [s for s, _p in files]
+            self.win.show_toast(tr("生成了 {0} 张 ITO 清单（扫码枪上这几家店不能再改）", len(files)), ms=10000,
+                                action=(tr("撤销"), lambda: (C.bms_scanner_unddt(self.settings, t, done, actor=self._me(),
+                                                                                notes=self.notes), self._after_change())))
+
     def _after_change(self):
         self._paint_head()
         self._paint_kpis()
@@ -882,6 +1066,49 @@ class BmsSplitPage:
             self.ctl.render()
             if self.cur:
                 self._paint_head()
+
+
+class ItoDialog(QDialog):
+    """选几家店生成 ITO 清单：齐了、还没生成的默认勾上"""
+
+    def __init__(self, win, task, prog):
+        super().__init__(win)
+        from PySide6.QtWidgets import QCheckBox, QPushButton
+        from erp_widgets import fit_to_screen
+        self.setWindowTitle(tr("生成 ITO 清单"))
+        self.stores = []
+        v = QVBoxLayout(self)
+        v.setContentsMargins(20, 16, 20, 16)
+        v.setSpacing(8)
+        h = QLabel(tr("{0} · 选门店", task["order"]["supplier"]) + " ⓘ")
+        h.setObjectName("Section")
+        h.setToolTip(tr("一店一个 Excel（门店调货导出 DDT 同一个格式，库存是 BMS 的），放在同步文件夹「Distribuzione BMS (programma)\\DDT」，"
+                        "导入 ITO 做 DDT。写好后逐行和程序的分配核对，对不上就不留文件"))
+        v.addWidget(h)
+        self.boxes = {}
+        for s, p in prog.items():
+            if not p["pieces"]:
+                continue
+            state = tr("DDT 已生成") if p["ddt"] else tr("齐了") if p["ready"] else tr("还差 {0} 个商品", p["todo"])
+            cb = QCheckBox(f"{B.STORE_NAMES[s]} · {tr('{0} 个商品 · {1:,} 件', p['products'], p['pieces'])} · {state}")
+            cb.setChecked(bool(p["ready"]) and not p["ddt"])
+            self.boxes[s] = cb
+            v.addWidget(cb)
+        row = QHBoxLayout()
+        row.addStretch()
+        cancel = QPushButton(tr("取消"))
+        cancel.clicked.connect(self.reject)
+        ok = QPushButton(tr("生成清单"))
+        ok.setObjectName("Primary")
+        ok.clicked.connect(self._go)
+        row.addWidget(cancel)
+        row.addWidget(ok)
+        v.addLayout(row)
+        fit_to_screen(self)
+
+    def _go(self):
+        self.stores = [s for s, cb in self.boxes.items() if cb.isChecked()]
+        self.accept()
 
 
 class UnmatchedDialog(QDialog):
