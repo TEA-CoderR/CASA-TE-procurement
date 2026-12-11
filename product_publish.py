@@ -17,7 +17,8 @@ import uuid
 from datetime import date, timedelta
 
 PART = 4000
-PART_SALES = 1500      # 带销量的一行大很多：平台 nginx 一次最多 2 MB
+PART_SALES = 2000      # 带销量的一行大很多：平台 nginx 一次最多 2 MB（2026-12-11 实测 2000 行最大 0.9 MB）
+MAX_PARTS = 190        # 平台一次发布最多收 200 段（留一点余量）：商品多了每段自动放大
 PAGE = 2000
 STORES = (0, 1, 2, 3, 4, 5)
 SALES_STORES = (1, 2, 3, 4, 5)        # vendite_list_N（0 = 仓库，没有销售）
@@ -202,7 +203,8 @@ def push(settings, rows, data_date=None, session=None, sales_month=None, log=pri
     if not rows:
         raise RuntimeError("一个商品都没读到，这次不发（发空的会把扫码枪的商品信息全清掉）")
     def send(rs, month):
-        size = PART_SALES if month else PART
+        # 2026-12-11：带销量每段 1500 行 → 33.9 万个商品 227 段，超过平台的 200 段，销量被整个丢掉
+        size = max(PART_SALES if month else PART, math.ceil(len(rs) / MAX_PARTS))
         parts = max(1, math.ceil(len(rs) / size))
         up = uuid.uuid4().hex[:16]
         removed = 0

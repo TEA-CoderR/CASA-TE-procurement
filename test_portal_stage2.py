@@ -215,3 +215,16 @@ def test_product_push_smaller_parts_with_sales(monkeypatch):
     assert sum(len(b["rows"]) for b in sent) == len(rows)
     import json
     assert max(len(json.dumps(b)) for b in sent) < 2_000_000
+
+
+def test_product_push_never_more_than_platform_parts(monkeypatch):
+    """商品多了每段自动放大，一次发布不超过平台收的 200 段（2026-12-11：33.9 万商品带销量 227 段，销量被丢掉）"""
+    import booking_api as BA
+    import product_publish as PP
+    sent = []
+    monkeypatch.setattr(BA, "_call", lambda s, m, p, body=None, session=None: sent.append(body) or {"removed": 0})
+    monkeypatch.setattr(PP, "PART_SALES", 3)
+    monkeypatch.setattr(PP, "MAX_PARTS", 10)
+    rows = [[str(i), str(i), "X", "", "", 1.0, None, None, {"1": 1}, {"1": {"m": [1] * 24, "d30": 1}}] for i in range(95)]
+    res = PP.push({}, rows, None, sales_month="2026-12", log=lambda *_: None)
+    assert res["parts"] == 10 and len(sent) == 10 and sum(len(b["rows"]) for b in sent) == 95
