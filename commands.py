@@ -627,7 +627,7 @@ def portal_receipt_photo(settings, portal_id, path, via="desktop"):
 
 
 def products_publish(settings, db=None, via="desktop", session=None, log=print):
-    """扫码枪「Scheda prodotto」：全部商品（名称、卖价、特价、各门店库存）发到预约平台（product_publish）。
+    """扫码枪「Scheda prodotto」：全部商品（名称、卖价、特价、各门店库存、各店近 24 个月月销量）发到预约平台（product_publish）。
     → {"rows", "parts", "removed"}。数据库只读；读不到商品就不发（不会把平台上的清空）"""
     import product_publish as PP
     import reorder_service as R
@@ -639,7 +639,16 @@ def products_publish(settings, db=None, via="desktop", session=None, log=print):
             data_date = str(R.sales_latest(db) or "")[:10] or None
         except Exception:                           # noqa: BLE001  没有日期就不写
             data_date = None
-        res = PP.push(settings, rows, data_date, session=session)
+        month = None
+        if (settings or {}).get("product_sales", True):
+            # 每家店近 24 个月月销量（2026-12-10 用户：Scheda prodotto 要看所有商品的销量）；查不动只是这次不发销量
+            try:
+                sales, month = PP.read_sales(db, [r[1] for r in rows], log=log)
+                PP.add_sales(rows, sales)
+            except Exception as e:                  # noqa: BLE001
+                month = None
+                log(f"扫码枪商品信息：销量没读到，这次只发价格和库存（{R.db_error_text(e)}）")
+        res = PP.push(settings, rows, data_date, session=session, sales_month=month, log=log)
     finally:
         if own:
             try:
