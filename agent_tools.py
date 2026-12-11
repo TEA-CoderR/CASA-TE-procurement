@@ -506,12 +506,16 @@ def bms_split_detail(ctx, args):
     return {"单号": t["id"], "供应商": t["order"]["supplier"], "状态": B.STATE_TEXT[t["state"]],
             "凑单门店": [B.STORE_NAMES.get(s, s) for s in t.get("stores") or []], "凑单门店来源": how,
             "按到货推测的凑单门店": [B.STORE_NAMES.get(s, s) for s in t.get("stores_guess") or []],
-            "商品": [{"编号": x["code"], "条码": x["ean"], "品名": x["desc"], "情况": B.KIND_TEXT[x["kind"]],
+            "人工记录": getattr(res.get("notes"), "where", "") or None,
+            "商品": [{"商品键": x["key"], "编号": x["code"], "条码": x["ean"], "品名": x["desc"], "情况": B.KIND_TEXT[x["kind"]],
                     "分货单": {B.STORE_NAMES[s]: n for s, n in x["planned"].items()}, "到了": x["A"],
                     "建议": {B.STORE_NAMES[s]: n for s, n in x["alloc"].items() if n}, "留 BMS": x["bms"],
                     "已调拨": {B.STORE_NAMES[s]: n for s, n in x["done"].items()},
                     "提示": [f for _lv, f in x["flags"]],
-                    "疑似换条码": (x.get("swap") or {}).get("desc")} for x in lines[: int(args.get("limit") or 60)]]}
+                    "疑似换条码": (x.get("swap") or {}).get("desc"),
+                    "手改过": (x.get("by") or True) if x.get("edited") else None, "已确认": bool(x.get("acked")) or None,
+                    "换了条码到的": [sw.get("desc") or sw.get("id") for sw in x.get("swap_in") or ()] or None}
+                   for x in lines[: int(args.get("limit") or 60)]]}
 
 
 def build_tools():

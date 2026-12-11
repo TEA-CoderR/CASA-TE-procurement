@@ -175,3 +175,35 @@ def test_page_barcode_column_and_stores(tmp_path, monkeypatch):
     assert B.load_manual()["stores"]["g"] == ["3", "4", "5"]
     acts[-1][1]()                                                      # 撤销
     assert pg.cur["stores_how"] == "plan" and "g" not in B.load_manual()["stores"]
+
+
+def test_page_shared_notes_follow_colleague(tmp_path, monkeypatch):
+    """共享记录（2026-12-11）：这台电脑改的写进同步文件夹；同事改的看着这一页时自动套上（不读数据库）"""
+    import main as M
+    import bms_split_page as P
+    import bms_split_notes as N
+    import commands as C
+    monkeypatch.setattr(C, "audit", lambda *a, **k: None)
+    plan = B.read_plan(_nuncas(tmp_path))
+    o = {"id": "o1", "date": date(2026, 11, 20), "supplier": "NUNCAS"}
+    t = B.finish(B.build_task(o, plan, [_arr(1, date(2026, 12, 1), "NUNCAS", [("354326", "", 48, "")])], {}))
+    t["_plan"] = plan
+    folder = str(tmp_path / N.DIR)
+    mine = N.SharedNotes(folder, me="anna", host="PC1").reload()
+    win = _Win()
+    pg = P.BmsSplitPage(win, {"show_images": False}, M._UI)
+    pg.refresh = lambda: None
+    win.setCentralWidget(pg.build())
+    win.show()
+    pg._loaded(({"tasks": [t], "unmatched": [], "errors": [], "today": date(2026, 12, 2), "ctx": {"barcodes": {}},
+                 "notes": mine}, None))
+    wool = next(x for x in pg.cur["lines"] if x["code"] == "354326")
+    k = next(k for k in range(pg.t.rowCount()) if pg._cell_line(k) is wool)
+    pg._stepped(pg.t.item(k, P.C_STORE0), wool["alloc"]["1"] - 1)
+    other = N.SharedNotes(folder, me="marco", host="PC2").reload()
+    assert other.edits["o1"][wool["key"]]["1"] == 6                     # 同事电脑读得到
+    other.set_cells("o1", [(wool["key"], "2", 6), (wool["key"], "bms", 12)])
+    other.set_stores("o1", ["1", "2"])
+    pg._sync_notes()
+    w2 = next(x for x in pg.cur["lines"] if x["code"] == "354326")
+    assert w2["alloc"]["2"] == 6 and w2["bms"] == 12 and pg.cur["stores"] == ["1", "2"]
