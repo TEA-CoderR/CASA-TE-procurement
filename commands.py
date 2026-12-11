@@ -2645,6 +2645,121 @@ def bms_split_export_links(settings, out, actor=None, via="desktop", path=None, 
     return n
 
 
+# ===================================================================== BMS 分货上扫码枪（2026-12-11）
+def _bms_who(settings, actor):
+    return actor or settings.get("user_name") or ""
+
+
+def bms_scanner_send(settings, task, actor=None, via="desktop", notes=None, tasks=None, sync=True, session=None):
+    """
+    核对好的单发到 BMS 扫码枪（记在共享记录，下一次同步整份发到平台）。有红字 / 没确认的提示 / 凑单门店没确认 → 不发。
+    tasks 给了（这一页读到的全部单）就马上同步一次 → {"sent", "sync"}；撤销 = bms_scanner_unsend
+    """
+    import bms_scanner as BS
+    n = _bms_notes(settings, notes, actor)
+    if not n.shared:
+        raise RuntimeError(tr("扫码枪分货要先在设置里选订单跟踪文件夹（记录放同步文件夹，几台电脑都看得到）"))
+    bad = BS.send_problems(task)
+    if bad:
+        raise RuntimeError(tr("这张单还不能发到扫码枪：{0}", "；".join(bad)))
+    BS.split_out(task, n)                           # 各店 + 留 BMS ≠ 到了 → 这里就挡住
+    n.send(task["id"])
+    out = {"sent": str(task["id"]), "sync": None}
+    audit(_bms_who(settings, actor), via, "bms_scanner_send", {"task": task["id"]})
+    if sync and tasks is not None:
+        out["sync"] = bms_scanner_sync(settings, tasks, actor=actor, via=via, notes=n, session=session)
+    return out
+
+
+def bms_scanner_unsend(settings, task, actor=None, via="desktop", notes=None, tasks=None, sync=True, session=None):
+    """从扫码枪撤回（下一次同步平台上取消；扫码枪上打的勾留在共享记录里）"""
+    n = _bms_notes(settings, notes, actor)
+    n.unsend(task["id"])
+    audit(_bms_who(settings, actor), via, "bms_scanner_unsend", {"task": task["id"]})
+    out = {"unsent": str(task["id"]), "sync": None}
+    if sync and tasks is not None:
+        out["sync"] = bms_scanner_sync(settings, tasks, actor=actor, via=via, notes=n, session=session)
+    return out
+
+
+def bms_scanner_sync(settings, tasks, actor=None, via="desktop", notes=None, session=None, publish=True, save=True):
+    """
+    和 BMS 扫码枪同步一次（bms_scanner.sync）：取回扫码枪打的勾 / 改的件数 / 齐了的店，记进共享记录并套到 tasks 上；
+    发出去的单整份发到平台。→ {"events", "closed", "sent"}
+    """
+    import bms_scanner as BS
+    n = _bms_notes(settings, notes, actor)
+    out = BS.sync(settings, n, tasks, session=session, publish=publish)
+    if save:
+        from settings import save_settings
+        save_settings(settings)                      # 取到哪（cursor）
+    audit(_bms_who(settings, actor), via, "bms_scanner_sync", {"cursor": BS.cfg(settings).get("cursor")},
+          {"events": out["events"], "closed": out["closed"], "sent": out["sent"]})
+    return out
+
+
+def bms_scanner_export_ito(settings, task, stores, folder=None, actor=None, via="desktop", notes=None, db=None,
+                           force=False, tasks=None, sync=True, session=None, prods=None, stock=None):
+    """
+    几家店的 ITO 清单（导入 ITO 做 DDT）：一店一个 Excel，写好逐行核对；记这几家店「DDT 在做」（扫码枪上锁住），
+    每家店都生成了 → 这张单关掉。发到了扫码枪、扫码枪上还没「齐了」的店要 force（界面上先问）。
+    → {"files": [(门店号, 路径)], "not_ready": [门店号], "closed", "sync"}；撤销 = bms_scanner_unddt
+    """
+    import bms_scanner as BS
+    n = _bms_notes(settings, notes, actor)
+    stores = [str(s) for s in stores]
+    st = BS.state_of(n, task["id"])
+    bad = [x for x in task["lines"] if B_level(x) == "block"]
+    if bad:
+        raise RuntimeError(tr("这张单有红字（{0}），先改好再生成清单", bad[0]["desc"]))
+    not_ready = [s for s in stores if st["sent"] and not st["ready"].get(s)]
+    if not_ready and not force:
+        return {"files": [], "not_ready": not_ready, "closed": [], "sync": None}
+    folder = folder or BS.ito_folder(settings)
+    if not folder:
+        raise RuntimeError(tr("没设置订单跟踪文件夹：清单放哪要自己选"))
+    own = db is None and prods is None
+    if own:
+        import reorder_service as R
+        db = R.make_db(settings.get("db") or None)
+    try:
+        files = BS.export_ito(task, stores, folder, db=db, prods=prods, stock=stock)
+    finally:
+        if own:
+            try:
+                db.engine.dispose()
+            except Exception:                       # noqa: BLE001
+                pass
+    done = [s for s, _p in files]
+    if done and n.shared:
+        n.set_ddt(task["id"], done)
+    closed = BS.auto_close([task], n) if n.shared else []
+    audit(_bms_who(settings, actor), via, "bms_scanner_export_ito", {"task": task["id"], "stores": stores, "force": force},
+          {"files": [p for _s, p in files], "closed": closed})
+    out = {"files": files, "not_ready": not_ready, "closed": closed, "sync": None}
+    if sync and tasks is not None and n.shared and st["sent"]:
+        try:
+            out["sync"] = bms_scanner_sync(settings, tasks, actor=actor, via=via, notes=n, session=session)
+        except Exception as e:                      # noqa: BLE001  清单已经好了；扫码枪下次同步再锁
+            out["sync_error"] = str(e)
+    return out
+
+
+def bms_scanner_unddt(settings, task, stores, actor=None, via="desktop", notes=None):
+    """撤销「DDT 在做」（清单生成错了要重来）：这几家店扫码枪上又能改；关了的单重新打开（再发一次）"""
+    n = _bms_notes(settings, notes, actor)
+    n.unset_ddt(task["id"], stores)
+    st = n.scan_of(task["id"])
+    if st["closed"] and st["sent"]:
+        n.send(task["id"])
+    audit(_bms_who(settings, actor), via, "bms_scanner_unddt", {"task": task["id"], "stores": list(stores)})
+
+
+def B_level(x):
+    import bms_split as B
+    return B.level(x)
+
+
 # ===================================================================== 供应商 Griglia：写回 SCHEDA（2026-12-05 第 3 步）
 SCHEDA_BACKUPS = 5        # 同步文件夹 Griglia programma\backup 里每份 SCHEDA 留最近 5 份写回前的备份（别的电脑也能撤销）
 

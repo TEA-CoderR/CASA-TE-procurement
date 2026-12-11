@@ -101,3 +101,58 @@ def test_tools_registered():
     names = {t.name for t in MT.build_tools()}
     assert {"bms_split_set_prepare", "bms_split_stores_prepare", "bms_split_link_prepare", "bms_split_manual_prepare",
             "bms_split_export", "bms_split_list", "bms_split_detail"} <= names
+
+
+# ===================================================================== 扫码枪（2026-12-11）
+@pytest.fixture
+def platform(monkeypatch):
+    import booking_api as BA
+    calls = []
+
+    def fake_call(st, method, path, body=None, params=None, session=None):
+        calls.append((method, path, body))
+        if method == "GET":
+            return {"events": [], "next": int(params["after"])}
+        return {"written": len(body["splits"]), "closed": 0}
+    monkeypatch.setattr(BA, "_call", fake_call)
+    monkeypatch.setattr("settings.save_settings", lambda s: None)
+    return calls
+
+
+def test_scanner_send_needs_ticket_and_undo_withdraws(ctx, platform):
+    assert MB.scanner_status(ctx, {})["单"] == []                           # 还没有发出去的
+    p = MB.scanner_send_prepare(ctx, {"order": "o1"})
+    assert p["确认号"] and not platform                                     # 只准备：平台没动
+    MT.apply_change(ctx, {"ticket": p["确认号"]})
+    import bms_scanner as BS
+    assert BS.is_open(ctx["bms"]["notes"], "o1")
+    put = [c for c in platform if c[0] == "PUT"][-1]
+    assert [s["extId"] for s in put[2]["splits"]] == ["o1"]
+    st = MB.scanner_status(ctx, {})["单"]
+    assert st[0]["单号"] == "o1" and "FOIANO" in st[0]["门店"]
+    with pytest.raises(RuntimeError):                                       # 已经在扫码枪上
+        MB.scanner_send_prepare(ctx, {"order": "o1"})
+    MT.undo_change(ctx, {"ticket": p["确认号"]})
+    assert not BS.is_open(ctx["bms"]["notes"], "o1")
+    assert platform[-1][0] == "PUT" and platform[-1][2]["splits"] == [] and platform[-1][2]["allowEmpty"]
+
+
+def test_scanner_sync_and_ito_prepare(ctx, platform):
+    p = MB.scanner_sync_prepare(ctx, {})
+    r = MT.apply_change(ctx, {"ticket": p["确认号"]})
+    assert "取回 0 条" in r["结果"]
+    MT.apply_change(ctx, {"ticket": MB.scanner_send_prepare(ctx, {"order": "o1"})["确认号"]})
+    with pytest.raises(RuntimeError):                                       # 还没有齐了的店
+        MB.scanner_ito_prepare(ctx, {"order": "o1"})
+    with pytest.raises(RuntimeError):                                       # 没齐的店要 force
+        MB.scanner_ito_prepare(ctx, {"order": "o1", "stores": ["FOIANO"]})
+    p = MB.scanner_ito_prepare(ctx, {"order": "o1", "stores": ["FOIANO"], "force": True})
+    assert p["确认号"]
+
+
+def test_scanner_tools_blocked_in_rehearsal(ctx, platform, monkeypatch):
+    import mcp_deter as MD
+    monkeypatch.setattr(MD, "is_test", lambda c: True)
+    for f in (MB.scanner_sync_prepare, MB.scanner_send_prepare, MB.scanner_ito_prepare):
+        with pytest.raises(RuntimeError):
+            f(ctx, {"order": "o1"})

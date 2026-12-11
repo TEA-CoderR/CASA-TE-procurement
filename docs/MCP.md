@@ -94,6 +94,10 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
 - 直接做（只写本机 Excel）：`bms_split_export`（门店分货清单，导出后逐行核对，红字不导出）、`bms_split_export_links`（要在管理系统里关联的新条码）。
 - item = 商品键 / 编号 / 条码；order = 单号 / 供应商名。准备之前先套上同事刚写的记录（`mcp_bms._res`）。演练模式下写操作都挡住。
 - 程序窗口开着、看着 BMS 分货页时每 20 秒看一眼共享记录，AI 改的会自己套上（`bms_split_page._sync_notes`）。
+- **扫码枪分货（2026-12-11）**：只读 `bms_scanner_status`（发到扫码枪的单、每家店放好了多少 / 齐了 / ITO 清单生成了、扫码枪上问办公室的话）；
+  两步 `bms_scanner_send_prepare`（核对好的单发到 BMS 扫码枪，withdraw=true 撤回；有红字 / 没确认的不能发）、`bms_scanner_sync_prepare`（取回扫码枪的事件，扫码枪上改的件数直接算数）、
+  `bms_scanner_ito_prepare`（一店一个 ITO 清单 Excel，导入 ITO 做 DDT；没齐的店要用户同意 force=true；生成后扫码枪上这几家店锁住，撤销 = 解锁）。
+  业务：`bms_scanner.py` + `commands.bms_scanner_*`；平台 `/api/erp/bms-splits`、`/api/erp/bms-split-events`；测试 test_bms_scanner.py、test_mcp_bms.py。
 - 业务：`bms_split_notes.py`（共享记录）+ `commands.bms_split_*`；测试 test_mcp_bms.py、test_bms_split_notes.py。
 
 ### 门店端订单跟踪第 2 期 / 扫码枪商品信息（2026-12-08，`mcp_portal.py`）

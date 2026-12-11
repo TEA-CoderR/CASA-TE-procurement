@@ -756,8 +756,13 @@ def checks(line):
                         f"{STORE_NAMES.get(s, s)} 这一个商品 €{n * line['price']:,.0f}"))
     if pack > 1 and A > 0 and A % pack and k != MISSING:
         out.append((CHECK, f"箱规不一致：到了 {A} 件，不是每箱 {pack} 件的整数倍"))
-    if sum(alloc.values()) + line["bms"] != A:
-        out.append((BLOCK, f"各店合计 {sum(alloc.values())} + 留 BMS {line['bms']} ≠ 到了 {A} 件"))
+    have = A if line.get("counted") is None else int(line["counted"])
+    if line.get("counted") is not None:      # 扫码枪上点到的和入库单不一样：照扫码枪的分，提示去核对入库单
+        out.append((CHECK, f"扫码枪点到 {have} 件，入库单是 {A} 件（{line.get('by') or ''}），核对入库单"))
+        if A > 0 and have >= BIG_X * A:
+            out.append((BIG, f"扫码枪点到的是入库单的 {have / A:.0f} 倍，先核对"))
+    if sum(alloc.values()) + line["bms"] != have:
+        out.append((BLOCK, f"各店合计 {sum(alloc.values())} + 留 BMS {line['bms']} ≠ 到了 {have} 件"))
     if any(n < 0 for n in alloc.values()) or line["bms"] < 0:
         out.append((BLOCK, "件数不能是负的"))
     return out
@@ -913,12 +918,14 @@ def _line(it, arrived, how, cover, sales, edits, transfers, first, prefer=None):
         bms = int(ed["bms"])
     elif any(s in ed for s in STORES):
         bms = arrived - sum(v for v in alloc.values())
+    cnt = ed.get("cnt")                    # BMS 扫码枪上点到的件数（和入库单不一样时，扫码枪改了就算数）
     alloc = {s: n for s, n in alloc.items() if n or s in it["planned"]}
     ln = {"key": it["key"], "code": code, "ean": it.get("ean") or "", "sup_code": it.get("sup_code") or "",
           "desc": it.get("desc") or "", "pack": int(it.get("pack") or 0), "price": float(it.get("price") or 0.0),
           "planned": dict(it["planned"]), "P": sum(it["planned"].values()), "A": int(arrived), "how": how,
           "kind": kind, "suggested": sug, "alloc": alloc, "bms": bms, "edited": bool(ed),
-          "acked": bool(ed.get("ok")), "by": ed.get("by") or "", "done": done_of(transfers, code, first)}
+          "acked": bool(ed.get("ok")), "by": ed.get("by") or "", "done": done_of(transfers, code, first),
+          "counted": int(cnt) if cnt is not None and int(cnt) != int(arrived) else None}
     ln["flags"] = checks(ln)
     return ln
 
@@ -993,7 +1000,7 @@ def apply_edit(task, key, field, value):
         ln["edited"] = True
     else:
         ln["alloc"][field] = int(value)
-        ln["bms"] = ln["A"] - sum(ln["alloc"].values())
+        ln["bms"] = (ln["A"] if ln.get("counted") is None else ln["counted"]) - sum(ln["alloc"].values())
         ln["edited"] = True
     ln["flags"] = checks(ln)
     return finish(task)
