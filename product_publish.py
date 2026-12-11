@@ -22,7 +22,7 @@ PAGE = 2000
 STORES = (0, 1, 2, 3, 4, 5)
 SALES_STORES = (1, 2, 3, 4, 5)        # vendite_list_N（0 = 仓库，没有销售）
 SALES_MONTHS = 24
-SALES_CHUNK = 1000
+SALES_SPAN = 5000        # 一条查询查多少个编号的区间（5000 个编号 ≈ 最多 1.2 万行结果）
 
 
 def _num(v):
@@ -137,7 +137,7 @@ def read_sales(db, codes, today=None, log=print):
     """
     每家店每个商品近 SALES_MONTHS 个月每月卖了几件 + 最近 30 天卖了几件
     → ({编号: {"门店号": {"m": [件数 × 24], "d30": 件数}}}, 'YYYY-MM' 最后一个月)。
-    只读；一家店一家店、SALES_CHUNK 个编号一段查（大查询会被 VPN 丢包）。一件没卖的店不放进去。
+    只读；一家店一家店、按 SALES_SPAN 个编号的区间查（查询要短：VPN 发不出 2 KB 以上的查询）。一件没卖的店不放进去。
     """
     import reorder_service as R
     keys = R.month_keys(SALES_MONTHS, today)
@@ -145,24 +145,30 @@ def read_sales(db, codes, today=None, log=print):
     since = date(keys[0][0], keys[0][1], 1)
     d30 = (today or date.today()) - timedelta(days=30)
     ids = sorted({int(c) for c in codes if str(c).strip().lstrip("-").isdigit()})
+    want = set(ids)
+    # 按编号区间查（BETWEEN 两个数），不是 IN (1000 个编号)：一条 IN 有 7 KB，这台电脑的 VPN 发不出 2 KB 以上的查询
+    # （2013 Lost connection，见 reorder_service.big_query_blocked）。区间里不要的编号查回来再丢掉
+    spans = []
+    for x in ids:
+        lo = x - x % SALES_SPAN
+        if not spans or spans[-1][0] != lo:
+            spans.append((lo, lo + SALES_SPAN - 1))
     out = {}
     for sid in SALES_STORES:
-        for i in range(0, len(ids), SALES_CHUNK):
-            chunk = ids[i:i + SALES_CHUNK]
-            ph = ", ".join(["%s"] * len(chunk))
+        for lo, hi in spans:
             df = R.read_sql_retry(
                 f"SELECT CodArticolo AS c, YEAR(Data) AS y, MONTH(Data) AS m, SUM(Qta) AS q, "
                 f"SUM(CASE WHEN Data >= %s THEN Qta ELSE 0 END) AS d FROM vendite_list_{sid} "
-                f"WHERE CodArticolo IN ({ph}) AND Data >= %s GROUP BY CodArticolo, YEAR(Data), MONTH(Data)",
-                db, (d30, *chunk, since))
+                f"WHERE CodArticolo BETWEEN %s AND %s AND Data >= %s GROUP BY CodArticolo, YEAR(Data), MONTH(Data)",
+                db, (d30, lo, hi, since))
             for r in df.to_dict("records"):
                 try:
-                    c, k = str(int(r["c"])), (int(r["y"]), int(r["m"]))
+                    ci, k = int(r["c"]), (int(r["y"]), int(r["m"]))
                 except (TypeError, ValueError):
                     continue
-                if k not in pos:
+                if k not in pos or ci not in want:
                     continue
-                one = out.setdefault(c, {}).setdefault(str(sid), {"m": [0] * SALES_MONTHS, "d30": 0})
+                one = out.setdefault(str(ci), {}).setdefault(str(sid), {"m": [0] * SALES_MONTHS, "d30": 0})
                 one["m"][pos[k]] = _qty(r["q"])
                 one["d30"] = _qty(one["d30"] + _qty(r.get("d")))
     for c in list(out):

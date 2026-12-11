@@ -142,7 +142,7 @@ def test_mcp_portal_tools(tmp_path, monkeypatch):
 
 
 def test_product_sales_months_per_store(monkeypatch):
-    """每家店近 24 个月月销量：前 12 个 = 去年同月，最后一个 = 本月；没卖的店 / 没卖的商品不发；一段 SALES_CHUNK 个编号"""
+    """每家店近 24 个月月销量：前 12 个 = 去年同月，最后一个 = 本月；没卖的店 / 没卖的商品不发；按编号区间查、查询要短"""
     import pandas as pd
     import product_publish as PP
     import reorder_service as R
@@ -150,13 +150,14 @@ def test_product_sales_months_per_store(monkeypatch):
 
     def fake(sql, db, params):
         sid = int(sql.split("vendite_list_")[1].split()[0])
-        asked.append((sid, len(params) - 2, params[-1], params[0]))
-        data = {1: [(4401, 2026, 12, 3, 3), (4401, 2026, 11, 4, 1), (4401, 2025, 12, 5, 0), (4401, 2024, 12, 9, 0), (77, 2026, 1, 2.5, 0)],
+        asked.append((sid, (params[1], params[2]), params[-1], params[0], len(sql)))
+        data = {1: [(4401, 2026, 12, 3, 3), (4401, 2026, 11, 4, 1), (4401, 2025, 12, 5, 0), (4401, 2024, 12, 9, 0), (77, 2026, 1, 2.5, 0),
+                    (4402, 2026, 12, 7, 7)],          # 4402 在区间里但不发 → 丢掉
                 2: [(4401, 2026, 11, -0.0, 0), (88, 2026, 12, 0, 0)]}.get(sid, [])
-        return pd.DataFrame([{"c": c, "y": y, "m": m, "q": q, "d": d} for c, y, m, q, d in data if c in params[1:-1]],
+        return pd.DataFrame([{"c": c, "y": y, "m": m, "q": q, "d": d} for c, y, m, q, d in data if params[1] <= c <= params[2]],
                             columns=["c", "y", "m", "q", "d"])
     monkeypatch.setattr(R, "read_sql_retry", fake)
-    monkeypatch.setattr(PP, "SALES_CHUNK", 2)
+    monkeypatch.setattr(PP, "SALES_SPAN", 100)
     sales, month = PP.read_sales(None, ["4401", "77", "88", "x"], today=TODAY, log=lambda *_: None)
     assert month == "2026-12"
     a = sales["4401"]["1"]["m"]
@@ -164,7 +165,10 @@ def test_product_sales_months_per_store(monkeypatch):
     assert sales["4401"]["1"]["d30"] == 4                                    # 最近 30 天：本月 3 + 上月 1
     assert sales["77"]["1"]["m"][12] == 2.5 and sales["77"]["1"]["d30"] == 0  # 2026-01 = 第 13 个
     assert "2" not in sales["4401"] and "88" not in sales                    # 一件没卖：不发
-    assert {s for s, _, _, _ in asked} == {1, 2, 3, 4, 5} and max(n for _, n, _, _ in asked) == 2
+    assert "4402" not in sales
+    assert {s for s, *_ in asked} == {1, 2, 3, 4, 5}
+    assert {r for _, r, *_ in asked} == {(0, 99), (4400, 4499)}               # 77 和 88 一个区间，4401 一个
+    assert max(n for *_, n in asked) < 1200                                  # 查询短：VPN 发不出 2 KB 以上的
     assert asked[0][2] == date(2025, 1, 1) and asked[0][3] == TODAY - timedelta(days=30)
     rows = [["1", "4401"], ["2", "99"]]
     PP.add_sales(rows, sales)
