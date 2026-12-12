@@ -2271,6 +2271,14 @@ def header_text(table, c):
     return (it.text() if it else "").replace(" ⏷", "").replace(" ↑", "").replace(" ↓", "")
 
 
+MAX_SAVED_W = 1000   # 记住的列宽超过这个当成存错了、不用（2026-12-12 商品申请列表每次打开加宽 74，涨到 5652，还随公司设置发给同事）
+
+
+def saved_width_ok(wd):
+    """记住的列宽能不能用：数字、> 20、不超过 MAX_SAVED_W"""
+    return isinstance(wd, (int, float)) and 20 < wd <= MAX_SAVED_W
+
+
 def remember_columns(table, cfg, key, fields, save, ver=1):
     """
     表格的列可以拖动换位置、拖宽度；顺序和宽度记在 cfg[key + "_columns" / "_widths"]，下次打开照旧。
@@ -2291,7 +2299,7 @@ def remember_columns(table, cfg, key, fields, save, ver=1):
     hh.blockSignals(True)
     for f, wd in (cfg.get(key + "_widths") or {}).items():
         c = col_of.get(str(f))
-        if c is not None and wd and wd > 20:
+        if c is not None and saved_width_ok(wd):
             table.setColumnWidth(c, int(wd))
     order = [str(f) for f in (cfg.get(key + "_columns") or []) if str(f) in col_of]
     for v, f in enumerate(order):
@@ -3105,7 +3113,7 @@ class TableSortFilter(QObject):
         fields = list(fields if fields is not None else range(self.t.columnCount()))
         sw = cfg.get(key + "_widths") or {}
         self._saved_wd = {c: int(sw[str(f)]) for c, f in enumerate(fields)
-                          if isinstance(sw.get(str(f)), (int, float)) and sw.get(str(f)) > 20}
+                          if saved_width_ok(sw.get(str(f)))}
         self._saved_w = set(self._saved_wd)
         reset = remember_columns(self.t, cfg, key, fields, save, ver)
         self._chooser = ColumnChooser(self.t, cfg, key + "_cols", fields, save, default_hidden, ver=ver)

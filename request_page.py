@@ -158,9 +158,10 @@ class RequestPage:
         self.ctl = TableSortFilter(self.t, lambda: len(self.groups), self._text, self._fill, hide=self._hidden,
                                    key=self._key)
         self.ctl.rendered.connect(lambda n, tot: self.count.setText(tr("{0:,} / {1:,}", n, tot)))
+        # 先加图片（商品列加宽一张图）再套记住的列宽：反过来每打开一次商品列就多 74，越存越宽（2026-12-12 涨到 5652）
+        PI.add_thumbs(self.t, 1, 2, self.settings)
         self.ctl.remember(self.settings.setdefault("request_cols", {}), "list",
                           lambda: ST.save_settings(self.settings), list(range(len(heads))))
-        PI.add_thumbs(self.t, 1, 2, self.settings)
         card.v.addWidget(self.t, 1)
         body.addWidget(card, 1)
 
