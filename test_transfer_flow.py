@@ -381,3 +381,34 @@ def test_scanner_made_transfers_come_in_once_and_export_like_the_others(tmp_path
     assert TF.status(a.trs[ext]) == "received"
     # 平台旧版（没有 transfer）/ 不是扫码枪的未知单：照旧不记
     assert a.apply_events([{"id": 10, "extId": "APP-3-x-4", "kind": "picked", "lines": []}]) == 0
+
+
+def test_scanner_transfer_continued_on_the_scanner_follows_on_the_program(tmp_path):
+    """2026-12-12：门店登记后在扫码枪上「Continua」接着改 → 程序这边先取消，重新登记后换成新的行和数量；另一台电脑不重复记"""
+    a, b = _book(tmp_path, "anna", "PC1"), _book(tmp_path, "luca", "PC2")
+    ext = "APP-3-kabc-2"
+    a.apply_events([_scanner_ev(7, ext)], today=date(2026, 12, 12))
+    gone = _scanner_ev(8, ext)
+    gone["transfer"]["state"] = "cancelled"
+    assert a.apply_events([gone]) == 1
+    assert a.trs[ext]["state"] == "cancelled" and TF.pending_lines(a) == []
+    again = _scanner_ev(9, ext, lines=[{"i": 0, "qty": 8, "reason": None}])
+    again["transfer"]["lines"] = [{"ean": "8000000000048", "code": "1001", "name": "ACE 2 L", "dept": "BUCATO", "qty": 8, "sup": "123"}]
+    again["transfer"]["state"] = "open"
+    assert a.apply_events([again]) == 1
+    t = a.trs[ext]
+    assert TF.status(t) == "picked" and [x["qty"] for x in t["lines"]] == [8] and t["picked"] == [{"i": 0, "qty": 8, "reason": None}]
+    assert {(x["code"], x["pcs"]) for x in TF.pending_lines(a)} == {("1001", 8.0)}
+    # 另一台电脑读同一批（含最早的那条）：结果一样，不多记
+    b.reload()
+    assert b.apply_events([_scanner_ev(7, ext), gone, again]) == 0
+    assert [x["qty"] for x in b.trs[ext]["lines"]] == [8]
+    # 一台电脑很晚才同步：建单时已经是改过的样子，后面的事件不再改
+    c = _book(tmp_path / "late", "x", "PC3")
+    first = _scanner_ev(7, ext)
+    first["transfer"] = again["transfer"]
+    c.apply_events([first, gone, again])
+    assert TF.status(c.trs[ext]) == "picked" and [x["qty"] for x in c.trs[ext]["lines"]] == [8]
+    # 平台上已经取消的单、程序还没有 → 不建
+    d = _book(tmp_path / "d", "y", "PC4")
+    assert d.apply_events([gone]) == 0
