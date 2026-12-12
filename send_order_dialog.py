@@ -136,7 +136,12 @@ class SendOrderDialog(QDialog):
         sub = QLabel(tr("{0} 张单：{1} · €{2:,.2f}（不含税）· 发完自动变「已下单」", len(d["ids"]), " · ".join(names), d["amount"]))
         sub.setObjectName("Faint")
         lay.addWidget(sub)
-        if d["sent_before"]:
+        if d.get("resend"):
+            warn = QLabel(tr("这张单发出去以后改过（修改订单）：发修改后的订单给供应商，主题和正文写明替代上一封"))
+            warn.setWordWrap(True)
+            warn.setStyleSheet(f"color:{T('warn')}; font-weight:600;")
+            lay.addWidget(warn)
+        elif d["sent_before"]:
             warn = QLabel(tr("⚠ 这几张单已经发过邮件了，再发一次请先确认对方没收到"))
             warn.setStyleSheet(f"color:{T('err')}; font-weight:600;")
             lay.addWidget(warn)
@@ -304,9 +309,12 @@ class SendOrderDialog(QDialog):
         msg = tr("用 {0} 发给：\n{1}\n抄送：{2}\n附件：{3}\n\n发完 {4} 张单变「已下单」（下单日期 = 今天），收件人存进共享通讯录。\n"
                  "邮件发出去撤不回，确定发送？", frm, ", ".join(to), ", ".join(cc) or "—", names, len(self.d["ids"]))
         msg = msg.replace("\n\n", "\n" + tr("下单人：{0}（发完自动写进 PIANO）", buyer) + "\n\n", 1)
+        if self.d.get("resend"):
+            msg = tr("用 {0} 把修改后的订单发给：\n{1}\n抄送：{2}\n附件：{3}\n\n下单日期、订单号不变，发完去掉「改过 · 要重发」。\n"
+                     "邮件发出去撤不回，确定发送？", frm, ", ".join(to), ", ".join(cc) or "—", names)
         if QMessageBox.question(self, tr("发送订单"), msg) != QMessageBox.Yes:
             return
-        force = bool(self.d["sent_before"])
+        force = bool(self.d["sent_before"]) and not self.d.get("resend")
         res, err = BusyDialog.run(self, tr("发送订单"), tr("正在发送…"), lambda: CMD.send_order(
             self.settings, self.st, self.d["ids"], frm, to, cc, self.e_subj.text().strip(),
             self.e_body.toPlainText(), files, force=force, buyer=buyer))

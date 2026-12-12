@@ -690,6 +690,17 @@ def mark_sent(st, ids, mail, today=None, buyer=None):
         o = st.orders.get(oid)
         if not o:
             continue
+        if o.get("sent") and o.get("resend"):
+            # 2026-12-12 修改订单：已发出的单改了箱数、重新发 → 下单日期、订单号、第一次发的记录都不动，
+            # 只记下又发了一次（resent），去掉「要重发」
+            ev = {"k": "order", "d": datetime.now().strftime("%Y-%m-%d %H:%M"), "s": mail["subject"][:120], "f": mail["from"]}
+            if mail.get("mid"):
+                ev["id"] = mail["mid"]
+            again = list(o.get("resent") or []) + [{"at": datetime.now().isoformat(timespec="seconds"), "to": mail["to"],
+                                                    "from": mail["from"], "subject": mail["subject"],
+                                                    "mid": mail.get("mid") or ""}]
+            ch.append((oid, {"resend": None, "resent": again, "mails": list(o.get("mails") or []) + [ev]}))
+            continue
         f = {"draft": None, "date": day, "no": order_no(oid, o), "sent": {"at": datetime.now().isoformat(timespec="seconds"),
                                                    "to": mail["to"], "from": mail["from"], "subject": mail["subject"],
                                                    "mid": mail.get("mid") or ""}}
@@ -780,3 +791,26 @@ def mark_reminded(st, ids, mail, me=None):
         ch.append((oid, {"reminders": rem, "mails": list(o.get("mails") or []) + [ev]}))
     st.set_many(ch, src="mail")
     return len(ch)
+
+
+# ===================================================================== 修改后重发（2026-12-12）
+RESEND_PREFIX = "MODIFICA "
+
+
+def resend_text(subject, body, sent_at):
+    """
+    已发出的单改了箱数、重新发：主题前面加「MODIFICA」，正文问候下面加一句「这封替代 dd/mm 发的那封，请只按附件里的订单」。
+    sent_at：第一次发的时间（iso）
+    """
+    try:
+        d = datetime.fromisoformat(str(sent_at)[:19])
+        when = f" del {d:%d/%m}"
+    except (TypeError, ValueError):
+        when = ""
+    if not str(subject or "").upper().startswith(RESEND_PREFIX.strip()):
+        subject = RESEND_PREFIX + str(subject or "")
+    line = (f"ATTENZIONE: questo è l'ordine MODIFICATO e sostituisce quello inviato{when}. "
+            "Vi preghiamo di considerare solo il file in allegato.")
+    parts = str(body or "").split("\n", 1)
+    body = parts[0] + "\n" + line + ("\n" + parts[1] if len(parts) > 1 else "")
+    return subject, body
