@@ -108,6 +108,50 @@ def cover_after(state, sid, row, boxes):
         return None
 
 
+def cell_flags(state, sid, row, old, new):
+    """一格（门店 × 商品）改了以后要审核的：多了 10 倍、金额 ≥ €1,000、订后够卖超过 MUCH_DAYS 天 → [文字]"""
+    it = state["items"].get(row) or {}
+    out = []
+    amt = (new or 0) * (it.get("pack") or 1) * (it.get("price") or 0)
+    if new and old and new >= BIG_X * old:
+        out.append(f"{old:g} → {new:g} 箱（多了 {new / old:.0f} 倍）")
+    elif amt >= BIG_LINE_EUR and new > old:
+        out.append(f"{new:g} 箱 · €{amt:,.2f}")
+    if new and new > old:
+        days = cover_after(state, sid, row, new)
+        if days is not None and days > MUCH_DAYS and days != float("inf"):
+            out.append(f"订后够卖 {days:.0f} 天")
+    return out
+
+
+def plan_from(res, old=None):
+    """
+    改好的 → 和 store_orders.plan_supplier 一样样子的方案（生成订单完成页按它重画表格、金额）。
+    old：原来的方案（凑单加了 / 借货这些说明照留着能对上的）
+    """
+    items = {it["row"]: it for it in res["sc"]["items"]}
+    stores = {}
+    for sid in S.STORE_SHEETS:
+        d = res["dest"].get(sid) if res["lines"].get(sid) else None
+        ln = dict(res["lines"].get(sid) or {})
+        c, a = S._totals({r: n for r, n in ln.items() if r in items}, items) if ln else (0, 0.0)
+        prev = ((old or {}).get("stores") or {}).get(sid) or {}
+        stores[sid] = {"status": "direct" if d == DIRECT else "bms" if d == BMS_DEST else "none",
+                       "lines": ln if d == DIRECT else {}, "colli": c if d == DIRECT else 0,
+                       "amount": round(a, 2) if d == DIRECT else 0.0,
+                       "added": prev.get("added") or [] if d == DIRECT else [], "lent": [],
+                       "base_lines": prev.get("base_lines"), "dem_rows": prev.get("dem_rows")}
+    b = None
+    t = res["totals"].get(S.BMS)
+    if t:
+        b = {"status": "direct" if t["ok"] else "forced", "colli": t["colli"], "amount": t["amount"],
+             "per_store": {sid: dict(res["lines"][sid]) for sid in t["stores"]}, "stores": list(t["stores"]),
+             "added": [], "how": ["manual"], "lenders": {}}
+        for sid in t["stores"]:
+            stores[sid]["colli"], stores[sid]["amount"] = 0, 0.0
+    return {"stores": stores, "bms": b, "edited": True}
+
+
 def totals(state, lines, dest):
     """{订单键: {"colli", "amount", "ok", "stores"}}（只算有箱数的）"""
     items = state["items"]
@@ -226,16 +270,8 @@ def build(state, lines, dest, unlocked=()):
     # 要审核的（不挡，写之前再列一次）
     for c in cells:
         it = items.get(c["row"]) or {}
-        amt = c["new"] * (it.get("pack") or 1) * (it.get("price") or 0)
         what = f"{store_name(c['sid'])} · {it.get('desc') or it.get('ean') or c['row']}"
-        if c["new"] and c["old"] and c["new"] >= BIG_X * c["old"]:
-            flags.append(f"{what}：{c['old']:g} → {c['new']:g} 箱（多了 {c['new'] / c['old']:.0f} 倍）")
-        elif amt >= BIG_LINE_EUR and c["new"] > c["old"]:
-            flags.append(f"{what}：{c['new']:g} 箱 · €{amt:,.2f}")
-        if c["new"] > c["old"]:
-            days = cover_after(state, c["sid"], c["row"], c["new"])
-            if days is not None and days > MUCH_DAYS and days != float("inf"):
-                flags.append(f"{what}：订后够卖 {days:.0f} 天")
+        flags += [f"{what}：{x}" for x in cell_flags(state, c["sid"], c["row"], c["old"], c["new"])]
     tot = totals(state, clean, dest)
     for key, t in tot.items():
         if not t["ok"]:
@@ -409,8 +445,9 @@ def update_run_summary(path, state, res, now=None):
                 nc, na = (t["colli"], t["amount"]) if t else (0, 0)
                 was = oc if ("不订" not in ost and "不够" not in ost) else 0.0
                 wasa = oa if was else 0.0
+                if abs(nc - was) > 1e-9 or abs(na - wasa) > 0.005:
+                    ws.cell(r, cS).value = S.BMS_STATUS_TEXT["direct"] if t else "不订（修改后）"
                 ws.cell(r, cC).value, ws.cell(r, cA).value = nc, na
-                ws.cell(r, cS).value = S.BMS_STATUS_TEXT["direct"] if t else "不订（修改后）"
                 dc_bms += nc - was
                 d_bms += na - wasa
             elif where in names:
@@ -423,11 +460,19 @@ def update_run_summary(path, state, res, now=None):
                     d_dir -= oa
                 dc_dir += nc
                 d_dir += na
+                if d == BMS_DEST and tot.get(S.BMS):          # 凑 BMS 的门店：这一行写它那一份（合计照旧只算 BMS 那一行）
+                    nc = sum(lines.get(sid, {}).values())
+                    na = tot[S.BMS]["shares"].get(sid, 0)
+                was_bms = "BMS" in ost and not was_direct
+                same = (abs(oc - nc) < 1e-9 and abs(oa - na) < 0.005 and
+                        ((d == DIRECT) == was_direct) and ((d == BMS_DEST) == was_bms))
                 ws.cell(r, cC).value, ws.cell(r, cA).value = nc, na
-                ws.cell(r, cS).value = ("直接送店（修改后）" if d == DIRECT else "并入 BMS（修改后）" if d == BMS_DEST
-                                        else "不订（修改后）")
+                if not same:
+                    ws.cell(r, cS).value = ("直接送店（修改后）" if d == DIRECT else "并入 BMS（修改后）" if d == BMS_DEST
+                                            else "不订（修改后）")
             if cN:
-                ws.cell(r, cN).value = "；".join(x for x in (str(ws.cell(r, cN).value or ""), note) if x and note not in x) or note
+                was_note = str(ws.cell(r, cN).value or "")
+                ws.cell(r, cN).value = was_note if note in was_note else (was_note + "；" + note if was_note else note)
         if tot.get(S.BMS) and not has_bms and last:
             ws.insert_rows(last + 1)
             t = tot[S.BMS]

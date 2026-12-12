@@ -147,6 +147,8 @@ def action_of(r):
     lane = lane_of(r)
     if lane == "draft":
         return "send", tr("发送订单邮件")
+    if r.get("resend") and lane in ("ordered", "confirmed"):          # 发出去以后修改过订单（2026-12-12）
+        return "send", tr("重新发送订单邮件")
     if lane == "ordered":
         return "confirm", tr("标记供应商已确认")
     if lane == "confirmed":
@@ -154,6 +156,12 @@ def action_of(r):
     if lane == "shipped":
         return "arrive", tr("确认收货")
     return None, ""
+
+
+def order_editable(r):
+    """详情里要不要「修改订单」：总仓采购生成、还没发货 / 到货 / 取消的（已发出的在窗口里锁住、可以解锁改箱数）"""
+    return bool(r) and (r.get("origin") or "") == "store_orders" and bool(r.get("file")) and \
+        r.get("status") in ("draft", "ordered", "confirmed", "stuck") and not r.get("shipped") and not r.get("arrived")
 
 
 def changes_for(action, r, today=None):
@@ -546,6 +554,7 @@ class OrderDrawer(QFrame):
     mails = Signal(object)
     edit = Signal(object)
     photo = Signal(object)
+    edit_order = Signal(object)
 
     def __init__(self):
         super().__init__()
@@ -623,6 +632,14 @@ class OrderDrawer(QFrame):
         self.btn.setCursor(Qt.PointingHandCursor)
         self.btn.clicked.connect(self._act)
         bv.addWidget(self.btn)
+        # 2026-12-12：总仓采购生成的单直接改（和生成订单完成页的「修改订单」同一个窗口）
+        self.b_order = QPushButton(tr("修改订单"))
+        self.b_order.setMinimumHeight(36)
+        self.b_order.setCursor(Qt.PointingHandCursor)
+        self.b_order.setToolTip(tr("打开这家供应商这次生成的全部单（直送 + BMS），直接改箱数 / 去向，订单文件和订单跟踪跟着改"))
+        self.b_order.clicked.connect(lambda: self.r and self.edit_order.emit(self.r))
+        self.b_order.hide()
+        bv.addWidget(self.b_order)
         self.b_remind = QPushButton(tr("发送催确认邮件"))
         self.b_remind.setMinimumHeight(36)
         self.b_remind.setCursor(Qt.PointingHandCursor)
@@ -681,6 +698,7 @@ class OrderDrawer(QFrame):
         self.chip.setText(tr(name) if name else "")
         self.chip.setVisible(bool(name))
         alert = tr("卡住了") if r.get("status") == "stuck" else \
+            tr("改过 · 要重发") if r.get("resend") and r.get("status") in ("ordered", "confirmed") else \
             tr("超期 {0} 个工作日", r.get("late_by") or 0) if r.get("overdue") else ""
         self.alert.setText(alert)
         self.alert.setVisible(bool(alert))
@@ -707,6 +725,7 @@ class OrderDrawer(QFrame):
         self.action, label = action_of(r)
         self.btn.setText(label)
         self.btn.setVisible(bool(self.action))
+        self.b_order.setVisible(order_editable(r))
         rt = remind_text(r)
         self.b_remind.setVisible(bool(r.get("remind")))
         self.b_remind.setToolTip(tr("发出 {0} 个工作日还没收到确认：给供应商发一封催确认邮件（回复原来那封订单信，发之前先给你看）",

@@ -100,6 +100,16 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
   业务：`bms_scanner.py` + `commands.bms_scanner_*`；平台 `/api/erp/bms-splits`、`/api/erp/bms-split-events`；测试 test_bms_scanner.py、test_mcp_bms.py。
 - 业务：`bms_split_notes.py`（共享记录）+ `commands.bms_split_*`；测试 test_mcp_bms.py、test_bms_split_notes.py。
 
+## 第 8 期：修改订单（2026-12-12，`mcp_order_edit.py`）
+- 和界面「修改订单」同一套（总仓采购生成订单完成页 / 采购订单跟踪详情）。业务：`order_edit.py` + `commands.order_edit_*`。
+- 只读 `store_order_edit_view`：order = 单号（总仓采购生成的任意一张）或 supplier = 供应商名（最近一次生成的）→ 每家店去向（直送 / BMS / 不订）、
+  每张单箱数金额 / 够不够起订量 / 是否已发给供应商（已发的锁住）、每个订了的商品每家店几箱。同事在 Excel 里改过没同步的也算进去。
+- 两步 `store_order_edit_prepare`：changes = [{store, ean / code / row, boxes}]（0 = 不订这个商品），dest = {门店: direct / bms / none}，
+  unlock = [门店 / BMS]（已发给供应商的单：只能改箱数、不能改去向、不能改成 0 箱，改完订单跟踪标 resend，要重新发送订单邮件）。
+  有挡住的（小数箱数不对、负数、已发出没解锁、改了已发出的去向）不给确认号；要审核的（多了 10 倍、单个商品 ≥ €1,000、不够起订量）列出来。
+  `apply_change` 前重新读一遍，格子数对不上就不写；写：订单文件 + 汇总文件（先备份到 `_programma\_备份`）、订单跟踪、配货汇总表；能 `undo_change`。
+  演练模式下挡住。测试 test_mcp_order_edit.py、test_order_edit.py。
+
 ### 门店端订单跟踪第 2 期 / 扫码枪商品信息（2026-12-08，`mcp_portal.py`）
 - `portal_order_bookings`（只读）：门店在门店端 / 扫码枪上约了卸货的在途单（日期、上午 / 下午、谁约的）和门店手动加的单。
 - `portal_receipt_photo`（只读）：receipt = 收货记录的 portal_id → 门店收货拍的 bolla 照片存成 JPEG，返回路径。

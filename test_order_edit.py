@@ -182,3 +182,45 @@ def test_meta_for_order_and_view(tmp_path):
     assert v["lines"][0]["boxes"] == {"FOIANO": 30}
     state = OE.load(mp, st)
     assert OE.find_row(state, ean=sc["items"][1]["ean"]) == rows[1] and OE.store_id("marlia") == 2
+
+
+def test_dialog_edit_lock_unlock(tmp_path, monkeypatch):
+    """窗口：改箱数、已发出的锁住、解锁后能改、去向切换、恢复为打开时"""
+    import os as _os
+    _os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    app = QApplication.instance() or QApplication([])
+    from order_edit_dialog import OrderEditDialog
+    sc, rows, folder, st, mp, written = _setup(tmp_path, {1: {0: 30}, 2: {1: 4}}, {3: {1: 5}})
+    day = RS.load_meta(mp)["day"]
+    st.set(OT.draft_id("store_orders", day, "2", "PROVA"), {"draft": None, "sent": {"at": "x"}})
+    st.reload()
+    dlg = OrderEditDialog(None, {"show_images": False}, st, OE.load(mp, st), focus=1)
+    i0, i1 = dlg.rows.index(rows[0]), dlg.rows.index(rows[1])
+    dlg.set_boxes(i0, 1, 12)
+    assert dlg.res["cells"] == [{"sid": 1, "row": rows[0], "old": 30, "new": 12, "file": None}] and dlg.b_ok.isEnabled()
+    dlg.set_boxes(i1, 2, 9)                                # MARLIA 已发出：锁住，改不了
+    assert dlg.lines[2][rows[1]] == 4
+    assert dlg.cards[2].unlock.isVisibleTo(dlg)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    dlg.unlock(2)
+    dlg.set_boxes(i1, 2, 9)
+    assert dlg.lines[2][rows[1]] == 9 and dlg.res["resend"] == [2] and not dlg.res["errors"]
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+    dlg.set_dest(2, "bms")                                 # 已发出的不能改去向
+    assert dlg.dest[2] == "direct"
+    dlg.set_dest(5, "direct")
+    dlg.set_boxes(i0, 5, 2)
+    assert dlg.res["totals"][5]["colli"] == 2
+    dlg._reset()
+    assert not dlg.res["changed"] and not dlg.b_ok.isEnabled()
+    dlg.close()
+
+
+def test_tracking_board_resend_button_and_edit_entry():
+    import tracking_board as TB
+    r = {"status": "ordered", "resend": {"at": "x"}, "origin": "store_orders", "file": "f.xlsx"}
+    assert TB.action_of(r) == ("send", "重新发送订单邮件") and TB.order_editable(r)
+    assert not TB.order_editable({"status": "shipped", "origin": "store_orders", "file": "f", "shipped": "2026-12-01"})
+    assert not TB.order_editable({"status": "draft", "origin": "wholesale", "file": "f"})
+    assert TB.action_of({"status": "ordered"})[0] == "confirm"
