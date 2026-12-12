@@ -248,6 +248,11 @@ class Book:
         elif k == "approve" and t["state"] == "draft":
             t["state"], t["approved"], t["approved_by"], t["due"] = "approved", e["t"], e.get("by") or "", e.get("due")
         elif k == "state":                       # 取消 / 关单 / 撤销（回到以前的状态）
+            pev = e.get("pev")
+            if pev is not None:                  # 门店在扫码枪上「Continua」：平台事件只记一次
+                if pev in t["pev"]:
+                    return
+                t["pev"].append(pev)
             t["state"] = e.get("to") or t["state"]
             t["closed_why"] = e.get("why") or ""
             if t["state"] == "draft":
@@ -264,6 +269,16 @@ class Book:
                 t["pallets"] = e.get("pallets")          # 板架（2026-12-08 起扫码枪可以写）
             elif k == "received" and t["received"] is None:
                 t["received"], t["received_by"], t["received_at"] = list(e.get("lines") or []), e.get("name") or "", e.get("at") or e["t"]
+        elif k == "rescan":                      # 扫码枪的单门店接着改完、重新登记：行和拣货数换成新的
+            pev = e.get("pev")
+            if (pev is not None and pev in t["pev"]) or t["received"] is not None:
+                return
+            if pev is not None:
+                t["pev"].append(pev)
+            t["lines"] = list(e.get("lines") or [])
+            t["state"], t["closed_why"] = "approved", ""
+            t["picked"], t["colli"], t["pallets"] = list(e.get("picked") or []), e.get("colli"), e.get("pallets")
+            t["picked_by"], t["picked_at"] = e.get("name") or "", e.get("at") or e["t"]
         elif k == "ddt":
             t["ddt"], t["ddt_on"], t["ddt_lines"] = e.get("ddt"), e.get("day"), dict(e.get("lines") or {})
 
@@ -351,28 +366,46 @@ class Book:
         """
         平台事件（GET /api/erp/transfer-events）→ 记下来；返回记了几条（别的电脑记过的不再记）。
         门店在扫码枪上自己做的调货单（「Nuovo trasferimento」，2026-12-12）程序原来没有：它的 picked 事件带着单子本身
-        （transfer: from / to / lines / createdBy）→ 先记成一张「已批准」的单（来源「扫码枪」，编号 = 平台的 extId），
+        （transfer: from / to / lines / createdBy / state）→ 先记成一张「已批准」的单（来源「扫码枪」，编号 = 平台的 extId），
         再记拣货 → 「已拣好 · 等 DDT」，和别的单一样能导出 DDT、算在途、认 DDT、收货对数。
+        门店登记后还能「Continua」接着改：平台把单子先取消（放回草稿），改完再登记同一张单。每次都再来一条 picked 事件，
+        transfer 是单子现在的样子 → 程序这边跟着取消 / 换成新的行和数量（已收货的不动）。
         """
-        evs, new = [], set()
+        n = 0
         for x in events or []:
-            ext = x.get("extId")
-            t = self.trs.get(ext)
-            if t is None and ext and ext not in new and x.get("origin") == "scanner" and isinstance(x.get("transfer"), dict):
-                c = scanner_create(x["transfer"])
-                if c:
-                    evs.append(self._ev("create", ext, frm=c["frm"], to=c["to"], lines=c["lines"], note=c["note"], src="scanner"))
-                    evs.append(self._ev("approve", ext, due=_iso((today or date.today()) + timedelta(days=DUE_DAYS))))
-                    new.add(ext)
-            if t is None and ext not in new:
-                continue
-            if x.get("kind") not in ("picked", "received") or (t is not None and x.get("id") in t["pev"]):
-                continue
-            evs.append(self._ev(x["kind"], ext, pev=x.get("id"), lines=x.get("lines") or [], colli=x.get("colli"),
-                                pallets=x.get("pallets"), name=x.get("byName") or "", at=x.get("at")))
-        if evs:
-            self._write(evs)
-        return len(evs)
+            evs = self._event(x, today)
+            if evs:
+                self._write(evs)
+                n += len(evs)
+        return n
+
+    def _event(self, x, today=None):
+        ext, kind = x.get("extId"), x.get("kind")
+        t = self.trs.get(ext)
+        tr = x.get("transfer") if x.get("origin") == "scanner" and isinstance(x.get("transfer"), dict) else None
+        if kind not in ("picked", "received") or not ext or (t is not None and x.get("id") in t["pev"]):
+            return []
+        pick = dict(pev=x.get("id"), colli=x.get("colli"), pallets=x.get("pallets"), name=x.get("byName") or "", at=x.get("at"))
+        if tr is not None and kind == "picked":
+            gone = tr.get("state") == "cancelled"
+            if t is None:
+                c = None if gone else scanner_create(tr)
+                if not c:
+                    return []
+                return [self._ev("create", ext, frm=c["frm"], to=c["to"], lines=c["lines"], note=c["note"], src="scanner"),
+                        self._ev("approve", ext, due=_iso((today or date.today()) + timedelta(days=DUE_DAYS))),
+                        self._ev("picked", ext, lines=x.get("lines") or [], **pick)]
+            if t.get("src") == "scanner" and t["received"] is None:
+                if gone:
+                    if t["state"] == "cancelled":
+                        return []
+                    return [self._ev("state", ext, to="cancelled", why="门店在扫码枪上接着改", pev=x.get("id"))]
+                c = scanner_create(tr)
+                if c and (t["state"] == "cancelled" or t["picked"] is not None):
+                    return [self._ev("rescan", ext, lines=c["lines"], picked=x.get("lines") or [], **pick)]
+        if t is None:
+            return []
+        return [self._ev(kind, ext, lines=x.get("lines") or [], **pick)]
 
     def set_ddt(self, i, ddt, day, lines):
         self._write([self._ev("ddt", i, ddt=ddt, day=_iso(day), lines={str(k): v for k, v in lines.items()})])

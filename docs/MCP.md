@@ -79,7 +79,7 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
 ## 第 6 期：门店调货（2026-12-08）
 - `transfers_list` / `transfer_get`（只读）：调货单（状态、来源 SELL OUT / 订货、件数、货值、超时 / 对不上的）和每一行四个数（批准 / 拣了 / DDT / 收到）。
 - `transfers_action_prepare`（两步）：approve / cancel / close → 确认号 → `apply_change`；取消订货来的单会写「调入店少订了，要另外补订」。
-- `transfers_sync_prepare`（两步）：和门店扫码枪同步（取回拣货 / 收货、认 DDT、对上的关单、批准的单发到平台）。门店在扫码枪上自己做的调货单（「Nuovo trasferimento」，2026-12-12）也在这一步进来：来源「扫码枪」、已拣好等 DDT，`transfers_list` / `transfer_get` 看得到，导出 DDT、算在途和别的单一样。
+- `transfers_sync_prepare`（两步）：和门店扫码枪同步（取回拣货 / 收货、认 DDT、对上的关单、批准的单发到平台）。门店在扫码枪上自己做的调货单（「Nuovo trasferimento」，2026-12-12）也在这一步进来：来源「扫码枪」、已拣好等 DDT，`transfers_list` / `transfer_get` 看得到，导出 DDT、算在途和别的单一样。门店登记后在扫码枪上「Continua」接着改的，同步时跟着变（改的时候先取消，重新登记后换成新的数量；已收货的不动）。
 - `transfer_settings_get`（只读）/ `transfer_settings_prepare`（两步）：全部调货设置：不调出 / 不调入的门店、SELL OUT 调货建议（suggest：调出店够卖天数、留几天销量、至少留库存比例 / 件数、调入店补货天数、一行至少 €）、调货单（rules：一张至少 €、几天拣好、超时标红天数）、总仓采购 / DETERSIVO 订货时的调货（so_transfer / ws_transfer）。只给要改的块；返回改前 / 改后。业务：`commands.transfer_settings / transfer_settings_apply`；测试 test_transfer_settings.py。
 - `transfer_manual_prepare`（两步）：手动调货单。file = Excel / CSV 路径（件数 + EAN 或编号；写了 Da / A 门店列的按表格）或 lines = [{ean / code, qty}]；from / to = 调出 / 调入门店；approve = false 建成草稿（默认直接待拣货）。预览列出挡住的行（找不到商品、件数不对、门店不对）和要核对的行（调出店库存不够、一行 ≥ € 1,000、件数 ≥ 500）。业务：`transfer_import.py` + `commands.transfers_read_sheet / transfers_manual`；测试 test_transfer_import.py。
 - 订货时的调货不用单独调：`store_generate_orders` / `deter_confirm` 生成订单时自动写成「待拣货」的调货单（`commands.transfers_from_order`）。
