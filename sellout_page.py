@@ -2273,8 +2273,14 @@ class SelloutPage:
             a.setCheckable(True)
             a.setChecked(code == last)
             a.triggered.connect(lambda _=False, c=code: self.export(c))
+        m.addSeparator()
+        a = m.addAction(tr("三种语言可切换"))
+        a.setToolTip(tr("表格第一页右上角有语言下拉框，选了全部页的标题、表头、合计都跟着变（工作表名不变）。"
+                        "一开始是上次选的语言"))
+        a.triggered.connect(lambda: self.export(last, switch=True))
+        m.setToolTipsVisible(True)
 
-    def export(self, lang=None):
+    def export(self, lang=None, switch=False):
         if self.res is None:
             return
         import os
@@ -2289,12 +2295,14 @@ class SelloutPage:
         name = "".join(ch for ch in name if ch not in '\\/:*?"<>|').replace(" ", "_")
         path, _ = QFileDialog.getSaveFileName(self.win, tr("导出 Excel"),
                                               os.path.join(self.cfg.get("exp_dir") or "",
-                                                           f"{name}_{res['start']:%d%m}-{res['end']:%d%m}_{lang.upper()}.xlsx"),
+                                                           f"{name}_{res['start']:%d%m}-{res['end']:%d%m}_"
+                                                           f"{'ZH-EN-IT' if switch else lang.upper()}.xlsx"),
                                               tr("Excel 文件 (*.xlsx)"))
         if not path:
             return
         self.cfg["exp_dir"] = os.path.dirname(path)
-        self.cfg["exp_lang"] = lang
+        if not switch:
+            self.cfg["exp_lang"] = lang
         from erp_widgets import BusyDialog, open_file
         url = self.settings.get("image_url") or None
         view = self.view
@@ -2305,10 +2313,10 @@ class SelloutPage:
             names = dict(p_.items)
             if p_.picked:
                 parts.append((key, [names.get(k, "?").split("  ·")[0] for k in p_.picked]))
-        ftxt = SO.filter_text(lang, parts, self.codes_name if self.codes_name and res["filters"].get("codes") else "")
+        codes = self.codes_name if self.codes_name and res["filters"].get("codes") else ""
         _, err = BusyDialog.run(self.win, tr("导出 Excel"), tr("正在写…"),
-                                lambda: SO.export(res, rows, path, url=url, by=view, items=items,
-                                                  filters_text=ftxt, lang=lang))
+                                lambda: SO.export(res, rows, path, url=url, by=view, items=items, filters=parts,
+                                                  codes_name=codes, lang=lang, switch=switch))
         if err:
             QMessageBox.warning(self.win, tr("导出 Excel"), tr("导出失败：{0}", err))
             return

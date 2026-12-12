@@ -886,6 +886,80 @@ def store_rows(rows, sid):
     return out
 
 
+LANG_SHEET = "_lingua"           # 三语切换版：隐藏的翻译表（A1 = 现在用第几种语言，第 2 行语言名，往下一行一句话三种写法）
+
+
+class _Tx:
+    """
+    导出里的文字。fn(文字表) → 这一格的字。
+    单语言：直接写字。三语切换版（switch=True）：三种写法放进隐藏的翻译表，这一格写公式按语言下拉框取词
+    （=INDEX(翻译表这一行, 第几种语言)），Excel 和 WPS 都能用，不用宏。
+    """
+    def __init__(self, lang="it", switch=False):
+        self.lang = lang if lang in XL_TEXT else "it"
+        self.switch = switch
+        self.rows = {}                 # (中, 英, 意) → 翻译表第几行
+        self.corners = []              # (工作表, 列)：右上角语言格
+
+    def t(self, fn):
+        if not self.switch:
+            return fn(XL_TEXT[self.lang])
+        vals = tuple(fn(XL_TEXT[c]) for c, _n in LANGS)
+        if len(set(vals)) == 1:
+            return vals[0]
+        k = self.rows.setdefault(vals, len(self.rows) + 3)
+        return f"=INDEX('{LANG_SHEET}'!$B${k}:$D${k},'{LANG_SHEET}'!$A$1)"
+
+    def finish(self, wb):
+        """三语切换版：第一页右上角放语言下拉框，别的页右上角跟着它（点了跳到第一页）；翻译表藏起来"""
+        if not self.switch or not self.corners:
+            return
+        from openpyxl.styles import Alignment, Border, PatternFill, Side
+        from openpyxl.utils import get_column_letter as L
+        from openpyxl.worksheet.datavalidation import DataValidation
+        from openpyxl.worksheet.hyperlink import Hyperlink
+        names = [n for _c, n in LANGS]
+        first = wb.worksheets[0]
+        col = next(c for w, c in self.corners if w is first)
+        ref = f"'{first.title}'!${L(col)}$1"
+        ls = wb.create_sheet(LANG_SHEET)
+        ls.sheet_state = "hidden"
+        default = [c for c, _n in LANGS].index(self.lang) + 1
+        ls["A1"] = f"=IFERROR(MATCH({ref},$B$2:$D$2,0),{default})"
+        for j, n in enumerate(names):
+            ls.cell(2, 2 + j, n)
+        for vals, k in self.rows.items():
+            for j, v in enumerate(vals):
+                ls.cell(k, 2 + j, v)
+        line = Side(style="thin", color="FFFFFF")
+        for ws, c in self.corners:
+            cell = ws.cell(1, c)
+            cell.fill = PatternFill("solid", fgColor="FFFFFF")
+            cell.font = _font(bold=True, color=NAVY, size=11)
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+            cell.border = Border(left=line, right=line, top=line, bottom=line)
+            ic = ws.cell(1, c - 1, "🌐")
+            ic.font = _font(size=13, color="FFFFFF")
+            ic.alignment = Alignment(horizontal="right", vertical="center")
+            if ws is first:
+                cell.value = names[default - 1]
+                dv = DataValidation(type="list", formula1='"' + ",".join(names) + '"', allow_blank=False)
+                dv.promptTitle = "Lingua · Language · 语言"
+                dv.prompt = "中文 / English / Italiano"
+                dv.showInputMessage = True
+                dv.showErrorMessage = True
+                ws.add_data_validation(dv)
+                dv.add(cell.coordinate)
+            else:
+                cell.value = f"={ref}"
+                cell.hyperlink = Hyperlink(ref=cell.coordinate, location=f"'{first.title}'!{L(col)}1")
+
+
+def _lab(lx, scope):
+    scope = tuple(scope)
+    return lx["all"] if scope == ALL_SCOPE else " + ".join(NAMES.get(s, str(s)) for s in scope)
+
+
 def _font(**k):
     from openpyxl.styles import Font
     import xlsx_report as X
@@ -907,8 +981,9 @@ def _kpi_line(t, lx=None):
             f"{marg} {e(t['profit'])} ({pc(t['margin'])})   ·   {rem} {e(t['rem_v'])} ({t['rem_q']:,.0f} {pz})")
 
 
-def _head(ws, title, sub, t, ncol, lx=None):
-    """第 1–3 行：深蓝标题条 · 灰色说明 · 一行指标"""
+def _head(ws, title, sub, t, ncol, tx=None):
+    """第 1–3 行：深蓝标题条 · 灰色说明 · 一行指标（title / sub：文字表 → 字）；三语切换版右上角留两格放语言"""
+    tx = tx or _Tx()
     from openpyxl.styles import Alignment, PatternFill
     from openpyxl.utils import get_column_letter as L
     ws.row_dimensions[1].height = 30
@@ -918,29 +993,39 @@ def _head(ws, title, sub, t, ncol, lx=None):
     for c in range(1, ncol + 1):
         ws.cell(1, c).fill = PatternFill("solid", fgColor=NAVY)
         ws.cell(3, c).fill = PatternFill("solid", fgColor="EEF2F7")
-    ws.cell(1, 1, title).font = _font(size=15, bold=True, color="FFFFFF")
+    ws.cell(1, 1, tx.t(title)).font = _font(size=15, bold=True, color="FFFFFF")
     ws.cell(1, 1).alignment = Alignment(vertical="center", indent=1)
-    ws.cell(2, 1, sub).font = _font(size=9, color=MUTED)
+    ws.cell(2, 1, tx.t(sub)).font = _font(size=9, color=MUTED)
     ws.cell(2, 1).alignment = Alignment(vertical="center", indent=1)
-    ws.cell(3, 1, _kpi_line(t, lx)).font = _font(size=10, bold=True, color=NAVY)
+    ws.cell(3, 1, tx.t(lambda lx: _kpi_line(t, lx))).font = _font(size=10, bold=True, color=NAVY)
     ws.cell(3, 1).alignment = Alignment(vertical="center", indent=1)
     for r in (1, 2, 3):
-        ws.merge_cells(f"A{r}:{L(ncol)}{r}")
+        ws.merge_cells(f"A{r}:{L(ncol - 2 if r == 1 and tx.switch else ncol)}{r}")
+    if tx.switch:
+        tx.corners.append((ws, ncol))
 
 
 BAL_WIDTHS = (12, 13, 58)
 
 
-def _item_sheet(wb, name, title, sub, rows, by, url, scope=(), start=None, end=None, lx=None):
+def _heads(lx, by, ncol):
+    """一张进销存表的列名"""
+    if by == "item":
+        return list(lx["head"][:ncol])
+    h = list(lx["head"][:24]) + list(lx["bal_head"])
+    h[1], h[2], h[3], h[4] = "", "", lx["n_items"], lx["group"].get(by, "")
+    return h
+
+
+def _item_sheet(wb, name, title, sub, rows, by, url, scope=(), start=None, end=None, tx=None):
     """一张进销存表（照 SELLOUT 模板的列）；按组看时最后多三列 采销平衡（2026-12-04）"""
     from openpyxl.styles import Alignment, Border, PatternFill, Side
     from openpyxl.utils import get_column_letter as L
     from openpyxl.formatting.rule import DataBarRule
-    lx = lx or xl_text("it")
+    tx = tx or _Tx()
     ws = wb.create_sheet(_sheet_name(wb, name))
     item = by == "item"
-    head = lx["head"]
-    ncol = len(head) if item else 24 + len(lx["bal_head"])
+    ncol = len(WIDTHS) if item else 24 + len(BAL_WIDTHS)
     if not item:
         for r in rows:
             if "bal_lv" not in r:
@@ -949,7 +1034,7 @@ def _item_sheet(wb, name, title, sub, rows, by, url, scope=(), start=None, end=N
     box = Border(left=thin, right=thin, top=thin, bottom=thin)
     center = Alignment(horizontal="center", vertical="center", wrap_text=True)
     t = total(rows)
-    _head(ws, title, sub, t, ncol, lx)
+    _head(ws, title, sub, t, ncol, tx)
     for c in range(1, ncol + 1):
         ws.column_dimensions[L(c)].width = WIDTHS[c - 1] if c <= 24 or item else BAL_WIDTHS[c - 25]
     if not item:
@@ -965,27 +1050,25 @@ def _item_sheet(wb, name, title, sub, rows, by, url, scope=(), start=None, end=N
         b = min(b, ncol)
         bg, fg = BAND_FILL[key]
         ws.merge_cells(start_row=TOP - 1, start_column=a, end_row=TOP - 1, end_column=b)
-        ws.cell(TOP - 1, a, lx["bands"][key])
+        ws.cell(TOP - 1, a, tx.t(lambda lx, k=key: lx["bands"][k]))
         for c in range(a, b + 1):
             ws.cell(TOP - 1, c).fill = PatternFill("solid", fgColor=fg)
             ws.cell(TOP - 1, c).border = box
         ws.cell(TOP - 1, a).font = _font(bold=True, color="FFFFFF")
         ws.cell(TOP - 1, a).alignment = center
-    heads = list(head[:ncol])
-    if not item:
-        heads = list(head[:24]) + list(lx["bal_head"])
-        heads[1], heads[2], heads[3], heads[4] = "", "", lx["n_items"], lx["group"].get(by, "")
-    for c, h in enumerate(heads, 1):
-        band = next((tx for a, b, tx in bands if a <= c <= b), None)
+    for c in range(1, ncol + 1):
+        h = tx.t(lambda lx, c=c: _heads(lx, by, ncol)[c - 1])
+        band = next((k for a, b, k in bands if a <= c <= b), None)
         bg, fg = BAND_FILL[band] if band else ("E5E7EB", INK)
         cell = ws.cell(TOP, c, h)
         cell.fill = PatternFill("solid", fgColor=bg)
         cell.font = _font(bold=True, color=fg if band else INK)
         cell.alignment = center
         cell.border = box
-    hints = {c: h for c, h in lx["hints"].items() if c <= 20 or not item}
-    for c, h in hints.items():
-        cell = ws.cell(TOP + 1, c, h)
+    for c in XL_TEXT["it"]["hints"]:
+        if c > 20 and item:
+            continue
+        cell = ws.cell(TOP + 1, c, tx.t(lambda lx, c=c: lx["hints"][c]))
         cell.font = _font(size=7, color="9CA3AF")
         cell.alignment = center
     # 数据
@@ -997,11 +1080,11 @@ def _item_sheet(wb, name, title, sub, rows, by, url, scope=(), start=None, end=N
             ean = int(r["ean"]) if r["ean"].isdigit() and len(r["ean"]) < 16 else r["ean"]
             ids = [i + 1, img, r["code"], ean, r["name"]]
             tail = [r.get("sup_name") or "", r.get("cat_name") or "", r.get("mid") or "", r.get("small") or "",
-                    lx["buckets"].get(r.get("bucket"), "")]
+                    tx.t(lambda lx, b=r.get("bucket"): lx["buckets"].get(b, ""))]
         else:
             ids = [i + 1, "", "", r["n"], r["name"]]
             tail = ["", r.get("cat_name") or "", r.get("mid") or "", r.get("small") or "",
-                    r.get("bal"), r.get("bal_chg"), lx["bal"].get(r.get("bal_lv"), "")]
+                    r.get("bal"), r.get("bal_chg"), tx.t(lambda lx, b=r.get("bal_lv"): lx["bal"].get(b, ""))]
         vals = ids + [r["stock"], r["pq"], r["p_avg"], r["pv"], r["sq"], r["s_avg"], r["sv"], r["rate_q"], r["rate_v"],
                       r["diff_rate"], r["diff"], r["margin"], r["profit"], r["rem_q"], r["rem_v"]] + tail
         for c, v in enumerate(vals, 1):
@@ -1040,7 +1123,7 @@ def _item_sheet(wb, name, title, sub, rows, by, url, scope=(), start=None, end=N
     y = FIRST + len(rows)
     last = max(y - 1, FIRST)
     S = lambda c: f"=SUM({L(c)}{FIRST}:{L(c)}{last})"           # noqa: E731
-    tot = {5: lx["total"], 6: S(6), 7: S(7), 8: f"=IFERROR(I{y}/G{y},0)", 9: S(9), 10: S(10),
+    tot = {5: tx.t(lambda lx: lx["total"]), 6: S(6), 7: S(7), 8: f"=IFERROR(I{y}/G{y},0)", 9: S(9), 10: S(10),
            11: f"=IFERROR(L{y}/J{y},0)", 12: S(12), 13: f"=IFERROR(J{y}/G{y},0)", 14: f"=IFERROR(L{y}/I{y},0)",
            15: f"=IFERROR((L{y}-I{y})/L{y},0)", 16: f"=L{y}-I{y}", 17: f"=IFERROR(R{y}/L{y},0)", 18: S(18),
            19: S(19), 20: S(20)}
@@ -1080,18 +1163,19 @@ STORE_COLS = ((18, None), (12, F_QTY), (12, F_QTY), (14, F_EUR), (11, F_QTY), (1
               (14, F_EUR), (10, F_PCT), (11, F_QTY), (14, F_EUR), (11, F_QTY))
 
 
-def _store_sheet(wb, title, sub, items, scope, lx=None):
+def _store_sheet(wb, title, sub, items, scope, tx=None):
     """门店对比：一家店一行 + 合计（门店名可以点，跳到这家店那一页）"""
     from openpyxl.styles import Alignment, Border, PatternFill, Side
     from openpyxl.utils import get_column_letter as L
     from openpyxl.formatting.rule import DataBarRule
-    lx = lx or xl_text("it")
-    ws = wb.create_sheet(_sheet_name(wb, lx["stores_sheet"]), 0)
+    tx = tx or _Tx()
+    ws = wb.create_sheet(_sheet_name(wb, XL_TEXT[tx.lang]["stores_sheet"]), 0)
     ncol = len(STORE_COLS)
     thin = Side(style="thin", color=LINE)
     box = Border(left=thin, right=thin, top=thin, bottom=thin)
-    _head(ws, title, sub, total(items), ncol, lx)
-    for c, (h, (w, _f)) in enumerate(zip(lx["store_head"], STORE_COLS), 1):
+    _head(ws, title, sub, total(items), ncol, tx)
+    for c, (w, _f) in enumerate(STORE_COLS, 1):
+        h = tx.t(lambda lx, c=c: lx["store_head"][c - 1])
         ws.column_dimensions[L(c)].width = w
         cell = ws.cell(TOP, c, h)
         cell.fill = PatternFill("solid", fgColor=NAVY if c == 1 else "E5E7EB")
@@ -1126,7 +1210,7 @@ def _store_sheet(wb, title, sub, items, scope, lx=None):
         y += 1
     last = y - 1
     S = lambda c: f"=SUM({L(c)}{TOP + 1}:{L(c)}{last})"           # noqa: E731
-    tot = {1: lx["total"], 2: S(2), 3: S(3), 4: S(4), 5: S(5), 6: S(6), 7: f"=IFERROR(E{y}/C{y},0)",
+    tot = {1: tx.t(lambda lx: lx["total"]), 2: S(2), 3: S(3), 4: S(4), 5: S(5), 6: S(6), 7: f"=IFERROR(E{y}/C{y},0)",
            8: f"=IFERROR(F{y}/D{y},0)", 9: S(9), 10: f"=IFERROR(I{y}/F{y},0)", 11: S(11), 12: S(12),
            13: total(items)["n"]}
     for c in range(1, ncol + 1):
@@ -1167,7 +1251,8 @@ def _sheet_title(wb, name):
     return n if n in wb.sheetnames else None
 
 
-def export(res, rows, path, title="", url=None, by="item", items=None, filters_text="", lang="it"):
+def export(res, rows, path, title="", url=None, by="item", items=None, filters_text="", lang="it", switch=False,
+           filters=None, codes_name=""):
     """
     写 Excel：
       NEGOZI     门店对比（几家店才有）：一家店一行 + 合计，店名点了跳到那一页
@@ -1175,26 +1260,31 @@ def export(res, rows, path, title="", url=None, by="item", items=None, filters_t
       每家门店一页（同样的列，数字只算这家店）
     每页：深蓝标题条 · 说明 · 一行指标 · 分组表头（颜色和界面一样）· 斑马纹 · 销售率数据条 · 负数红字 · 最后一行合计公式。
     items = 商品行（按供应商 / 分类看时，各店那几页从商品行重新合计；不给就用 res["rows"]）
-    lang = "zh" / "en" / "it"：标题、说明、表头、合计、工作表名都用这种语言（门店名、商品名等数据不翻）；
-    filters_text 由调用的人按同一种语言写好（filter_text 帮着写）。
+    lang = "zh" / "en" / "it"：标题、说明、表头、合计、工作表名都用这种语言（门店名、商品名等数据不翻）。
+    switch = True：三语切换版（2026-12-12 用户）：第一页右上角下拉框选 中文 / English / Italiano，全部页的文字跟着变；
+                   一开始是 lang；工作表名不会变（用 lang）。
+    筛选条件：filters = [(sup / cat / mid / small, [名字…])] + codes_name（按语言写）；或者 filters_text（已经写好的一句）。
     """
     from openpyxl import Workbook
-    lx = xl_text(lang)
+    tx = _Tx(lang, switch)
+    lx0 = XL_TEXT[tx.lang]
     wb = Workbook()
     wb.remove(wb.active)
     scope = list(res["scope"])
     shops = [x for x in scope if x != WAREHOUSE] + [x for x in scope if x == WAREHOUSE]      # 仓库放最后
     items = list(items if items is not None else (rows if by == "item" else res["rows"]))
     period = f"{res['start']:%d/%m/%Y} – {res['end']:%d/%m/%Y}"
-    sub = " · ".join(x for x in (period, filters_text, lx["generated"].format(f"{date.today():%d/%m/%Y}")) if x)
-    lab = scope_label(scope, lang)
-    multi = len(shops) > 1
+    today = f"{date.today():%d/%m/%Y}"
+    code = {id(XL_TEXT[c]): c for c, _n in LANGS}
 
-    def rows_txt(n):
-        return " · " + lx["rows"].format(f"{n:,}")
+    def sub(lx, n=None):
+        ft = filter_text(code[id(lx)], filters or [], codes_name) if (filters or codes_name) else filters_text
+        parts = [period, ft, lx["generated"].format(today)] + ([lx["rows"].format(f"{n:,}")] if n is not None else [])
+        return " · ".join(x for x in parts if x)
+    multi = len(shops) > 1
     # 汇总
-    _item_sheet(wb, lab, title or f"SELL OUT · {lab}", sub + rows_txt(len(rows)), rows, by, url, scope,
-                res.get("start"), res.get("end"), lx)
+    _item_sheet(wb, _lab(lx0, scope), (lambda lx: title) if title else (lambda lx: f"SELL OUT · {_lab(lx, scope)}"),
+                lambda lx: sub(lx, len(rows)), rows, by, url, scope, res.get("start"), res.get("end"), tx)
     # 每家门店
     if multi:
         for s in (shops if by != "store" else []):
@@ -1202,10 +1292,12 @@ def export(res, rows, path, title="", url=None, by="item", items=None, filters_t
             if not sr:
                 continue
             data = sr if by == "item" else group(sr, by)
-            _item_sheet(wb, NAMES.get(s, str(s)), f"SELL OUT · {NAMES.get(s, str(s))}",
-                        sub + rows_txt(len(data)), data, by, url, (s,), res.get("start"), res.get("end"), lx)
-        _store_sheet(wb, f"SELL OUT · {lab} · {lx['compare']}", sub, items, shops, lx)
+            nm = NAMES.get(s, str(s))
+            _item_sheet(wb, nm, lambda lx, nm=nm: f"SELL OUT · {nm}", lambda lx, n=len(data): sub(lx, n), data, by,
+                        url, (s,), res.get("start"), res.get("end"), tx)
+        _store_sheet(wb, lambda lx: f"SELL OUT · {_lab(lx, scope)} · {lx['compare']}", sub, items, shops, tx)
         wb.active = 0
+    tx.finish(wb)
     wb.save(path)
     return path
 

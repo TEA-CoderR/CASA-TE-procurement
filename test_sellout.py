@@ -365,3 +365,36 @@ def test_export_languages_are_clean(monkeypatch):
         assert len(lx["head"]) == len(head) == len(S.WIDTHS) and len(lx["store_head"]) == len(S.STORE_COLS)
         assert set(lx["bal"]) == {k for k, *_r in S.BAL_LEVELS} and set(lx["buckets"]) == {k for k, _n, _t in S.BUCKETS}
         assert set(lx["bands"]) == set(S.BAND_FILL)
+
+
+def test_export_switch_three_languages_in_one_file(monkeypatch):
+    """2026-12-12 用户：表格里切换三种语言——第一页右上角下拉框，全部页的文字用公式从隐藏翻译表取"""
+    import re
+    res = _run(monkeypatch)
+    path = os.path.join(tempfile.mkdtemp(), "s.xlsx")
+    S.export(res, res["rows"], path, lang="en", switch=True, filters=[("sup", ["SAIS SRL"])])
+    wb = load_workbook(path)
+    assert wb.sheetnames == ["STORES", "ALL STORES", "FOIANO", "MARLIA", "BMS", S.LANG_SHEET]
+    ls = wb[S.LANG_SHEET]
+    assert ls.sheet_state == "hidden" and [ls.cell(2, c).value for c in (2, 3, 4)] == ["中文", "English", "Italiano"]
+    assert ls["A1"].value == "=IFERROR(MATCH('STORES'!$M$1,$B$2:$D$2,0),2)"
+    first = wb["STORES"]
+    assert first["M1"].value == "English" and first.data_validations.dataValidation[0].formula1 == '"中文,English,Italiano"'
+    ws = wb["ALL STORES"]
+    assert ws["Y1"].value == "='STORES'!$M$1" and ws["Y1"].hyperlink.location == "'STORES'!M1"
+    tri = {ls.cell(r, 3).value: (ls.cell(r, 2).value, ls.cell(r, 4).value) for r in range(3, ls.max_row + 1)}
+
+    def word(cell):
+        m = re.fullmatch(r"=INDEX\('_lingua'!\$B\$(\d+):\$D\$\1,'_lingua'!\$A\$1\)", str(cell.value))
+        assert m, cell.value
+        return [ls.cell(int(m.group(1)), c).value for c in (2, 3, 4)]
+    assert word(ws.cell(S.TOP, 6)) == ["现有库存", "Stock on hand", "Giacenza attuale"]
+    assert word(ws.cell(S.FIRST + len(res["rows"]), 5)) == ["合计", "TOTAL", "TOTALE"]
+    assert word(ws["A1"]) == ["SELL OUT · 全部门店", "SELL OUT · ALL STORES", "SELL OUT · TUTTI PDV"]
+    zh, en, it = word(ws["A2"])
+    assert "供应商: SAIS SRL" in zh and "Supplier: SAIS SRL" in en and "Fornitore: SAIS SRL" in it
+    assert "TOTAL" in tri and ws.merged_cells.ranges and "A1:W1" in {str(r) for r in ws.merged_cells.ranges}
+    # 单语言版不受影响：没有翻译表、没有公式表头
+    S.export(res, res["rows"], path, lang="en")
+    wb = load_workbook(path)
+    assert S.LANG_SHEET not in wb.sheetnames and wb["ALL STORES"].cell(S.TOP, 6).value == "Stock on hand"
