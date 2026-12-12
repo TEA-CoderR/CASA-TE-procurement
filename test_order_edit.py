@@ -172,6 +172,41 @@ def test_sent_order_locked_then_unlocked_marks_resend(tmp_path):
     assert not st.orders[bid].get("resend") and st.orders[bid]["colli"] == 11
 
 
+def test_hand_entered_amount_kept_and_untouched_sent_order_not_resend(tmp_path):
+    """
+    2026-12-12 真实数据 CARTIERA：已发出的 MARLIA / S.FILIPPO 是同事在 PIANO 手填的，金额和程序算的不一样。
+    只改 MARLIA → MARLIA 金额按差额加减；没改的 S.FILIPPO 金额不动、不标要重发；撤销后不留多余文件
+    """
+    sc, rows, folder, st, mp, written = _setup(tmp_path, {1: {0: 30}, 3: {1: 5}}, {})
+    run = _run_summary(folder, sc, rows)
+    day = RS.load_meta(mp)["day"]
+    fid = OT.draft_id("store_orders", day, "1", "PROVA")
+    sid_ = OT.draft_id("store_orders", day, "3", "PROVA")
+    st.set(fid, {"draft": None, "sent": {"at": "x"}, "amount": 333.33})     # 手填的金额（程序算 €360）
+    st.set(sid_, {"draft": None, "sent": {"at": "x"}, "amount": 55.55})     # 手填的金额（程序算 €60）
+    st.reload()
+    state = OE.load(mp, st)
+    ln = _lines(state)
+    ln[1][rows[0]] = 31                                     # FOIANO +1 箱（€12）
+    res = OE.build(state, ln, state["dest"], unlocked={1, 3})
+    assert not res["errors"] and res["resend"] == [1] and res["touched"] == {1}
+    txt = OE.plan_text(state, res)
+    assert any("€333.33 → €345.33" in x for x in txt["orders"]) and not any("S.FILIPPO" in x for x in txt["orders"])
+    out = OE.apply(state, res, st, actor="t")
+    st.reload()
+    assert st.orders[fid]["amount"] == 345.33 and st.orders[fid]["resend"]
+    assert st.orders[sid_]["amount"] == 55.55 and not st.orders[sid_].get("resend")
+    OE.undo(out["undo"], st)
+    st.reload()
+    assert st.orders[fid]["amount"] == 333.33 and not st.orders[fid].get("resend")
+    assert not [f for f in os.listdir(folder) if f.startswith("_run_")]
+    assert load_workbook(run)["配货汇总"]["E2"].value == 30
+    # 已发出的单整家改去向：提示是「不能改去向」
+    dest = dict(state["dest"])
+    dest[1] = "bms"
+    assert any("不能改去向" in e for e in OE.build(state, _lines(state), dest, unlocked={1})["errors"])
+
+
 def test_meta_for_order_and_view(tmp_path):
     sc, rows, folder, st, mp, written = _setup(tmp_path, {1: {0: 30}}, {3: {1: 5}})
     day = RS.load_meta(mp)["day"]

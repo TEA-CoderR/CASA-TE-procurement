@@ -401,10 +401,11 @@ def _file_name(m, key):
     return f"Ordine_{_safe(m['supplier'])}_{dest}_{tag}.xlsx"
 
 
-def apply(res, st=None, actor=None, now=None):
+def apply(res, st=None, actor=None, now=None, touched=None):
     """
     按 scan 的结果：备份 → 重写汇总文件 + 要发的文件 → 订单跟踪的待登记跟着改 → 记录更新。
     返回 {"files": [写了的文件], "moved": [挪走的文件], "orders": n, "undo": 撤销用}。有文件开着 / 原来的单已发出又改了去向 → 抛错
+    touched（修改订单用）：只改这几个去向键的单，金额 / 箱数按改动的差额加减（见 _update_tracking）
     """
     m, sc = res["meta"], res["sc"]
     folder = m["_folder"]
@@ -469,7 +470,8 @@ def apply(res, st=None, actor=None, now=None):
     # 订单跟踪
     n_orders, prev = 0, {}
     if st is not None:
-        n_orders, prev = _update_tracking(st, m, sc, groups, lines, targets)
+        n_orders, prev = _update_tracking(st, m, sc, groups, lines, targets, touched=touched, base=res.get("base"),
+                                          dest0=res.get("dest0"))
     # 记录：以后再改，和这次同步后的比
     files = {str(k): os.path.basename(p) for k, p in targets.items()}
     files["summary"] = m["files"]["summary"]
@@ -506,12 +508,20 @@ def _file_matches(sc, p, sids, lines):
 TRACK_FIELDS = ("amount", "colli", "file", "bms_of", "shares", "draft")
 
 
-def _update_tracking(st, m, sc, groups, lines, targets):
-    """新的去向新建待登记、改了的更新金额 / 箱数、没有了的待登记删掉（已发出的不删）→ (改了几张, 改之前 {单号: 字段 或 None})"""
+def _update_tracking(st, m, sc, groups, lines, targets, touched=None, base=None, dest0=None):
+    """
+    新的去向新建待登记、改了的更新金额 / 箱数、没有了的待登记删掉（已发出的不删）→ (改了几张, 改之前 {单号: 字段 或 None})。
+    touched（修改订单，2026-12-12 真实数据 CARTIERA：MARLIA / S.FILIPPO 是同事在 PIANO 手填的单，金额和程序按订单文件
+    算的不一样）：只动 touched 里的去向键；已有的单金额 / 箱数 = 原来的 + （改后算的 − 改前算的），不拿程序算的整个盖掉
+    （不然没改过的单也被改金额、写进 PIANO）
+    """
     by_row = {it["row"]: it for it in sc["items"]}
     orders = _orders(st, m)
+    old_groups = _groups(dest0 or {}, base or {}) if touched is not None else {}
     changes, prev, gone = [], {}, []
     for key, (oid, o, store) in orders.items():
+        if touched is not None and key not in touched:
+            continue
         if key in groups:
             sids = groups[key]
             c = a = 0.0
@@ -521,6 +531,16 @@ def _update_tracking(st, m, sc, groups, lines, targets):
                 c, a = c + cc, a + aa
                 shares[str(sid)] = round(aa, 2)
             f = {"amount": round(a, 2), "colli": c, "file": targets[key]}
+            if touched is not None and o is not None and key in old_groups:
+                c0 = a0 = 0.0
+                for sid in old_groups[key]:
+                    cc, aa = S._totals({r: n for r, n in (base.get(sid) or {}).items() if r in by_row}, by_row)
+                    c0, a0 = c0 + cc, a0 + aa
+                try:
+                    f["amount"] = round(float(o.get("amount") or 0) + a - a0, 2)
+                    f["colli"] = float(o.get("colli") or 0) + c - c0
+                except (TypeError, ValueError):
+                    pass
             if key == S.BMS:
                 f["bms_of"] = sorted(str(s) for s in sids)
                 f["shares"] = shares

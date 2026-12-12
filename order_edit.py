@@ -180,6 +180,36 @@ def moq_gap(state, t):
     return "、".join(parts)
 
 
+def touched_keys(dest0, dest, cells, moves):
+    """这次真的改了的单（订单键）：有格子改了的门店、换了去向的门店，改前改后所在的单"""
+    sids = {c["sid"] for c in cells} | {s for s, _a, _b in moves}
+    out = set()
+    for sid in sids:
+        for d in ((dest0 or {}).get(sid), (dest or {}).get(sid)):
+            if d:
+                out.add(key_of(sid, d))
+    return out
+
+
+def order_after(state, res, key):
+    """
+    改完以后这张单在订单跟踪里的 (箱数, 金额)：原来的 + （改后算的 − 改前算的）。
+    同事在 PIANO 手填的单金额和程序算的可能不一样（2026-12-12 CARTIERA MARLIA 登记 €1,794.27、程序算 €2,308.50），
+    只加减改动的部分，不整个换成程序算的；没有原来的单 = 新建，就是程序算的
+    """
+    t = res["totals"].get(key)
+    o = state["orders"].get(key)
+    if t is None:
+        return None
+    if o is None:
+        return t["colli"], t["amount"]
+    t0 = totals(state, res["base"], res["dest0"]).get(key) or {"colli": 0.0, "amount": 0.0}
+    try:
+        return float(o.get("colli") or 0) + t["colli"] - t0["colli"], round(float(o.get("amount") or 0) + t["amount"] - t0["amount"], 2)
+    except (TypeError, ValueError):
+        return t["colli"], t["amount"]
+
+
 # ===================================================================== 改好的 → 要写的
 def build(state, lines, dest, unlocked=()):
     """
@@ -246,7 +276,7 @@ def build(state, lines, dest, unlocked=()):
         if set(sids0) != set(sids1):
             gone = [store_name(s) for s in sids0 if s not in sids1]
             came = [store_name(s) for s in sids1 if s not in sids0]
-            if not sids1:
+            if not sids1 and not any(dest.get(s) and clean.get(s) for s in sids0):
                 errors.append(f"{nm} 那张单已经发给供应商了，不能改成不订 / 0 箱（要取消请到采购订单跟踪取消这张单）")
             else:
                 errors.append(f"{nm} 那张单已经发给供应商了，不能改去向"
@@ -276,20 +306,13 @@ def build(state, lines, dest, unlocked=()):
     for key, t in tot.items():
         if not t["ok"]:
             flags.append(f"{key_name(key)} 不够起订量：{t['colli']:g} 箱 · €{t['amount']:,.2f}（{moq_gap(state, t)}）")
-    # 已发出、箱数 / 金额变了 → 要重发
-    resend = []
-    for key in sorted(sent & set(tot), key=str):
-        o = state["orders"].get(key) or {}
-        t = tot[key]
-        try:
-            same = abs(float(o.get("colli") or 0) - t["colli"]) < 1e-6 and abs(float(o.get("amount") or 0) - t["amount"]) < 0.01
-        except (TypeError, ValueError):
-            same = False
-        if not same:
-            resend.append(key)
+    # 已发出、这次真的改了箱数 → 要重发（不拿订单跟踪的金额和程序算的比：同事手填的单本来就对不上，
+    # 2026-12-12 真实数据 CARTIERA S.FILIPPO 没改也被标「要重发」）
+    touched = touched_keys(dest0, dest, cells, moves)
+    resend = sorted(sent & set(tot) & touched, key=str)
     return {"meta": state["meta"], "sc": state["sc"], "dest0": dest0, "dest": dest, "base": base, "lines": clean,
             "cells": cells, "bad": bad, "moves": moves, "totals": tot, "flags": flags, "warns": warns,
-            "errors": errors, "resend": resend, "ignored": ignored, "changed": bool(cells or moves)}
+            "errors": errors, "resend": resend, "ignored": ignored, "changed": bool(cells or moves), "touched": touched}
 
 
 def plan_text(state, res):
@@ -321,11 +344,12 @@ def plan_text(state, res):
         elif o is not None and not t:
             if not o["sent"]:
                 orders.append(f"{nm}：待登记删掉（这次不订了）")
-        elif o is not None:
+        elif o is not None and key in (res.get("touched") or ()):
             c0, a0 = float(o.get("colli") or 0), float(o.get("amount") or 0)
-            if abs(c0 - t["colli"]) > 1e-6 or abs(a0 - t["amount"]) > 0.005:
+            c1, a1 = order_after(state, res, key)
+            if abs(c0 - c1) > 1e-6 or abs(a0 - a1) > 0.005:
                 orders.append(f"{nm}{'（已发出 · 改完要重新发送）' if o['sent'] else ' 待登记'}："
-                              f"€{a0:,.2f} → €{t['amount']:,.2f}，{c0:g} → {t['colli']:g} 箱")
+                              f"€{a0:,.2f} → €{a1:,.2f}，{c0:g} → {c1:g} 箱")
     return {"files": files, "orders": orders}
 
 
@@ -352,7 +376,7 @@ def apply(state, res, st=None, actor=None, now=None):
     if os.path.exists(run_sum):
         if S._locked(run_sum):
             raise RuntimeError(f"{os.path.basename(run_sum)} 还在 Excel 里开着，关掉再写")
-    out = RS.apply(res, st, actor=actor, now=now)
+    out = RS.apply(res, st, actor=actor, now=now, touched=res.get("touched") or set())
     u = out["undo"]
     warns = []
     # 已发出、箱数改了：标「改过 · 要重发」（金额 / 箱数 RS.apply 已经改了；src=file 和「同步订单文件改动」一样）
@@ -366,10 +390,9 @@ def apply(state, res, st=None, actor=None, now=None):
             if cur is None:
                 continue
             resend_prev[oid] = {"resend": cur.get("resend")}
-            t = res["totals"][key]
+            # 箱数 / 金额 RS.apply 已经按差额改了（只改了的单），这里只标「要重发」
             f = {"resend": {"at": now.isoformat(timespec="seconds"), "by": actor or getattr(st, "me", ""),
-                            "colli0": o.get("colli"), "amount0": o.get("amount")},
-                 "amount": t["amount"], "colli": t["colli"]}
+                            "colli0": o.get("colli"), "amount0": o.get("amount")}}
             ch.append((oid, f))
         if ch:
             st.set_many(ch, src="file")
@@ -377,7 +400,9 @@ def apply(state, res, st=None, actor=None, now=None):
     # 配货汇总表
     if os.path.exists(run_sum):
         try:
-            run_bak = os.path.join(u["backup"], "_run_" + os.path.basename(run_sum))
+            # 放在 RS 备份文件夹外面：RS.undo 会把备份文件夹里的每个文件都放回星期文件夹
+            # （以前放里面，撤销后星期文件夹多出一个 _run_配货汇总_….xlsx.tmp）
+            run_bak = u["backup"] + "_run_" + os.path.basename(run_sum)
             shutil.copy2(run_sum, run_bak)
             update_run_summary(run_sum, state, res, now)
             u["run_summary"] = [run_sum, run_bak]
@@ -391,17 +416,8 @@ def apply(state, res, st=None, actor=None, now=None):
 def undo(u, st=None):
     """撤销：RS.undo（文件放回备份、订单跟踪改回去）+ resend 标记改回去 + 配货汇总表放回去"""
     rs = {k: v for k, v in u.items() if k not in ("resend_prev", "run_summary")}
-    # 备份文件夹里的配货汇总表副本不能让 RS.undo 当成订单文件放回星期文件夹
     rb = u.get("run_summary")
-    moved_bak = None
-    if rb and os.path.exists(rb[1]):
-        moved_bak = rb[1] + ".tmp"
-        shutil.move(rb[1], moved_bak)
-    try:
-        RS.undo(rs, st)
-    finally:
-        if moved_bak:
-            shutil.move(moved_bak, rb[1])
+    RS.undo(rs, st)
     if rb and os.path.exists(rb[1]):
         shutil.copy2(rb[1], rb[0])
     if st is not None and u.get("resend_prev"):
