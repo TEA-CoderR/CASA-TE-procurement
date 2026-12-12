@@ -48,6 +48,7 @@
 - 测试绝不写真实的用户文件：`conftest.py` 自动把 settings.json / 密码保管处换成临时的（2026-11-29 有个测试把真实 settings.json 盖掉，用户重启后邮箱地址全没了）；别的真实文件（同步文件夹、logs 以外）自己用 tmp_path。
 - 新业务动作先写进 `commands.py`（带审计），界面、命令行、采购助手、MCP 都调它；不要把业务步骤写在界面的线程函数里。采购助手加功能：commands 里写好 → `agent_tools.py` 加一个工具（会改数据的 write=True + confirm_text 写清楚改什么、谁能看到）。
 - **每个新功能都要同时接进 MCP（用户明确要求，2026-12-05「每次新功能都要加进 MCP 协议，因为我准备让 AI 全面接管程序」）**：界面上能做的事，AI 通过 MCP 也要能做。做法：业务步骤写成不依赖界面的函数（`commands.py` 或像 `deter_flow.py` 这样的模块）→ 在 `mcp_tools.py`（或 `mcp_deter.py` 这样的分模块，放进 `build_tools()`）加工具 → `test_mcp*.py` 加测试 → `docs/MCP.md` 的工具清单补上。只读的直接给；会写共享文件 / 改订单跟踪 / 发信的一律两步（返回确认号，用户在对话里同意后 `apply_change`），演练模式（`deter_test_start`）下只改副本、发信一律挡住。交付前先问自己「AI 能不能不开界面把这件事做完？」，不能就还没做完。
+- 藏列一律走 `ColumnChooser`（`remember` 的 forced）；自己 `setColumnHidden` 以后马上要改列宽 / `resizeColumnToContents` 的，先 `erp_widgets.settle_header(表格.horizontalHeader())`：不然 Qt 表头把藏着的列也算进位置，表格右边一大片空白、滚动条变长（2026-12-12 品牌供应商 Griglia）。
 - 用 Excel（win32com）的后台活一律 `erp_widgets.run_excel_job` / `excel_call`，不要 `threading.Thread(...).start()`，也别让用过 COM 的线程退出（会卡死）。
 - 用户电脑上 COM 打开的可能是 **WPS**：别用 Find 的方向 / End 这类 WPS 不一样的功能，读出值在程序里算。
 - 程序改用户的共享 Excel：临时副本上改 → 逐格核对（`griglia_replace.diff_cells`）→ 原文件没被动过才放回。核对误报就在 `_cmp_value` / `_sheet_cells` 里统一写法，别放松核对。
