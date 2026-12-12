@@ -884,8 +884,11 @@ class SelloutPage:
         self.b_exp = QPushButton(tr("导出 Excel"))
         self.b_exp.setObjectName("Primary")
         self.b_exp.setMinimumHeight(36)
-        self.b_exp.setToolTip(tr("照 SELLOUT 模板导出：门店对比 · 几家店汇总 · 每家门店一页（按现在的看法、排序、筛选）"))
-        self.b_exp.clicked.connect(self.export)
+        self.b_exp.setToolTip(tr("照 SELLOUT 模板导出：门店对比 · 几家店汇总 · 每家门店一页（按现在的看法、排序、筛选）。"
+                                 "点了先选语言：中文 / English / Italiano，导出的标题、表头、工作表名都用这种语言"))
+        self._exp_menu = QMenu(self.b_exp)
+        self._exp_menu.aboutToShow.connect(self._fill_exp_menu)
+        self.b_exp.setMenu(self._exp_menu)
         self.b_exp.setEnabled(False)
         head.addWidget(self.b_exp, 0, Qt.AlignBottom)
         more = QPushButton("⋯")
@@ -2259,11 +2262,24 @@ class SelloutPage:
                               "store": st})
 
     # ---------- 导出 ----------
-    def export(self):
+    def _fill_exp_menu(self):
+        """导出按钮的菜单：选语言（上次用的打勾）"""
+        import sellout as SO
+        m = self._exp_menu
+        m.clear()
+        last = self.cfg.get("exp_lang") or "zh"
+        for code, label in SO.LANGS:
+            a = m.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(code == last)
+            a.triggered.connect(lambda _=False, c=code: self.export(c))
+
+    def export(self, lang=None):
         if self.res is None:
             return
         import os
         import sellout as SO
+        lang = lang or self.cfg.get("exp_lang") or "zh"
         self.ctl.flush()
         rows = self._visible_data()
         if not rows:
@@ -2273,30 +2289,26 @@ class SelloutPage:
         name = "".join(ch for ch in name if ch not in '\\/:*?"<>|').replace(" ", "_")
         path, _ = QFileDialog.getSaveFileName(self.win, tr("导出 Excel"),
                                               os.path.join(self.cfg.get("exp_dir") or "",
-                                                           f"{name}_{res['start']:%d%m}-{res['end']:%d%m}.xlsx"),
+                                                           f"{name}_{res['start']:%d%m}-{res['end']:%d%m}_{lang.upper()}.xlsx"),
                                               tr("Excel 文件 (*.xlsx)"))
         if not path:
             return
         self.cfg["exp_dir"] = os.path.dirname(path)
+        self.cfg["exp_lang"] = lang
         from erp_widgets import BusyDialog, open_file
         url = self.settings.get("image_url") or None
-        title = f"SELL OUT · {SO.scope_label(res['scope'])}"
         view = self.view
         # 各店那几页：按商品看时用现在看得见的商品（搜索 / 卖得怎样的筛选一样），按组看时用全部商品重新合计
         items = rows if view == "item" else res["rows"]
         parts = []
-        for p_, lab in ((self.p_sup, "Fornitore"), (self.p_cat, "Categoria"), (self.p_mid, "Cat. media"),
-                        (self.p_sub, "Sottocategoria")):
+        for p_, key in ((self.p_sup, "sup"), (self.p_cat, "cat"), (self.p_mid, "mid"), (self.p_sub, "small")):
             names = dict(p_.items)
             if p_.picked:
-                v = [names.get(k, "?").split("  ·")[0] for k in p_.picked]
-                parts.append(f"{lab}: " + (", ".join(v[:3]) + (f" +{len(v) - 3}" if len(v) > 3 else "")))
-        if self.codes_name and res["filters"].get("codes"):
-            parts.append(f"Elenco: {self.codes_name}")
-        ftxt = " · ".join(parts)
+                parts.append((key, [names.get(k, "?").split("  ·")[0] for k in p_.picked]))
+        ftxt = SO.filter_text(lang, parts, self.codes_name if self.codes_name and res["filters"].get("codes") else "")
         _, err = BusyDialog.run(self.win, tr("导出 Excel"), tr("正在写…"),
-                                lambda: SO.export(res, rows, path, title=title, url=url, by=view, items=items,
-                                                  filters_text=ftxt))
+                                lambda: SO.export(res, rows, path, url=url, by=view, items=items,
+                                                  filters_text=ftxt, lang=lang))
         if err:
             QMessageBox.warning(self.win, tr("导出 Excel"), tr("导出失败：{0}", err))
             return

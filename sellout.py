@@ -615,16 +615,6 @@ BAL_TONE = {k: t for k, _n, t, _a in BAL_LEVELS}
 BAL_ACTION = {k: a for k, _n, _t, a in BAL_LEVELS}
 BAL_ACTION["na"] = "季节货、开业铺货、数据不足、几家店合看：不评判"
 BAL_ORDER = {k: i for i, (k, *_r) in enumerate(BAL_LEVELS)}
-# 导出给门店 / 老板看的意大利文（照用户 Excel「ANALISI ACQUISTI」的写法）
-BAL_IT = {"over2": "Scarto <−8 p.p. | acquisti eccessivi; scorte elevate: sospendere i riordini per un mese",
-          "over1": "Scarto −3/−8 p.p. | acquisti alti; scorte in aumento: ridurre gli acquisti",
-          "ok": "Equilibrio ±3 p.p. | mantenere il riordino",
-          "under1": "Scarto +3/+8 p.p. | smaltimento moderato: attenzione alle rotture",
-          "under2": "Scarto >+8 p.p. | acquisti bassi; scorte in calo: aumentare i riordini",
-          "season": "Merce stagionale: valutare a fine stagione",
-          "opening": "Apertura negozio: valutare dopo 90 giorni",
-          "few": "Dati insufficienti",
-          "multi": "Più negozi insieme: valutare negozio per negozio"}
 BAL_FILL = {"over2": ("FEE2E2", "B91C1C"), "over1": ("FEF3C7", "A16207"), "ok": ("DCFCE7", "15803D"),
             "under1": ("DBEAFE", "1D4ED8"), "under2": ("EDE9FE", "6D28D9")}
 
@@ -743,27 +733,129 @@ def bal_counts(rows):
     return out
 
 
-def scope_label(scope):
+def scope_label(scope, lang="it"):
     scope = tuple(scope)
     if scope == ALL_SCOPE:
-        return "TUTTI PDV"
+        return xl_text(lang)["all"]
     return " + ".join(NAMES.get(s, str(s)) for s in scope)
 
 
 # ---------------------------------------------------------------- 导出（照 SELLOUT_HALLOWEEN.xlsx）
-HEAD2 = ("No", "FOTO", "Codice", "Ean", "Descrizione", "现有库存", "采购量", "平均进价", "采购额", "销售量", "平均售价",
-         "销售额", "Qt", "Valore", "差额率", "销售-采购", "毛利率", "毛利额", "剩余量", "剩余额", "商家", "大类", "中类", "小类",
-         "卖得怎样")
-BANDS = ((7, 9, "采购"), (10, 12, "销售量"), (13, 14, "销售率"), (15, 16, "销采率"), (17, 18, "毛利"), (19, 20, "剩余库存"),
-         (21, 25, "分类"))
-HINTS = {13: "销售量/采购量", 14: "销售额/采购额", 15: "(销售-采购）/销售", 16: "销售-采购",
-         17: "（单品毛利*件数）/总销售额", 18: "单品毛利额*销售件数", 19: "采购量-销售量", 20: "剩余量*平均进价"}
+# 导出的文字分三种语言（2026-12-12 用户：导出时选 中文 / English / Italiano，导出干净的单语言文件）。
+# 门店名、商品名、供应商名、分类名是数据，不翻。
+LANGS = (("zh", "中文"), ("en", "English"), ("it", "Italiano"))
+XL_TEXT = {
+    "zh": {
+        "head": ("序号", "图片", "编号", "条码", "商品名称", "现有库存", "采购量", "平均进价", "采购额", "销售量", "平均售价",
+                 "销售额", "按数量", "按金额", "差额率", "销售-采购", "毛利率", "毛利额", "剩余量", "剩余额", "供应商", "大类",
+                 "中类", "小类", "卖得怎样"),
+        "bands": {"buy": "采购", "sale": "销售", "rate": "销售率", "diff": "销采率", "profit": "毛利", "rem": "剩余库存",
+                  "class": "分类", "bal": "采销平衡"},
+        "hints": {13: "销售量 / 采购量", 14: "销售额 / 采购额", 15: "(销售 − 采购) / 销售", 16: "销售 − 采购",
+                  17: "毛利额 / 销售额", 18: "单品毛利 × 销售件数", 19: "采购量 − 销售量", 20: "剩余量 × 平均进价",
+                  25: "(销售成本 − 采购) / 销售", 26: "销售成本 − 采购"},
+        "bal_head": ("差额 L−N", "库存增减", "采购分析"),
+        "bal": {"over2": "差额 < −8 个百分点 | 进得太多，库存高：暂停补货一个月",
+                "over1": "差额 −3 ~ −8 个百分点 | 进得偏多，库存在涨：少进一点",
+                "ok": "平衡 ±3 个百分点 | 照常补货",
+                "under1": "差额 +3 ~ +8 个百分点 | 消化得不错：留意断货",
+                "under2": "差额 > +8 个百分点 | 进得少，库存在减：加订",
+                "season": "季节货：季末再评", "opening": "新店开业：满 90 天再评", "few": "数据不足",
+                "multi": "几家店合在一起：请一家一家看"},
+        "buckets": {"out": "卖完", "good": "卖得好", "mid": "一般", "slow": "滞销", "none": "没卖出", "nobuy": "没进货",
+                    "stock": "只有库存"},
+        "group": {"item": "商品", "sup": "供应商", "cat": "大类", "mid": "中类", "small": "小类", "store": "门店"},
+        "store_head": ("门店", "现有库存", "采购量", "采购额", "销售量", "销售额", "销售率（数量）", "销售率（金额）", "毛利额",
+                       "毛利率", "剩余量", "剩余额", "商品数"),
+        "n_items": "商品数", "total": "合计", "all": "全部门店", "stores_sheet": "门店对比", "compare": "门店对比",
+        "kpi": ("采购", "销售", "销售率", "毛利", "剩余"), "pz": "件", "pz_rate": "按数量", "eur_rate": "按金额",
+        "generated": "生成于 {0}", "rows": "{0} 行",
+        "filters": {"sup": "供应商", "cat": "大类", "mid": "中类", "small": "小类", "list": "商品名单"},
+    },
+    "en": {
+        "head": ("No.", "Photo", "Code", "EAN", "Description", "Stock on hand", "Qty purchased", "Avg cost",
+                 "Purchase value", "Qty sold", "Avg price", "Sales value", "By qty", "By value", "Gap %",
+                 "Sales − purchases", "Margin %", "Gross profit", "Qty left", "Value left", "Supplier", "Category",
+                 "Mid category", "Subcategory", "Sales status"),
+        "bands": {"buy": "Purchases", "sale": "Sales", "rate": "Sell-through", "diff": "Sales vs purchases",
+                  "profit": "Margin", "rem": "Remaining stock", "class": "Classification", "bal": "Purchase / sales balance"},
+        "hints": {13: "qty sold / qty purchased", 14: "sales / purchases (€)", 15: "(sales − purchases) / sales",
+                  16: "sales − purchases", 17: "gross profit / sales", 18: "unit margin × qty sold",
+                  19: "qty purchased − qty sold", 20: "qty left × avg cost",
+                  25: "(cost of sales − purchases) / sales", 26: "cost of sales − purchases"},
+        "bal_head": ("Gap L−N", "Stock change", "Purchasing analysis"),
+        "bal": {"over2": "Gap < −8 pp | overbuying; high stock: pause reorders for one month",
+                "over1": "Gap −3/−8 pp | buying too much; stock rising: reduce purchases",
+                "ok": "Balanced ±3 pp | keep reordering as usual",
+                "under1": "Gap +3/+8 pp | good sell-down: watch for stock-outs",
+                "under2": "Gap > +8 pp | low buying; stock falling: increase reorders",
+                "season": "Seasonal goods: assess at end of season", "opening": "New store: assess after 90 days",
+                "few": "Insufficient data", "multi": "Several stores together: assess store by store"},
+        "buckets": {"out": "Sold out", "good": "Selling well", "mid": "Average", "slow": "Slow-moving",
+                    "none": "No sales", "nobuy": "Not purchased", "stock": "Stock only"},
+        "group": {"item": "Item", "sup": "Supplier", "cat": "Category", "mid": "Mid category", "small": "Subcategory",
+                  "store": "Store"},
+        "store_head": ("Store", "Stock on hand", "Qty purchased", "Purchase value", "Qty sold", "Sales value",
+                       "Sell-through (qty)", "Sell-through (value)", "Gross profit", "Margin %", "Qty left",
+                       "Value left", "Items"),
+        "n_items": "Items", "total": "TOTAL", "all": "ALL STORES", "stores_sheet": "STORES", "compare": "store comparison",
+        "kpi": ("Purchases", "Sales", "Sell-through", "Margin", "Remaining"), "pz": "pcs", "pz_rate": "pcs",
+        "eur_rate": "€", "generated": "generated {0}", "rows": "{0} rows",
+        "filters": {"sup": "Supplier", "cat": "Category", "mid": "Mid category", "small": "Subcategory", "list": "List"},
+    },
+    "it": {
+        "head": ("N.", "Foto", "Codice", "EAN", "Descrizione", "Giacenza attuale", "Q.tà acquistata", "Costo medio",
+                 "Valore acquisti", "Q.tà venduta", "Prezzo medio", "Valore vendite", "Qt", "Valore", "Scarto %",
+                 "Vendite − acquisti", "Margine %", "Margine €", "Q.tà residua", "Valore residuo", "Fornitore",
+                 "Categoria", "Cat. media", "Sottocategoria", "Andamento"),
+        "bands": {"buy": "Acquisti", "sale": "Vendite", "rate": "Sell-through", "diff": "Vendite vs acquisti",
+                  "profit": "Margine", "rem": "Rimanenza", "class": "Classificazione",
+                  "bal": "Equilibrio acquisti / vendite"},
+        "hints": {13: "venduto / acquistato (pz)", 14: "vendite / acquisti (€)", 15: "(vendite − acquisti) / vendite",
+                  16: "vendite − acquisti", 17: "margine / vendite", 18: "margine unitario × pz venduti",
+                  19: "acquistato − venduto", 20: "q.tà residua × costo medio",
+                  25: "(costo del venduto − acquisti) / vendite", 26: "costo del venduto − acquisti"},
+        "bal_head": ("Scostamento L−N", "Variazione scorte", "Analisi acquisti"),
+        "bal": {"over2": "Scarto <−8 p.p. | acquisti eccessivi; scorte elevate: sospendere i riordini per un mese",
+                "over1": "Scarto −3/−8 p.p. | acquisti alti; scorte in aumento: ridurre gli acquisti",
+                "ok": "Equilibrio ±3 p.p. | mantenere il riordino",
+                "under1": "Scarto +3/+8 p.p. | smaltimento moderato: attenzione alle rotture",
+                "under2": "Scarto >+8 p.p. | acquisti bassi; scorte in calo: aumentare i riordini",
+                "season": "Merce stagionale: valutare a fine stagione",
+                "opening": "Apertura negozio: valutare dopo 90 giorni",
+                "few": "Dati insufficienti",
+                "multi": "Più negozi insieme: valutare negozio per negozio"},
+        "buckets": {"out": "Esaurito", "good": "Vende bene", "mid": "Nella media", "slow": "Lento", "none": "Invenduto",
+                    "nobuy": "Non acquistato", "stock": "Solo giacenza"},
+        "group": {"item": "Articolo", "sup": "Fornitore", "cat": "Categoria", "mid": "Cat. media",
+                  "small": "Sottocategoria", "store": "Negozio"},
+        "store_head": ("Negozio", "Giacenza attuale", "Q.tà acquistata", "Valore acquisti", "Q.tà venduta",
+                       "Valore vendite", "Sell-through Qt", "Sell-through Valore", "Margine €", "Margine %",
+                       "Q.tà residua", "Valore residuo", "N. articoli"),
+        "n_items": "N. articoli", "total": "TOTALE", "all": "TUTTI PDV", "stores_sheet": "NEGOZI",
+        "compare": "confronto negozi",
+        "kpi": ("Acquisti", "Vendite", "Sell-through", "Margine", "Rimanenza"), "pz": "pz", "pz_rate": "pz",
+        "eur_rate": "€", "generated": "generato il {0}", "rows": "{0} righe",
+        "filters": {"sup": "Fornitore", "cat": "Categoria", "mid": "Cat. media", "small": "Sottocategoria",
+                    "list": "Elenco"},
+    },
+}
+BAL_IT = XL_TEXT["it"]["bal"]
+
+
+def xl_text(lang):
+    """导出用的文字（不认识的语言用意大利文）"""
+    return XL_TEXT.get(lang) or XL_TEXT["it"]
+
+
+BANDS = ((7, 9, "buy"), (10, 12, "sale"), (13, 14, "rate"), (15, 16, "diff"), (17, 18, "profit"), (19, 20, "rem"),
+         (21, 25, "class"))
 WIDTHS = (6, 9, 14, 16, 44, 10, 10, 10, 12, 10, 10, 12, 9, 9, 10, 12, 10, 12, 10, 12, 28, 26, 22, 32, 11)
 # 颜色（导出用，和界面一样一组一种颜色）
 NAVY, INK, MUTED, LINE, ZEBRA = "1F3A5F", "1F2937", "6B7280", "D9DEE7", "F7F9FC"
-BAND_FILL = {"采购": ("EDE9FE", "5B21B6"), "销售量": ("DBEAFE", "1D4ED8"), "销售率": ("CFFAFE", "0E7490"),
-             "销采率": ("FEF3C7", "A16207"), "毛利": ("DCFCE7", "15803D"), "剩余库存": ("FFE4E6", "BE123C"),
-             "分类": ("F3F4F6", "374151"), "采销平衡": ("FCE7F3", "9D174D")}
+BAND_FILL = {"buy": ("EDE9FE", "5B21B6"), "sale": ("DBEAFE", "1D4ED8"), "rate": ("CFFAFE", "0E7490"),
+             "diff": ("FEF3C7", "A16207"), "profit": ("DCFCE7", "15803D"), "rem": ("FFE4E6", "BE123C"),
+             "class": ("F3F4F6", "374151"), "bal": ("FCE7F3", "9D174D")}
 BUCKET_FILL = {"out": ("DCFCE7", "15803D"), "good": ("CFFAFE", "0E7490"), "mid": ("DBEAFE", "1D4ED8"),
                "slow": ("FEF3C7", "A16207"), "none": ("FEE2E2", "B91C1C"), "nobuy": ("EDE9FE", "6D28D9"),
                "stock": ("F3F4F6", "6B7280")}
@@ -800,18 +892,22 @@ def _font(**k):
     return Font(name=X.XL_FONT, size=k.pop("size", 10), **k)
 
 
-def _kpi_line(t):
+def _kpi_line(t, lx=None):
+    lx = lx or xl_text("it")
+    buy, sale, rate, marg, rem = lx["kpi"]
+    pz = lx["pz"]
+
     def e(v):
         return "–" if v is None else f"€ {v:,.0f}"
 
     def pc(v):
         return "–" if v is None else f"{v * 100:.1f}%"
-    return (f"Acquisti {e(t['pv'])} ({t['pq']:,.0f} pz)   ·   Vendite {e(t['sv'])} ({t['sq']:,.0f} pz)   ·   "
-            f"Sell-through {pc(t['rate_q'])} pz / {pc(t['rate_v'])} €   ·   Margine {e(t['profit'])} ({pc(t['margin'])})   ·   "
-            f"Rimanenza {e(t['rem_v'])} ({t['rem_q']:,.0f} pz)")
+    return (f"{buy} {e(t['pv'])} ({t['pq']:,.0f} {pz})   ·   {sale} {e(t['sv'])} ({t['sq']:,.0f} {pz})   ·   "
+            f"{rate} {pc(t['rate_q'])} {lx['pz_rate']} / {pc(t['rate_v'])} {lx['eur_rate']}   ·   "
+            f"{marg} {e(t['profit'])} ({pc(t['margin'])})   ·   {rem} {e(t['rem_v'])} ({t['rem_q']:,.0f} {pz})")
 
 
-def _head(ws, title, sub, t, ncol):
+def _head(ws, title, sub, t, ncol, lx=None):
     """第 1–3 行：深蓝标题条 · 灰色说明 · 一行指标"""
     from openpyxl.styles import Alignment, PatternFill
     from openpyxl.utils import get_column_letter as L
@@ -826,24 +922,25 @@ def _head(ws, title, sub, t, ncol):
     ws.cell(1, 1).alignment = Alignment(vertical="center", indent=1)
     ws.cell(2, 1, sub).font = _font(size=9, color=MUTED)
     ws.cell(2, 1).alignment = Alignment(vertical="center", indent=1)
-    ws.cell(3, 1, _kpi_line(t)).font = _font(size=10, bold=True, color=NAVY)
+    ws.cell(3, 1, _kpi_line(t, lx)).font = _font(size=10, bold=True, color=NAVY)
     ws.cell(3, 1).alignment = Alignment(vertical="center", indent=1)
     for r in (1, 2, 3):
         ws.merge_cells(f"A{r}:{L(ncol)}{r}")
 
 
-BAL_HEAD = ("Scostamento L−N", "库存增减", "Analisi acquisti")
 BAL_WIDTHS = (12, 13, 58)
 
 
-def _item_sheet(wb, name, title, sub, rows, by, url, scope=(), start=None, end=None):
+def _item_sheet(wb, name, title, sub, rows, by, url, scope=(), start=None, end=None, lx=None):
     """一张进销存表（照 SELLOUT 模板的列）；按组看时最后多三列 采销平衡（2026-12-04）"""
     from openpyxl.styles import Alignment, Border, PatternFill, Side
     from openpyxl.utils import get_column_letter as L
     from openpyxl.formatting.rule import DataBarRule
+    lx = lx or xl_text("it")
     ws = wb.create_sheet(_sheet_name(wb, name))
     item = by == "item"
-    ncol = len(HEAD2) if item else 24 + len(BAL_HEAD)
+    head = lx["head"]
+    ncol = len(head) if item else 24 + len(lx["bal_head"])
     if not item:
         for r in rows:
             if "bal_lv" not in r:
@@ -852,7 +949,7 @@ def _item_sheet(wb, name, title, sub, rows, by, url, scope=(), start=None, end=N
     box = Border(left=thin, right=thin, top=thin, bottom=thin)
     center = Alignment(horizontal="center", vertical="center", wrap_text=True)
     t = total(rows)
-    _head(ws, title, sub, t, ncol)
+    _head(ws, title, sub, t, ncol, lx)
     for c in range(1, ncol + 1):
         ws.column_dimensions[L(c)].width = WIDTHS[c - 1] if c <= 24 or item else BAL_WIDTHS[c - 25]
     if not item:
@@ -863,21 +960,21 @@ def _item_sheet(wb, name, title, sub, rows, by, url, scope=(), start=None, end=N
     ws.row_dimensions[TOP].height = 30
     ws.row_dimensions[TOP + 1].height = 24
     # 分组表头 + 列名
-    bands = BANDS if item else BANDS[:-1] + ((21, 24, "分类"), (25, 27, "采销平衡"))
-    for a, b, text in bands:
+    bands = BANDS if item else BANDS[:-1] + ((21, 24, "class"), (25, 27, "bal"))
+    for a, b, key in bands:
         b = min(b, ncol)
-        bg, fg = BAND_FILL[text]
+        bg, fg = BAND_FILL[key]
         ws.merge_cells(start_row=TOP - 1, start_column=a, end_row=TOP - 1, end_column=b)
-        ws.cell(TOP - 1, a, text)
+        ws.cell(TOP - 1, a, lx["bands"][key])
         for c in range(a, b + 1):
             ws.cell(TOP - 1, c).fill = PatternFill("solid", fgColor=fg)
             ws.cell(TOP - 1, c).border = box
         ws.cell(TOP - 1, a).font = _font(bold=True, color="FFFFFF")
         ws.cell(TOP - 1, a).alignment = center
-    heads = list(HEAD2[:ncol])
+    heads = list(head[:ncol])
     if not item:
-        heads = list(HEAD2[:24]) + list(BAL_HEAD)
-        heads[1], heads[2], heads[3], heads[4] = "", "", "N. articoli", GROUP_LABEL.get(by, "")
+        heads = list(head[:24]) + list(lx["bal_head"])
+        heads[1], heads[2], heads[3], heads[4] = "", "", lx["n_items"], lx["group"].get(by, "")
     for c, h in enumerate(heads, 1):
         band = next((tx for a, b, tx in bands if a <= c <= b), None)
         bg, fg = BAND_FILL[band] if band else ("E5E7EB", INK)
@@ -886,9 +983,7 @@ def _item_sheet(wb, name, title, sub, rows, by, url, scope=(), start=None, end=N
         cell.font = _font(bold=True, color=fg if band else INK)
         cell.alignment = center
         cell.border = box
-    hints = dict(HINTS)
-    if not item:
-        hints.update({25: "(销售成本-采购)/销售", 26: "销售成本-采购"})
+    hints = {c: h for c, h in lx["hints"].items() if c <= 20 or not item}
     for c, h in hints.items():
         cell = ws.cell(TOP + 1, c, h)
         cell.font = _font(size=7, color="9CA3AF")
@@ -902,11 +997,11 @@ def _item_sheet(wb, name, title, sub, rows, by, url, scope=(), start=None, end=N
             ean = int(r["ean"]) if r["ean"].isdigit() and len(r["ean"]) < 16 else r["ean"]
             ids = [i + 1, img, r["code"], ean, r["name"]]
             tail = [r.get("sup_name") or "", r.get("cat_name") or "", r.get("mid") or "", r.get("small") or "",
-                    dict((k, n) for k, n, _t in BUCKETS).get(r.get("bucket"), "")]
+                    lx["buckets"].get(r.get("bucket"), "")]
         else:
             ids = [i + 1, "", "", r["n"], r["name"]]
             tail = ["", r.get("cat_name") or "", r.get("mid") or "", r.get("small") or "",
-                    r.get("bal"), r.get("bal_chg"), BAL_IT.get(r.get("bal_lv"), "")]
+                    r.get("bal"), r.get("bal_chg"), lx["bal"].get(r.get("bal_lv"), "")]
         vals = ids + [r["stock"], r["pq"], r["p_avg"], r["pv"], r["sq"], r["s_avg"], r["sv"], r["rate_q"], r["rate_v"],
                       r["diff_rate"], r["diff"], r["margin"], r["profit"], r["rem_q"], r["rem_v"]] + tail
         for c, v in enumerate(vals, 1):
@@ -945,7 +1040,7 @@ def _item_sheet(wb, name, title, sub, rows, by, url, scope=(), start=None, end=N
     y = FIRST + len(rows)
     last = max(y - 1, FIRST)
     S = lambda c: f"=SUM({L(c)}{FIRST}:{L(c)}{last})"           # noqa: E731
-    tot = {5: "TOTALE", 6: S(6), 7: S(7), 8: f"=IFERROR(I{y}/G{y},0)", 9: S(9), 10: S(10),
+    tot = {5: lx["total"], 6: S(6), 7: S(7), 8: f"=IFERROR(I{y}/G{y},0)", 9: S(9), 10: S(10),
            11: f"=IFERROR(L{y}/J{y},0)", 12: S(12), 13: f"=IFERROR(J{y}/G{y},0)", 14: f"=IFERROR(L{y}/I{y},0)",
            15: f"=IFERROR((L{y}-I{y})/L{y},0)", 16: f"=L{y}-I{y}", 17: f"=IFERROR(R{y}/L{y},0)", 18: S(18),
            19: S(19), 20: S(20)}
@@ -980,23 +1075,23 @@ def _item_sheet(wb, name, title, sub, rows, by, url, scope=(), start=None, end=N
     return ws
 
 
-STORE_HEAD = (("Negozio", 18, None), ("现有库存", 11, F_QTY), ("采购量", 11, F_QTY), ("采购额", 14, F_EUR),
-              ("销售量", 11, F_QTY), ("销售额", 14, F_EUR), ("销售率 Qt", 11, F_PCT), ("销售率 Valore", 12, F_PCT),
-              ("毛利额", 14, F_EUR), ("毛利率", 10, F_PCT), ("剩余量", 11, F_QTY), ("剩余额", 14, F_EUR),
-              ("N. articoli", 11, F_QTY))
+# 门店对比的列：(宽, 格式)；列名在 XL_TEXT[语言]["store_head"]
+STORE_COLS = ((18, None), (12, F_QTY), (12, F_QTY), (14, F_EUR), (11, F_QTY), (14, F_EUR), (14, F_PCT), (15, F_PCT),
+              (14, F_EUR), (10, F_PCT), (11, F_QTY), (14, F_EUR), (11, F_QTY))
 
 
-def _store_sheet(wb, title, sub, items, scope):
+def _store_sheet(wb, title, sub, items, scope, lx=None):
     """门店对比：一家店一行 + 合计（门店名可以点，跳到这家店那一页）"""
     from openpyxl.styles import Alignment, Border, PatternFill, Side
     from openpyxl.utils import get_column_letter as L
     from openpyxl.formatting.rule import DataBarRule
-    ws = wb.create_sheet(_sheet_name(wb, "NEGOZI"), 0)
-    ncol = len(STORE_HEAD)
+    lx = lx or xl_text("it")
+    ws = wb.create_sheet(_sheet_name(wb, lx["stores_sheet"]), 0)
+    ncol = len(STORE_COLS)
     thin = Side(style="thin", color=LINE)
     box = Border(left=thin, right=thin, top=thin, bottom=thin)
-    _head(ws, title, sub, total(items), ncol)
-    for c, (h, w, _f) in enumerate(STORE_HEAD, 1):
+    _head(ws, title, sub, total(items), ncol, lx)
+    for c, (h, (w, _f)) in enumerate(zip(lx["store_head"], STORE_COLS), 1):
         ws.column_dimensions[L(c)].width = w
         cell = ws.cell(TOP, c, h)
         cell.fill = PatternFill("solid", fgColor=NAVY if c == 1 else "E5E7EB")
@@ -1017,8 +1112,8 @@ def _store_sheet(wb, title, sub, items, scope):
             cell.font = _font(color=INK, bold=c == 1)
             if i % 2:
                 cell.fill = PatternFill("solid", fgColor=ZEBRA)
-            if STORE_HEAD[c - 1][2]:
-                cell.number_format = STORE_HEAD[c - 1][2]
+            if STORE_COLS[c - 1][1]:
+                cell.number_format = STORE_COLS[c - 1][1]
                 cell.alignment = Alignment(horizontal="right", vertical="center")
             else:
                 cell.alignment = Alignment(vertical="center", indent=1)
@@ -1031,7 +1126,7 @@ def _store_sheet(wb, title, sub, items, scope):
         y += 1
     last = y - 1
     S = lambda c: f"=SUM({L(c)}{TOP + 1}:{L(c)}{last})"           # noqa: E731
-    tot = {1: "TOTALE", 2: S(2), 3: S(3), 4: S(4), 5: S(5), 6: S(6), 7: f"=IFERROR(E{y}/C{y},0)",
+    tot = {1: lx["total"], 2: S(2), 3: S(3), 4: S(4), 5: S(5), 6: S(6), 7: f"=IFERROR(E{y}/C{y},0)",
            8: f"=IFERROR(F{y}/D{y},0)", 9: S(9), 10: f"=IFERROR(I{y}/F{y},0)", 11: S(11), 12: S(12),
            13: total(items)["n"]}
     for c in range(1, ncol + 1):
@@ -1039,8 +1134,8 @@ def _store_sheet(wb, title, sub, items, scope):
         cell.fill = PatternFill("solid", fgColor=NAVY)
         cell.font = _font(bold=True, color="FFFFFF")
         cell.border = box
-        if STORE_HEAD[c - 1][2]:
-            cell.number_format = STORE_HEAD[c - 1][2].replace("[Red]", "")
+        if STORE_COLS[c - 1][1]:
+            cell.number_format = STORE_COLS[c - 1][1].replace("[Red]", "")
             cell.alignment = Alignment(horizontal="right", vertical="center")
         else:
             cell.alignment = Alignment(vertical="center", indent=1)
@@ -1072,7 +1167,7 @@ def _sheet_title(wb, name):
     return n if n in wb.sheetnames else None
 
 
-def export(res, rows, path, title="", url=None, by="item", items=None, filters_text=""):
+def export(res, rows, path, title="", url=None, by="item", items=None, filters_text="", lang="it"):
     """
     写 Excel：
       NEGOZI     门店对比（几家店才有）：一家店一行 + 合计，店名点了跳到那一页
@@ -1080,20 +1175,26 @@ def export(res, rows, path, title="", url=None, by="item", items=None, filters_t
       每家门店一页（同样的列，数字只算这家店）
     每页：深蓝标题条 · 说明 · 一行指标 · 分组表头（颜色和界面一样）· 斑马纹 · 销售率数据条 · 负数红字 · 最后一行合计公式。
     items = 商品行（按供应商 / 分类看时，各店那几页从商品行重新合计；不给就用 res["rows"]）
+    lang = "zh" / "en" / "it"：标题、说明、表头、合计、工作表名都用这种语言（门店名、商品名等数据不翻）；
+    filters_text 由调用的人按同一种语言写好（filter_text 帮着写）。
     """
     from openpyxl import Workbook
+    lx = xl_text(lang)
     wb = Workbook()
     wb.remove(wb.active)
     scope = list(res["scope"])
     shops = [x for x in scope if x != WAREHOUSE] + [x for x in scope if x == WAREHOUSE]      # 仓库放最后
     items = list(items if items is not None else (rows if by == "item" else res["rows"]))
     period = f"{res['start']:%d/%m/%Y} – {res['end']:%d/%m/%Y}"
-    sub = " · ".join(x for x in (period, filters_text, f"generato il {date.today():%d/%m/%Y}") if x)
-    lab = scope_label(scope)
+    sub = " · ".join(x for x in (period, filters_text, lx["generated"].format(f"{date.today():%d/%m/%Y}")) if x)
+    lab = scope_label(scope, lang)
     multi = len(shops) > 1
+
+    def rows_txt(n):
+        return " · " + lx["rows"].format(f"{n:,}")
     # 汇总
-    _item_sheet(wb, "TUTTI PDV" if scope == list(ALL_SCOPE) else lab, title or f"SELL OUT · {lab}",
-                sub + f" · {len(rows):,} righe", rows, by, url, scope, res.get("start"), res.get("end"))
+    _item_sheet(wb, lab, title or f"SELL OUT · {lab}", sub + rows_txt(len(rows)), rows, by, url, scope,
+                res.get("start"), res.get("end"), lx)
     # 每家门店
     if multi:
         for s in (shops if by != "store" else []):
@@ -1102,11 +1203,23 @@ def export(res, rows, path, title="", url=None, by="item", items=None, filters_t
                 continue
             data = sr if by == "item" else group(sr, by)
             _item_sheet(wb, NAMES.get(s, str(s)), f"SELL OUT · {NAMES.get(s, str(s))}",
-                        sub + f" · {len(data):,} righe", data, by, url, (s,), res.get("start"), res.get("end"))
-        _store_sheet(wb, f"SELL OUT · {lab} · confronto negozi", sub, items, shops)
+                        sub + rows_txt(len(data)), data, by, url, (s,), res.get("start"), res.get("end"), lx)
+        _store_sheet(wb, f"SELL OUT · {lab} · {lx['compare']}", sub, items, shops, lx)
         wb.active = 0
     wb.save(path)
     return path
+
+
+def filter_text(lang, parts, codes_name=""):
+    """说明行里的筛选条件：parts = [(sup / cat / mid / small, [名字…])]，名字超过 3 个写 +n"""
+    lx = xl_text(lang)["filters"]
+    out = []
+    for key, names in parts:
+        if names:
+            out.append(f"{lx[key]}: " + ", ".join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else ""))
+    if codes_name:
+        out.append(f"{lx['list']}: {codes_name}")
+    return " · ".join(out)
 
 
 def _img_formula(ean, url=None):
