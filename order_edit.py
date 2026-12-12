@@ -1,0 +1,568 @@
+"""
+修改订单（2026-12-12 用户：「生成订单之后，这个页面能不能给我加一个修改订单的接口？不然我每次都得回到前一步去做……
+像 DETERSIVO 里面最后的修改分配那样的接口。包括在采购订单跟踪里面的待登记订单里面，点进去也要可以进入这个接口」）。
+
+总仓采购生成的一家供应商（一次生成 = 一个 _programma\\供应商_日月.json）：在窗口里直接改每家店每个商品的箱数、
+每家店的去向（直送 / BMS / 不订），确认后重新写订单文件、汇总文件（Riepilogo），订单跟踪的单跟着改，配货汇总表里这家的几行也改。
+
+和「同步订单文件改动」（order_resync）用同一套写文件 / 改订单跟踪 / 备份 / 撤销（RS.apply / RS.undo），只是改动从窗口来：
+  · 打开时先 RS.scan：同事在 Excel 里改过、还没同步的先带进来（不会被盖掉），对比的基准是程序上次写进去的（meta base）
+  · 已经发给供应商的单（用户 12-12 选的「默认锁住，可以解锁改箱数」）：默认锁住；解锁后只能改箱数、不能改去向、
+    不能改成 0 箱（要取消到订单跟踪取消）、别的店也不能并进来；写完订单跟踪那张单标 resend（改过 · 要重发），
+    主按钮变「重新发送订单邮件」
+  · 合理性检查（CLAUDE.md）：多了 10 倍、单个商品 ≥ €1,000、订后够卖太久（有销量数据时）、不够起订量 → 标出来要审核；
+    小数箱数不对、文字 / 负数、已发出的单被改 → 挡住不写
+不改配货规则（不调 plan_supplier），只按人改的写。不依赖界面，测试 test_order_edit.py。
+"""
+import os
+import shutil
+from datetime import datetime
+
+import store_orders as S
+import order_resync as RS
+
+DIRECT, BMS_DEST = RS.DEST_DIRECT, RS.DEST_BMS
+BIG_X = RS.BIG_X
+BIG_LINE_EUR = RS.BIG_LINE_EUR
+MUCH_DAYS = 365                  # 订后够卖超过这么多天 → 要审核（和 check_rules.MUCH_DAYS 同一个意思）
+DEST_TEXT = {DIRECT: "直送", BMS_DEST: "BMS", None: "不订"}
+
+
+def store_name(sid):
+    return S.STORE_SHEETS.get(sid, str(sid))
+
+
+def key_name(key):
+    return "BMS" if key == S.BMS else store_name(key)
+
+
+def key_of(sid, dest):
+    """门店 + 去向 → 订单键（直送 = 门店号；BMS = "BMS"；不订 = None）"""
+    return S.BMS if dest == BMS_DEST else sid if dest == DIRECT else None
+
+
+# ===================================================================== 找到要改的那一次生成
+def meta_for_order(o):
+    """订单跟踪里的一张单（总仓采购生成的）→ 它那一次生成的 _programma 记录路径；找不到 None"""
+    if not o:
+        return None
+    import sync_paths
+    f = str(o.get("file") or "").strip()
+    if not f:
+        return None
+    try:
+        f = sync_paths.local_path(f)
+    except Exception:
+        pass
+    hits = RS.metas_for([f])
+    return hits[0] if hits else None
+
+
+def editable_order(o):
+    """这张单能不能用「修改订单」（总仓采购生成、有记录的）"""
+    return bool(o) and (o.get("origin") or "") == RS.SOURCE and bool(str(o.get("file") or "").strip())
+
+
+# ===================================================================== 读
+def load(meta_path, st=None, demand=None):
+    """
+    读一家供应商这次生成的单 → state：
+      meta, sc, items {行: 商品}, base（程序上次写进去的 {门店: {行: 箱}}）, dest0（上次写的去向）,
+      lines / dest（打开窗口时的：已经带上同事在 Excel 里改的）, excel {cells, moves, bad, warns}（Excel 里改了什么）,
+      orders {订单键: {"id", "sent", "draft", "colli", "amount", "state"}}, sent {订单键}（已经发出去的 → 默认锁住）,
+      demand（可选，{门店号: {商品编号: 销量数据}}，有的话算订后够卖几天）
+    """
+    res = RS.scan(meta_path)
+    m, sc = res["meta"], res["sc"]
+    orders, sent = {}, set()
+    if st is not None:
+        for key, (oid, o, _store) in RS._orders(st, m).items():
+            if o is None:
+                continue
+            is_sent = RS._sent(o)
+            orders[key] = {"id": oid, "sent": is_sent, "draft": bool(o.get("draft")), "colli": o.get("colli"),
+                           "amount": o.get("amount"), "state": o.get("state"), "resend": bool(o.get("resend"))}
+            if is_sent:
+                sent.add(key)
+    return {"meta": m, "sc": sc, "items": {it["row"]: it for it in sc["items"]},
+            "base": {sid: dict(v) for sid, v in res["base"].items()}, "dest0": dict(res["dest0"]),
+            "lines": {sid: dict(v) for sid, v in res["lines"].items()}, "dest": dict(res["dest"]),
+            "excel": {"cells": res["cells"], "moves": res["moves"], "bad": res["bad"], "warns": res["warns"]},
+            "orders": orders, "sent": sent, "demand": demand}
+
+
+def item_code(it):
+    return it.get("db_code") or it.get("code")
+
+
+def cover_after(state, sid, row, boxes):
+    """这家店这个商品订 boxes 箱以后够卖几天（没有销量数据 → None）"""
+    dem = (state.get("demand") or {}).get(sid) or {}
+    it = state["items"].get(row) or {}
+    x = dem.get(item_code(it))
+    if not x:
+        return None
+    try:
+        return S.cover_days(x, (boxes or 0) * (it.get("pack") or 1))
+    except Exception:
+        return None
+
+
+def totals(state, lines, dest):
+    """{订单键: {"colli", "amount", "ok", "stores"}}（只算有箱数的）"""
+    items = state["items"]
+    sc = state["sc"]
+    out = {}
+    for key, sids in RS._groups(dest, lines).items():
+        c = a = 0.0
+        shares = {}
+        for sid in sids:
+            cc, aa = S._totals({r: n for r, n in lines[sid].items() if r in items}, items)
+            c, a = c + cc, a + aa
+            shares[sid] = round(aa, 2)
+        out[key] = {"colli": c, "amount": round(a, 2), "ok": S._satisfied(c, a, sc.get("moq_colli"), sc.get("moq_amount")),
+                    "stores": sids, "shares": shares}
+    return out
+
+
+def moq_gap(state, t):
+    """不够起订量差多少：「差 2 箱、差 €45.00」；够了 ""（和总仓采购的写法一样）"""
+    sc = state["sc"]
+    parts = []
+    if sc.get("moq_colli") and t["colli"] < sc["moq_colli"]:
+        parts.append(f"差 {sc['moq_colli'] - t['colli']:g} 箱")
+    if sc.get("moq_amount") and t["amount"] < sc["moq_amount"]:
+        parts.append(f"差 €{sc['moq_amount'] - t['amount']:,.2f}")
+    return "、".join(parts)
+
+
+# ===================================================================== 改好的 → 要写的
+def build(state, lines, dest, unlocked=()):
+    """
+    窗口里改好的 lines {门店: {行: 箱}}、dest {门店: direct / bms}（没有 = 不订）→ 和 RS.scan 一样格式的结果
+    （RS.apply 直接能用），再多：errors（挡住不写的）、resend（已发出、箱数改了 → 要重发的订单键）、ignored（不订的店填了的箱数）。
+    unlocked：解锁了的已发出订单键
+    """
+    items = state["items"]
+    base, dest0 = state["base"], state["dest0"]
+    sent = set(state.get("sent") or ())
+    unlocked = set(unlocked or ()) & sent
+    errors, warns, flags = [], [], []
+    clean, bad = {}, []
+    ignored = {}
+    for sid, ln in (lines or {}).items():
+        for row, n in (ln or {}).items():
+            if n in (None, ""):
+                continue
+            try:
+                v = float(n)
+            except (TypeError, ValueError):
+                bad.append({"sid": sid, "row": row})
+                continue
+            if v < 0:
+                bad.append({"sid": sid, "row": row})
+                continue
+            if not v:
+                continue
+            v = int(v) if float(v).is_integer() else v
+            if row not in items:
+                bad.append({"sid": sid, "row": row})
+                continue
+            if not (dest or {}).get(sid):
+                ignored[sid] = ignored.get(sid, 0) + v
+                continue
+            clean.setdefault(sid, {})[row] = v
+    dest = {sid: d for sid, d in (dest or {}).items() if d in (DIRECT, BMS_DEST)}
+    for b in bad:
+        it = items.get(b["row"]) or {}
+        errors.append(f"{store_name(b['sid'])} · {it.get('desc') or b['row']}：箱数写的不对（要是 0 或正数）")
+    for sid, n in ignored.items():
+        warns.append(f"{store_name(sid)} 去向是「不订」，填的 {n:g} 箱不会写进订单（要订请选直送或 BMS）")
+    # 箱数改了的格子（和程序上次写进去的比）
+    cells = []
+    for sid in sorted(set(base) | set(clean), key=str):
+        b0, b1 = base.get(sid) or {}, clean.get(sid) or {}
+        for row in sorted(set(b0) | set(b1)):
+            old, new = b0.get(row, 0), b1.get(row, 0)
+            if old != new:
+                cells.append({"sid": sid, "row": row, "old": old, "new": new, "file": None})
+    # 去向改了的
+    moves = []
+    for sid in sorted(set(dest0) | set(dest), key=str):
+        a, b_ = dest0.get(sid), dest.get(sid)
+        if a != b_ and (clean.get(sid) or a):
+            moves.append((sid, a, b_))
+    # 已经发出去的单：锁住 / 解锁只能改箱数
+    k_old = {sid: key_of(sid, d) for sid, d in dest0.items()}
+    k_new = {sid: key_of(sid, d) for sid, d in dest.items()}
+    for key in sorted(sent, key=str):
+        nm = key_name(key)
+        sids0 = sorted(s for s, k in k_old.items() if k == key)
+        sids1 = sorted(s for s, k in k_new.items() if k == key and clean.get(s))
+        if set(sids0) != set(sids1):
+            gone = [store_name(s) for s in sids0 if s not in sids1]
+            came = [store_name(s) for s in sids1 if s not in sids0]
+            if not sids1:
+                errors.append(f"{nm} 那张单已经发给供应商了，不能改成不订 / 0 箱（要取消请到采购订单跟踪取消这张单）")
+            else:
+                errors.append(f"{nm} 那张单已经发给供应商了，不能改去向"
+                              + (f"（{'、'.join(gone)} 移出）" if gone else "") + (f"（{'、'.join(came)} 并进来）" if came else ""))
+            continue
+        changed = any(c["sid"] in sids0 for c in cells)
+        if changed and key not in unlocked:
+            errors.append(f"{nm} 那张单已经发给供应商了（锁住），要改先点「解锁修改」")
+    # 小数箱数（规则和配货一样）
+    plan = {"stores": {sid: {"status": "direct", "lines": clean.get(sid) or {}} for sid, d in dest.items() if d == DIRECT},
+            "bms": {"status": "direct", "per_store": {sid: clean.get(sid) or {} for sid, d in dest.items() if d == BMS_DEST}}}
+    for p in S.fraction_problems(state["sc"], plan):
+        it = items.get(p["row"]) or {}
+        fmt, *args = S.fraction_text(p)
+        try:
+            why = fmt.format(*args)
+        except Exception:
+            why = fmt
+        who = "、".join(f"{store_name(s)} {n:g}" for s, n in p["stores"].items())
+        errors.append(f"{it.get('desc') or p['row']}（{who}）：{why}")
+    # 要审核的（不挡，写之前再列一次）
+    for c in cells:
+        it = items.get(c["row"]) or {}
+        amt = c["new"] * (it.get("pack") or 1) * (it.get("price") or 0)
+        what = f"{store_name(c['sid'])} · {it.get('desc') or it.get('ean') or c['row']}"
+        if c["new"] and c["old"] and c["new"] >= BIG_X * c["old"]:
+            flags.append(f"{what}：{c['old']:g} → {c['new']:g} 箱（多了 {c['new'] / c['old']:.0f} 倍）")
+        elif amt >= BIG_LINE_EUR and c["new"] > c["old"]:
+            flags.append(f"{what}：{c['new']:g} 箱 · €{amt:,.2f}")
+        if c["new"] > c["old"]:
+            days = cover_after(state, c["sid"], c["row"], c["new"])
+            if days is not None and days > MUCH_DAYS and days != float("inf"):
+                flags.append(f"{what}：订后够卖 {days:.0f} 天")
+    tot = totals(state, clean, dest)
+    for key, t in tot.items():
+        if not t["ok"]:
+            flags.append(f"{key_name(key)} 不够起订量：{t['colli']:g} 箱 · €{t['amount']:,.2f}（{moq_gap(state, t)}）")
+    # 已发出、箱数 / 金额变了 → 要重发
+    resend = []
+    for key in sorted(sent & set(tot), key=str):
+        o = state["orders"].get(key) or {}
+        t = tot[key]
+        try:
+            same = abs(float(o.get("colli") or 0) - t["colli"]) < 1e-6 and abs(float(o.get("amount") or 0) - t["amount"]) < 0.01
+        except (TypeError, ValueError):
+            same = False
+        if not same:
+            resend.append(key)
+    return {"meta": state["meta"], "sc": state["sc"], "dest0": dest0, "dest": dest, "base": base, "lines": clean,
+            "cells": cells, "bad": bad, "moves": moves, "totals": tot, "flags": flags, "warns": warns,
+            "errors": errors, "resend": resend, "ignored": ignored, "changed": bool(cells or moves)}
+
+
+def plan_text(state, res):
+    """确认框：要改哪些文件、订单跟踪哪几张单怎么变（{"files": [...], "orders": [...]}）"""
+    m = res["meta"]
+    groups = RS._groups(res["dest"], res["lines"])
+    old_groups = RS._groups(res["dest0"], res["base"])
+    files, orders = [], []
+    touched = {c["sid"] for c in res["cells"]} | {s for s, _a, _b in res["moves"]}
+    for key in sorted(set(groups) | set(old_groups), key=str):
+        fn = RS._file_name(m, key)
+        now, before = set(groups.get(key) or ()), set(old_groups.get(key) or ())
+        if key not in groups:
+            files.append(f"{fn}：不要了，挪到 {RS.OLD_DIR}（不删）")
+        elif key not in old_groups:
+            files.append(f"{fn}：新生成")
+        elif now != before or (now & touched):
+            n = len({c["row"] for c in res["cells"] if c["sid"] in now})
+            files.append(f"{fn}：重新生成" + (f"（{n} 个商品改了）" if n else ""))
+    if not files:
+        files.append("要发的文件都没变，不动")
+    files.append(f"{m['files']['summary']}（汇总文件）：跟着改")
+    for key in sorted(set(res["totals"]) | set(state["orders"]), key=str):
+        o = state["orders"].get(key)
+        t = res["totals"].get(key)
+        nm = f"{m['supplier']} · {key_name(key)}"
+        if o is None and t:
+            orders.append(f"{nm}：新建待登记 · {t['colli']:g} 箱 · €{t['amount']:,.2f}")
+        elif o is not None and not t:
+            if not o["sent"]:
+                orders.append(f"{nm}：待登记删掉（这次不订了）")
+        elif o is not None:
+            c0, a0 = float(o.get("colli") or 0), float(o.get("amount") or 0)
+            if abs(c0 - t["colli"]) > 1e-6 or abs(a0 - t["amount"]) > 0.005:
+                orders.append(f"{nm}{'（已发出 · 改完要重新发送）' if o['sent'] else ' 待登记'}："
+                              f"€{a0:,.2f} → €{t['amount']:,.2f}，{c0:g} → {t['colli']:g} 箱")
+    return {"files": files, "orders": orders}
+
+
+# ===================================================================== 写
+def run_summary_path(meta):
+    """这次配货的配货汇总表：生成订单\\日期\\第NN次_时间\\配货汇总_日月.xlsx（订单文件在下面一层星期文件夹里）"""
+    return os.path.join(os.path.dirname(meta["_folder"]), f"配货汇总_{meta['tag']}.xlsx")
+
+
+def apply(state, res, st=None, actor=None, now=None):
+    """
+    写：RS.apply（备份 → 重写要发的文件 + 汇总文件 → 订单跟踪 → 记录）→ 已发出改了箱数的单标 resend →
+    配货汇总表里这家的几行跟着改（做不成不挡，返回 warns）。有 errors 的不写（抛错）。返回 RS.apply 的结果 + resend / warns，
+    undo 里多了撤销 resend 和配货汇总表要用的
+    """
+    if res.get("errors"):
+        raise RuntimeError("；".join(res["errors"][:5]))
+    if not res.get("changed"):
+        raise RuntimeError("没有改动")
+    now = now or datetime.now()
+    # 已发出的单：RS.apply 里的 blocked 只管去向，这里 build 已经挡过了
+    run_sum = run_summary_path(res["meta"])
+    run_bak = None
+    if os.path.exists(run_sum):
+        if S._locked(run_sum):
+            raise RuntimeError(f"{os.path.basename(run_sum)} 还在 Excel 里开着，关掉再写")
+    out = RS.apply(res, st, actor=actor, now=now)
+    u = out["undo"]
+    warns = []
+    # 已发出、箱数改了：标「改过 · 要重发」（金额 / 箱数 RS.apply 已经改了；src=file 和「同步订单文件改动」一样）
+    resend_prev = {}
+    if st is not None and res.get("resend"):
+        ch = []
+        for key in res["resend"]:
+            o = state["orders"].get(key) or {}
+            oid = o.get("id")
+            cur = st.orders.get(oid) if oid else None
+            if cur is None:
+                continue
+            resend_prev[oid] = {"resend": cur.get("resend")}
+            t = res["totals"][key]
+            f = {"resend": {"at": now.isoformat(timespec="seconds"), "by": actor or getattr(st, "me", ""),
+                            "colli0": o.get("colli"), "amount0": o.get("amount")},
+                 "amount": t["amount"], "colli": t["colli"]}
+            ch.append((oid, f))
+        if ch:
+            st.set_many(ch, src="file")
+    u["resend_prev"] = resend_prev
+    # 配货汇总表
+    if os.path.exists(run_sum):
+        try:
+            run_bak = os.path.join(u["backup"], "_run_" + os.path.basename(run_sum))
+            shutil.copy2(run_sum, run_bak)
+            update_run_summary(run_sum, state, res, now)
+            u["run_summary"] = [run_sum, run_bak]
+        except Exception as e:
+            warns.append(f"配货汇总表没改成（订单文件、订单跟踪已经改好了）：{e}")
+    out["resend"] = list(res.get("resend") or [])
+    out["warns"] = warns
+    return out
+
+
+def undo(u, st=None):
+    """撤销：RS.undo（文件放回备份、订单跟踪改回去）+ resend 标记改回去 + 配货汇总表放回去"""
+    rs = {k: v for k, v in u.items() if k not in ("resend_prev", "run_summary")}
+    # 备份文件夹里的配货汇总表副本不能让 RS.undo 当成订单文件放回星期文件夹
+    rb = u.get("run_summary")
+    moved_bak = None
+    if rb and os.path.exists(rb[1]):
+        moved_bak = rb[1] + ".tmp"
+        shutil.move(rb[1], moved_bak)
+    try:
+        RS.undo(rs, st)
+    finally:
+        if moved_bak:
+            shutil.move(moved_bak, rb[1])
+    if rb and os.path.exists(rb[1]):
+        shutil.copy2(rb[1], rb[0])
+    if st is not None and u.get("resend_prev"):
+        st.set_many([(oid, f) for oid, f in u["resend_prev"].items()], src="file")
+
+
+def update_run_summary(path, state, res, now=None):
+    """
+    配货汇总表里这家供应商的几行按改好的改：第一页（配货汇总）每家店 / BMS 的箱数、金额、状态，「说明」写「已修改 日 时」，
+    下面三行合计按差额改；第二页（订货明细）每个商品 × 门店的去向、订货箱数、金额（新加的商品加在后面，不订了的清空）
+    """
+    from openpyxl import load_workbook
+    now = now or datetime.now()
+    sup = res["meta"]["supplier"]
+    items = state["items"]
+    lines, dest = res["lines"], res["dest"]
+    tot = res["totals"]
+    note = f"已修改 {now:%d/%m %H:%M}"
+    wb = load_workbook(path)
+    try:
+        ws = wb["配货汇总"] if "配货汇总" in wb.sheetnames else wb.worksheets[0]
+        head = [c.value for c in ws[1]]
+        col = {h: i + 1 for i, h in enumerate(head) if h}
+        cD, cC, cA, cS, cN = col.get("去向"), col.get("箱数"), col.get("金额 €"), col.get("状态"), col.get("说明")
+        names = {n: sid for sid, n in S.STORE_SHEETS.items()}
+        d_dir = d_bms = 0.0
+        dc_dir = dc_bms = 0.0
+        day, cond, last = None, None, None
+        has_bms = False
+        for r in range(2, ws.max_row + 1):
+            if ws.cell(r, 2).value != sup:
+                continue
+            last = r
+            day, cond = ws.cell(r, 1).value, ws.cell(r, 3).value
+            where = ws.cell(r, cD).value
+            oc, oa = float(ws.cell(r, cC).value or 0), float(ws.cell(r, cA).value or 0)
+            ost = str(ws.cell(r, cS).value or "")
+            if where == S.BMS:
+                has_bms = True
+                t = tot.get(S.BMS)
+                nc, na = (t["colli"], t["amount"]) if t else (0, 0)
+                was = oc if ("不订" not in ost and "不够" not in ost) else 0.0
+                wasa = oa if was else 0.0
+                ws.cell(r, cC).value, ws.cell(r, cA).value = nc, na
+                ws.cell(r, cS).value = S.BMS_STATUS_TEXT["direct"] if t else "不订（修改后）"
+                dc_bms += nc - was
+                d_bms += na - wasa
+            elif where in names:
+                sid = names[where]
+                d = dest.get(sid) if lines.get(sid) else None
+                was_direct = ost in (S.STATUS_TEXT["direct"], S.STATUS_TEXT["filled"], "直接送店（修改后）")
+                nc, na = (tot[sid]["colli"], tot[sid]["amount"]) if d == DIRECT and sid in tot else (0, 0)
+                if was_direct:
+                    dc_dir -= oc
+                    d_dir -= oa
+                dc_dir += nc
+                d_dir += na
+                ws.cell(r, cC).value, ws.cell(r, cA).value = nc, na
+                ws.cell(r, cS).value = ("直接送店（修改后）" if d == DIRECT else "并入 BMS（修改后）" if d == BMS_DEST
+                                        else "不订（修改后）")
+            if cN:
+                ws.cell(r, cN).value = "；".join(x for x in (str(ws.cell(r, cN).value or ""), note) if x and note not in x) or note
+        if tot.get(S.BMS) and not has_bms and last:
+            ws.insert_rows(last + 1)
+            t = tot[S.BMS]
+            vals = {1: day, 2: sup, 3: cond, cD: S.BMS, cC: t["colli"], cA: t["amount"], cS: S.BMS_STATUS_TEXT["direct"]}
+            if cN:
+                vals[cN] = "合并：" + "、".join(store_name(s) for s in t["stores"]) + "；" + note
+            for c, v in vals.items():
+                ws.cell(last + 1, c).value = v
+            dc_bms += t["colli"]
+            d_bms += t["amount"]
+        for r in range(2, ws.max_row + 1):
+            lab = ws.cell(r, cD).value if cD else None
+            delta = {"直接送店合计": (dc_dir, d_dir), "BMS 合计": (dc_bms, d_bms),
+                     "采购总额": (dc_dir + dc_bms, d_dir + d_bms)}.get(lab)
+            if delta and not ws.cell(r, 2).value:
+                ws.cell(r, cC).value = (float(ws.cell(r, cC).value or 0) + delta[0])
+                ws.cell(r, cA).value = round(float(ws.cell(r, cA).value or 0) + delta[1], 2)
+        if "订货明细" in wb.sheetnames:
+            _update_detail_sheet(wb["订货明细"], sup, items, lines, dest)
+        wb.save(path)
+    finally:
+        wb.close()
+
+
+def _update_detail_sheet(ws, sup, items, lines, dest):
+    head = [c.value for c in ws[1]]
+    col = {h: i + 1 for i, h in enumerate(head) if h}
+    cS, cDest, cCode, cEan = col.get("门店"), col.get("去向"), col.get("商品编号"), col.get("条码")
+    cBox, cAmt, cNote = col.get("订货箱数"), col.get("金额 €"), col.get("备注")
+    if not all((cS, cDest, cBox, cAmt)):
+        return
+    names = {n: sid for sid, n in S.STORE_SHEETS.items()}
+    by_key = {}
+    for row, it in items.items():
+        by_key[("c", str(S.item_code(it)))] = row
+        if it.get("ean"):
+            by_key[("e", str(it["ean"]))] = row
+    want = {(sid, r): n for sid, ln in lines.items() if dest.get(sid) for r, n in ln.items() if n}
+    seen = set()
+    day = None
+    for r in range(2, ws.max_row + 1):
+        if ws.cell(r, 2).value != sup:
+            continue
+        day = ws.cell(r, 1).value
+        sid = names.get(ws.cell(r, cS).value)
+        row = by_key.get(("e", str(ws.cell(r, cEan).value))) if cEan and ws.cell(r, cEan).value else None
+        if row is None and cCode:
+            row = by_key.get(("c", str(ws.cell(r, cCode).value)))
+        if sid is None or row is None:
+            continue
+        k = (sid, row)
+        old = ws.cell(r, cBox).value
+        if k in want and k not in seen:
+            n = want[k]
+            it = items[row]
+            ws.cell(r, cDest).value = S.BMS if dest[sid] == BMS_DEST else store_name(sid)
+            ws.cell(r, cBox).value = n
+            ws.cell(r, cAmt).value = round(n * (it.get("pack") or 1) * (it.get("price") or 0), 2)
+            if cNote and old != n:
+                ws.cell(r, cNote).value = _note(ws.cell(r, cNote).value, "修改后")
+            seen.add(k)
+        elif old:
+            ws.cell(r, cBox).value = None
+            ws.cell(r, cAmt).value = None
+            if cNote:
+                ws.cell(r, cNote).value = _note(ws.cell(r, cNote).value, "修改后不订")
+    for (sid, row), n in sorted(want.items(), key=lambda x: (x[0][0], x[0][1])):
+        if (sid, row) in seen:
+            continue
+        it = items[row]
+        vals = {1: day, 2: sup, cS: store_name(sid), cDest: S.BMS if dest[sid] == BMS_DEST else store_name(sid),
+                cBox: n, cAmt: round(n * (it.get("pack") or 1) * (it.get("price") or 0), 2)}
+        if cCode:
+            vals[cCode] = S.item_code(it)
+        if cEan:
+            vals[cEan] = it.get("ean")
+        if col.get("名称"):
+            vals[col["名称"]] = it.get("desc")
+        if col.get("每箱件数"):
+            vals[col["每箱件数"]] = it.get("pack")
+        if col.get("件价"):
+            vals[col["件价"]] = it.get("price")
+        if cNote:
+            vals[cNote] = "修改后新加"
+        ws.append([vals.get(c) for c in range(1, ws.max_column + 1)])
+
+
+def _note(old, add):
+    parts = [x for x in str(old or "").split("、") if x and x not in ("修改后", "修改后不订", "修改后新加")]
+    return "、".join(parts + [add])
+
+
+# ===================================================================== 给 MCP / 助手：一张单 → 能看的样子
+def view(state):
+    """一家供应商这次生成的单：每家店的去向、每张单的箱数金额 / 够不够起订量 / 是否已发出、每个订了的商品每家店几箱"""
+    m, items = state["meta"], state["items"]
+    tot = totals(state, state["lines"], state["dest"])
+    stores = []
+    for sid, nm in S.STORE_SHEETS.items():
+        stores.append({"store": nm, "dest": DEST_TEXT.get(state["dest"].get(sid)),
+                       "boxes": sum((state["lines"].get(sid) or {}).values())})
+    orders = []
+    for key, t in tot.items():
+        o = state["orders"].get(key) or {}
+        orders.append({"order": key_name(key), "stores": [store_name(s) for s in t["stores"]], "colli": t["colli"],
+                       "amount": t["amount"], "moq_ok": t["ok"], "moq_gap": moq_gap(state, t),
+                       "sent": bool(o.get("sent")), "order_id": o.get("id")})
+    rows = sorted({r for ln in state["lines"].values() for r in ln})
+    lines = []
+    for r in rows:
+        it = items.get(r) or {}
+        lines.append({"row": r, "ean": it.get("ean"), "code": S.item_code(it), "desc": it.get("desc"), "pack": it.get("pack"),
+                      "price": it.get("price"),
+                      "boxes": {store_name(sid): ln[r] for sid, ln in state["lines"].items() if ln.get(r)}})
+    return {"supplier": m["supplier"], "day": m.get("day"), "tag": m.get("tag"), "meta": m["_path"],
+            "moq": S.moq_text(S.sc_moq(state["sc"])), "stores": stores, "orders": orders, "lines": lines,
+            "excel_changes": len(state["excel"]["cells"]) + len(state["excel"]["moves"])}
+
+
+def find_row(state, ean=None, code=None, row=None):
+    """按 EAN / 商品编号 / 行号找 SCHEDA 里的商品 → 行号；找不到 None"""
+    if row is not None and int(row) in state["items"]:
+        return int(row)
+    for r, it in state["items"].items():
+        if ean and str(it.get("ean") or "") == str(ean).strip():
+            return r
+        if code and str(S.item_code(it) or "") == str(code).strip():
+            return r
+    return None
+
+
+def store_id(name):
+    """FOIANO / 1 / foiano → 1"""
+    s = str(name or "").strip().upper()
+    for sid, nm in S.STORE_SHEETS.items():
+        if s == nm.upper() or s == str(sid) or (s and nm.upper().startswith(s)):
+            return sid
+    return None
