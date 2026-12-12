@@ -138,6 +138,29 @@ def me_of(settings):
 
 
 # ===================================================================== 记录
+def scanner_create(tr):
+    """
+    平台给的扫码枪调货单 {from, to, lines: [{ean, code, name, dept, qty, sup, supCode}], createdBy} → 程序的单
+    {frm, to, lines, note}；调出 / 调入店不对、一行都没有 → None
+    """
+    frm, to = _i(tr.get("from")), _i(tr.get("to"))
+    if frm is None or to is None or frm == to:
+        return None
+    lines = []
+    for x in tr.get("lines") or []:
+        q = _i(x.get("qty")) or 0
+        if q <= 0:
+            continue
+        ln = {"code": str(x.get("code") or ""), "ean": str(x.get("ean") or ""), "name": str(x.get("name") or ""),
+              "dept": str(x.get("dept") or ""), "qty": int(q), "price": None, "parts": {"scanner": int(q)}}
+        if x.get("sup") not in (None, ""):
+            ln["sup"] = x["sup"]
+        lines.append(ln)
+    if not lines:
+        return None
+    return {"frm": frm, "to": to, "lines": lines, "note": str(tr.get("createdBy") or "").strip()}
+
+
 class Book:
     """
     所有人的调货单。trs {编号: {id, frm, to, lines: [{code, ean, name, dept, sup, qty, price}], note, src, created, by,
@@ -203,6 +226,8 @@ class Book:
         k, i = e["e"], e["id"]
         t = self.trs.get(i)
         if k == "create":
+            if i in self.trs:
+                return                           # 扫码枪的单两台电脑都取到：第一张为准
             self.trs[i] = {"id": i, "frm": int(e["frm"]), "to": int(e["to"]), "lines": list(e.get("lines") or []),
                            "note": e.get("note") or "", "src": e.get("src") or "", "created": e["t"], "by": e.get("by") or "",
                            "state": "draft", "approved": None, "approved_by": "", "due": None,
@@ -322,14 +347,28 @@ class Book:
             self._write(evs)
 
     # ---- 平台 / 数据库来的 ----
-    def apply_events(self, events):
-        """平台事件（GET /api/erp/transfer-events）→ 记下来；返回记了几条（别的电脑记过的不再记）"""
-        evs = []
+    def apply_events(self, events, today=None):
+        """
+        平台事件（GET /api/erp/transfer-events）→ 记下来；返回记了几条（别的电脑记过的不再记）。
+        门店在扫码枪上自己做的调货单（「Nuovo trasferimento」，2026-12-12）程序原来没有：它的 picked 事件带着单子本身
+        （transfer: from / to / lines / createdBy）→ 先记成一张「已批准」的单（来源「扫码枪」，编号 = 平台的 extId），
+        再记拣货 → 「已拣好 · 等 DDT」，和别的单一样能导出 DDT、算在途、认 DDT、收货对数。
+        """
+        evs, new = [], set()
         for x in events or []:
-            t = self.trs.get(x.get("extId"))
-            if t is None or x.get("id") in t["pev"] or x.get("kind") not in ("picked", "received"):
+            ext = x.get("extId")
+            t = self.trs.get(ext)
+            if t is None and ext and ext not in new and x.get("origin") == "scanner" and isinstance(x.get("transfer"), dict):
+                c = scanner_create(x["transfer"])
+                if c:
+                    evs.append(self._ev("create", ext, frm=c["frm"], to=c["to"], lines=c["lines"], note=c["note"], src="scanner"))
+                    evs.append(self._ev("approve", ext, due=_iso((today or date.today()) + timedelta(days=DUE_DAYS))))
+                    new.add(ext)
+            if t is None and ext not in new:
                 continue
-            evs.append(self._ev(x["kind"], t["id"], pev=x.get("id"), lines=x.get("lines") or [], colli=x.get("colli"),
+            if x.get("kind") not in ("picked", "received") or (t is not None and x.get("id") in t["pev"]):
+                continue
+            evs.append(self._ev(x["kind"], ext, pev=x.get("id"), lines=x.get("lines") or [], colli=x.get("colli"),
                                 pallets=x.get("pallets"), name=x.get("byName") or "", at=x.get("at")))
         if evs:
             self._write(evs)
@@ -483,7 +522,7 @@ def _parts(x, src):
     p = x.get("parts")
     if isinstance(p, dict) and p:
         return dict(p)
-    return {{"order": "o:?", "manual": "manual"}.get(src, "sellout"): int(x.get("qty") or 0)}
+    return {{"order": "o:?", "manual": "manual", "scanner": "scanner"}.get(src, "sellout"): int(x.get("qty") or 0)}
 
 
 def from_order(moves):
@@ -611,6 +650,9 @@ def add_order(book, sheets, label="", today=None):
 
 def source_text(t):
     """调货单从哪来：「SELL OUT」/「订货 · MELONI · 8/12」/ 两个都有（并过的单）"""
+    if t.get("src") == "scanner":                    # 门店在扫码枪上自己做的（2026-12-12）
+        note = str(t.get("note") or "").strip()
+        return "扫码枪" + (f" · {note}" if note else "")
     srcs = set()
     for x in t.get("lines") or []:
         for k in _parts(x, t.get("src")):
@@ -680,7 +722,7 @@ def snapshot(book, info=None):
     """
     out = []
     for t in book.trs.values():
-        if t["state"] != "approved":
+        if t["state"] != "approved" or t.get("src") == "scanner":   # 扫码枪做的单平台上本来就有，不再发
             continue
         out.append({"extId": t["id"], "from": t["frm"], "to": t["to"], "due": t["due"], "note": t["note"] or None,
                     "ddt": t["ddt"], "ddtOn": t["ddt_on"], "state": "open",

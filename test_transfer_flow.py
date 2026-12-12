@@ -342,3 +342,42 @@ def test_ddt_info_reads_products_stock_and_categories(tmp_path, monkeypatch):
     assert "G3 AS g3" in sqls[1] and info["cats"] == {8: "CASALINGHI"}
     b.trs[i]["lines"][0]["dept"] = "8"
     assert TF.snapshot(b, info)[0]["lines"][0]["dept"] == "CASALINGHI"
+
+
+def _scanner_ev(n, ext, kind="picked", lines=None, frm=3, to=2):
+    return {"id": n, "extId": ext, "kind": kind, "origin": "scanner", "byName": "Marco", "at": "2026-12-12T15:00:00Z",
+            "lines": lines if lines is not None else [{"i": 0, "qty": 5, "reason": None}, {"i": 1, "qty": 2, "reason": None}],
+            "transfer": {"from": frm, "to": to, "createdBy": "Marco · TC22 S.FILIPPO",
+                         "lines": [{"ean": "8000000000048", "code": "1001", "name": "ACE 2 L", "dept": "BUCATO", "qty": 5,
+                                    "sup": "123", "supCode": "ACE-2L", "stock": 40},
+                                   {"ean": "8000000000017", "code": "1002", "name": "DIXAN", "dept": "BUCATO", "qty": 2}]}}
+
+
+def test_scanner_made_transfers_come_in_once_and_export_like_the_others(tmp_path):
+    """2026-12-12：门店扫码枪「Nuovo trasferimento」做的单同步进来 → 来源「扫码枪」、已拣好等 DDT、算在途、能导出 DDT、不再发回平台"""
+    from openpyxl import load_workbook
+    a, b = _book(tmp_path, "anna", "PC1"), _book(tmp_path, "luca", "PC2")
+    ext = "APP-3-kabc-2"
+    assert a.apply_events([_scanner_ev(7, ext)], today=date(2026, 12, 12)) == 3     # 建单 + 批准 + 拣货
+    t = a.trs[ext]
+    assert (t["frm"], t["to"], t["src"], TF.status(t)) == (3, 2, "scanner", "picked")
+    assert TF.source_text(t) == "扫码枪 · Marco · TC22 S.FILIPPO"
+    assert [x["qty"] for x in t["lines"]] == [5, 2] and t["picked_by"] == "Marco"
+    # 另一台电脑同一批事件：不重复建单、不重复记拣货
+    b.reload()
+    assert b.apply_events([_scanner_ev(7, ext)]) == 0 and len(b.trs) == 1
+    # 两台电脑同时取到、各写了一份 create：第一张为准，拣货只算一次
+    c = _book(tmp_path / "other", "x", "PC3")
+    c.apply_events([_scanner_ev(7, ext)])
+    c.apply_events([_scanner_ev(7, ext)])
+    assert len(c.trs) == 1 and TF.status(c.trs[ext]) == "picked"
+    # 在途（调入店 MARLIA）、导出 DDT 和别的单一样、不发回平台
+    assert {(x["sid"], x["code"], x["pcs"]) for x in TF.pending_lines(a)} == {("2", "1001", 5.0), ("2", "1002", 2.0)}
+    ws = load_workbook(TF.export_ddt(t, str(tmp_path / "ddt.xlsx"), prods={"1001": {"sup": 123, "sup_code": "ACE-2L"}})).active
+    assert list(ws.iter_rows(values_only=True))[1][:6] == ("1001", "8000000000048", " ACE 2 L", 123, "ACE-2L", 5)
+    assert TF.snapshot(a) == []
+    # 收货也照样记
+    a.apply_events([_scanner_ev(9, ext, "received", [{"i": 0, "got": 5, "damaged": 0}, {"i": 1, "got": 2, "damaged": 0}])])
+    assert TF.status(a.trs[ext]) == "received"
+    # 平台旧版（没有 transfer）/ 不是扫码枪的未知单：照旧不记
+    assert a.apply_events([{"id": 10, "extId": "APP-3-x-4", "kind": "picked", "lines": []}]) == 0
