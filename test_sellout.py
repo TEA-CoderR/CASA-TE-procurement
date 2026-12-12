@@ -158,9 +158,10 @@ def test_export_summary_store_comparison_and_one_sheet_per_store(monkeypatch):
     assert wb.sheetnames == ["NEGOZI", "TUTTI PDV", "FOIANO", "MARLIA", "BMS"]
     ws = wb["TUTTI PDV"]
     T, F = S.TOP, S.FIRST
-    assert ws.cell(T - 1, 7).value == "采购" and ws.cell(T - 1, 10).value == "销售量" and ws.cell(T - 1, 19).value == "剩余库存"
-    assert [ws.cell(T, c).value for c in (6, 7, 13, 14, 15, 16, 19, 20)] == \
-           ["现有库存", "采购量", "Qt", "Valore", "差额率", "销售-采购", "剩余量", "剩余额"]
+    assert ws.cell(T - 1, 7).value == "Acquisti" and ws.cell(T - 1, 10).value == "Vendite" and \
+        ws.cell(T - 1, 19).value == "Rimanenza"
+    assert [ws.cell(T, c).value for c in (6, 7, 13, 14, 19, 20)] == \
+           ["Giacenza attuale", "Q.tà acquistata", "Qt", "Valore", "Q.tà residua", "Valore residuo"]
     assert "IMAGE" in ws.cell(F, 2).value
     last = F + len(res["rows"])
     assert ws.cell(last, 7).value == f"=SUM(G{F}:G{last - 1})" and ws.cell(last, 5).value == "TOTALE"
@@ -301,7 +302,7 @@ def test_export_group_sheet_has_balance_columns(monkeypatch):
     S.export(res, rows, path, by="sup", items=res["rows"])
     wb = load_workbook(path)
     ws = wb["TUTTI PDV"]
-    assert [ws.cell(S.TOP, c).value for c in (25, 26, 27)] == list(S.BAL_HEAD)
+    assert [ws.cell(S.TOP, c).value for c in (25, 26, 27)] == list(S.xl_text("it")["bal_head"])
     y = S.FIRST
     r = next(x for x in rows if x["name"] == ws.cell(y, 5).value)
     assert abs(ws.cell(y, 25).value - round(r["bal"], 4)) < 1e-9 and ws.cell(y, 27).value == S.BAL_IT[r["bal_lv"]]
@@ -324,3 +325,43 @@ def test_several_stores_are_summary_only_and_counted_per_store():
     assert S.balance(one, "sup", (1,), date(2026, 9, 1))["bal_lv"] == "over2"
     both = S.metrics(dict(stock=0, pq=0, pv=6000.0, sq=0, sv=5000.0, cost=4000.0, name="SAIS"), agg=True)
     assert S.balance(both, "sup", (0, 1), date(2026, 9, 1))["bal_lv"] == "over2"     # 一家店 + 仓库还是评判
+
+
+def _cells(wb):
+    """整本里所有写进去的文字（数据格子除外的也在里面）"""
+    out = set()
+    for ws in wb.worksheets:
+        for row in ws.iter_rows(values_only=True):
+            out.update(v for v in row if isinstance(v, str))
+    return out
+
+
+def test_export_languages_are_clean(monkeypatch):
+    """2026-12-12 用户：导出时选 中文 / English / Italiano，导出的是干净的单语言文件"""
+    import re
+    res = _run(monkeypatch)
+    rows = S.group_bal(res, "sup")
+    han = re.compile(r"[\u4e00-\u9fff]")
+    data = {r["name"] for r in res["rows"]} | {r.get(k) or "" for r in res["rows"]
+                                               for k in ("sup_name", "cat_name", "mid", "small")}
+    for lang, sheets, total in (("zh", ["门店对比", "全部门店"], "合计"), ("en", ["STORES", "ALL STORES"], "TOTAL"),
+                                ("it", ["NEGOZI", "TUTTI PDV"], "TOTALE")):
+        for by, rr in (("item", res["rows"]), ("sup", rows)):
+            path = os.path.join(tempfile.mkdtemp(), f"{lang}.xlsx")
+            ft = S.filter_text(lang, [("sup", ["SAIS SRL"]), ("cat", ["A", "B", "C", "D"])], "lista.xlsx")
+            S.export(res, rr, path, by=by, items=res["rows"], filters_text=ft, lang=lang)
+            wb = load_workbook(path)
+            assert wb.sheetnames[:2] == sheets and wb.sheetnames[2:] == ["FOIANO", "MARLIA", "BMS"]
+            ws = wb[sheets[1]]
+            assert ws.cell(S.FIRST + len(rr), 5).value == total and wb[sheets[0]].cell(S.TOP + 4, 1).value == total
+            assert ws["A1"].value == f"SELL OUT · {sheets[1]}"
+            if lang != "zh":           # 英文 / 意大利文的文件里除了商品名等数据，不能有中文
+                left = {v for v in _cells(wb) if han.search(v)} - data
+                assert not left, (lang, by, left)
+        assert S.xl_text(lang)["filters"]["sup"] in ft and "+1" in ft and "lista.xlsx" in ft
+    head = S.xl_text("zh")["head"]
+    for lang in ("zh", "en", "it"):
+        lx = S.xl_text(lang)
+        assert len(lx["head"]) == len(head) == len(S.WIDTHS) and len(lx["store_head"]) == len(S.STORE_COLS)
+        assert set(lx["bal"]) == {k for k, *_r in S.BAL_LEVELS} and set(lx["buckets"]) == {k for k, _n, _t in S.BUCKETS}
+        assert set(lx["bands"]) == set(S.BAND_FILL)

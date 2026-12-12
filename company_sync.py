@@ -40,7 +40,7 @@ SKIP_IN = {"store_orders": {"folder", "day", "skip", "moq_override", "stores", "
            "griglia_db": {"zoom", "drawer", "seen", "view", "side"},
            # 门店调货：哪些店不调出 / 不调入统一；取到第几条门店事件、上次导出的文件夹每台电脑自己的（2026-12-05）
            "transfer_flow": {"cursor", "last_dir", "synced_at"},
-           "sellout": {"preset", "start", "end", "stores", "sups", "cats", "mids", "subs", "view", "last_dir", "exp_dir"}}
+           "sellout": {"preset", "start", "end", "stores", "sups", "cats", "mids", "subs", "view", "last_dir", "exp_dir", "exp_lang"}}
 _SECRET = re.compile(r"pass|pwd|token|secret|api_?key|credential", re.I)
 _PATHLIKE = re.compile(r"^[A-Za-z]:[\\/]|^\\\\|^/(home|Users|mnt|tmp)/")
 
