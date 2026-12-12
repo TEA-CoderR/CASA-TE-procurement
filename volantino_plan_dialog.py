@@ -168,9 +168,10 @@ class PlanDialog(QDialog):
         self._filling = False
         self.ctl = TableSortFilter(self.t, lambda: len(self.rows), self._text, self._fill, key=self._key,
                                    hide=self._hidden, numeric=NUM)
+        # 先加图片再套记住的列宽（反过来每打开一次品名列多一张图的宽度，越存越宽，2026-12-12）
+        PI.add_thumbs(self.t, F.index("name"), F.index("ean"), settings)
         self.ctl.remember(settings.setdefault("volantino", {}), "plan_cols", lambda: ST.save_settings(settings), F,
                           default_hidden=("ean",))
-        PI.add_thumbs(self.t, F.index("name"), F.index("ean"), settings)
         StepperDelegate.install(self.t, F.index("new"), on_step=self._step,
                                 value=lambda idx: self._val(idx))
         self.t.itemChanged.connect(self._changed)
