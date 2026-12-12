@@ -417,6 +417,14 @@ def store_row(ean, m, transit_boxes, cost, price, promo, sys_box=None, pack=None
             (hist or {}).get("weeks") if weekly else None]
 
 
+def recent_daily(m):
+    """最近真实的日销：max(30 天销量 ÷ 30, 90 天销量 ÷ 90)（store_advice ⑦ 用）；都没有 → None"""
+    s30, s90 = (m or {}).get("s30"), (m or {}).get("s90")
+    if s30 is None and s90 is None:
+        return None
+    return max(float(s30 or 0) / 30.0, float(s90 or 0) / 90.0)
+
+
 def sold_more(m):
     """[60 天销量, 90 天销量]（扫码枪「Venduti」切换用）；两个都没有（没查到）就 None"""
     s60, s90 = (m or {}).get("s60"), (m or {}).get("s90")
@@ -757,7 +765,7 @@ def store_data(settings, rows, quotes, log=print, stores=STORE_IDS, with_ctx=Fal
                 tb = round(tpcs / pack, 1) if (tpcs and pack) else (float(t.get("colli") or 0) if t else 0)
                 boxes = None
                 if x is not None:
-                    boxes, flags = SA.advise(x, algo, ctx, tpcs)
+                    boxes, flags = SA.advise(x, algo, ctx, tpcs, recent_daily=recent_daily(m))
                     n_cap += "capped" in flags
                     n_cens += "censored" in flags
                     n_month += "month" in flags

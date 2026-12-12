@@ -113,3 +113,44 @@ def test_under_a_month_gets_one_box_unless_the_box_is_too_big():
     assert SA.advise(_row(0.5, 10, 24, "B", a), a, c)[0] == 0      # 一箱 24 件 → 68 天，太多
     assert SA.advise(_row(0.5, 16, 6, "B", a), a, c)[0] == 0       # 已经够卖 32 天
     assert SA.advise(_row(0.5, 4, 6, "B", a), a, c, transit_pcs=12)[0] == 0   # 含在途 32 天
+
+
+def _weeks(pairs, n=60):
+    w = [0.0] * n
+    for k, q in pairs:
+        w[k] += q
+    return w
+
+
+# S.FILIPPO 真实销量（2026-12-10 早上看，weekly[0] = 最近 7 天）：两个都是 2025-12 才上架
+CHANT_VERT = _weeks([(0, 2), (5, 1), (7, 2), (9, 1), (10, 1), (11, 1), (12, 2), (13, 1), (14, 2), (16, 7), (17, 2), (18, 2),
+                     (19, 4), (21, 1), (22, 3), (24, 2), (25, 1), (27, 3), (29, 1), (31, 1), (32, 3), (34, 2), (36, 2), (39, 1),
+                     (40, 2), (41, 1), (42, 2), (43, 3), (44, 2), (45, 3), (46, 4), (47, 1), (48, 3), (49, 2), (50, 1), (51, 5),
+                     (52, 2)])
+
+
+def test_new_product_last_december_is_not_a_season_and_season_counts_once():
+    """2026-12-12 扫码枪照片：CHANT.VERT 店里 14 件、30 天卖 2 件（够卖 210 天）却「Consigliato 1」。
+    原因：① 季节系数乘了两次（analyze 的 daily 已经含季节）；② 去年 12 月刚上架，「去年之前 4 周」几乎是 0，
+    算出 ×1.8 —— 那是上架不是季节。修好后：系数 1、日均约 0.16 件、不建议"""
+    c = SA.context(datetime(2026, 12, 9, 20), RULE, 3, now=datetime(2026, 12, 10, 9))
+    a = SA.algo_for(dict(F.DEFAULT_PARAMS), c)
+    r = F.analyze(CHANT_VERT, 14, "B", a)
+    assert r["season"] == 1.0
+    ld, zw = F.long_rate(CHANT_VERT)
+    x = {"pack": 12, "inv0": 14, "season": r["season"], "daily": r["daily"], "suggested": r["qty"], "tier": "B",
+         "long_daily": ld, "zero_weeks": zw}
+    assert SA.advise(x, a, c, recent_daily=max(2 / 30, 7 / 90))[0] == 0
+    # 就算季节系数还是 1.8（真有季节的商品），也只乘一次：0.16 × 1.8 = 0.29 件/天 → 14 件够卖 48 天，⑥ 不补
+    assert SA.advise(dict(x, season=1.8, daily=r["daily"] * 1.8), a, c)[0] == 0
+
+
+def test_month_box_checked_against_real_recent_sales():
+    """⑦ ⑥ 想补 1 箱（加权日均说够卖不到 30 天），但最近 30 / 90 天真实销量说还够卖一个月以上 → 不补"""
+    c = _ctx()
+    a = SA.algo_for(dict(F.DEFAULT_PARAMS), c)
+    x = _row(0.6, 16, 9, "B", a)                       # 加权日均 0.6 → 16 件够卖 27 天
+    assert SA.advise(x, a, c)[0] == 1
+    b, flags = SA.advise(x, a, c, recent_daily=max(5 / 30, 23 / 90))    # 真实 0.26 件/天 → 62 天
+    assert b == 0 and "recent_ok" in flags
+    assert SA.advise(x, a, c, recent_daily=0.7)[0] == 1                  # 真的卖得快：照补
