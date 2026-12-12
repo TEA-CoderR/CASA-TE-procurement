@@ -4,7 +4,7 @@
 """
 import json
 
-COMPANY_DEFAULTS_VER = 55          # v3.3.61 发布时同步
+COMPANY_DEFAULTS_VER = 56          # v3.3.62 发布时同步
 
 COMPANY_DEFAULTS = json.loads(r'''
 {
@@ -1232,7 +1232,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   "list_columns_ver": 1,
   "list_widths": {
    "0": 120,
-   "1": 5430,
+   "1": 5652,
    "2": 134,
    "3": 130,
    "4": 56,
@@ -1419,6 +1419,7 @@ COMPANY_DEFAULTS = json.loads(r'''
   ],
   "detail_cols_hidden_ver": 5,
   "detail_columns": [
+   44,
    1,
    38,
    43,
@@ -1476,7 +1477,7 @@ COMPANY_DEFAULTS = json.loads(r'''
    "13": 58,
    "14": 0,
    "15": 75,
-   "16": 101,
+   "16": 104,
    "17": 64,
    "18": 53,
    "19": 0,
@@ -1507,6 +1508,7 @@ COMPANY_DEFAULTS = json.loads(r'''
    "41": 53,
    "42": 81,
    "43": 45,
+   "44": 76,
    "5": 313,
    "6": 57,
    "7": 53,
@@ -1841,15 +1843,15 @@ COMPANY_DEFAULTS = json.loads(r'''
   }
  },
  "supplier_names": {
-  "(Prezzi)FlliPetrillo_Base_05_12.xlsx": "PETRILLO",
   "(Prezzi)FlliPetrillo_Base_07_11.xls": "petrillo",
+  "(Prezzi)FlliPetrillo_Base_12_12.xlsx": "PETRILLO",
   "(Prezzi)FlliPetrillo_Base_17_10.xlsx": "PETRILLO",
   "Canvass 43 New Grieco(1).xlsx": "NEW GRIECO",
   "Canvass 46 New Grieco.xls": "NEW GRIECO",
   "Canvass 48 New Grieco.xlsx": "NEW GRIECO",
-  "Canvass 50 New Grieco.xlsx": "NEW GRIECO",
-  "Listino_01 - Offerta.xlsx": "MELONI",
+  "Canvass 51 New Grieco.xlsx": "NEW GRIECO",
   "Listino_01 - Offerte.xlsx": "MELONI",
+  "Listino_01.xlsx": "MELONI",
   "Listino_01 - Offerte(1).xlsx": "MELONI",
   "Ordine FlliPetrillo Foiano 1810.xlsx": "Petrillo",
   "Ordine Mega Cash Foiano 1810.xlsx": "MEGA CASH",
@@ -2205,17 +2207,17 @@ COMPANY_DEFAULTS = json.loads(r'''
   ],
   "lines_columns_ver": 1,
   "lines_widths": {
-   "0": 420,
+   "0": 1169,
    "1": 80,
-   "10": 66,
-   "2": 133,
-   "3": 420,
-   "4": 111,
-   "5": 56,
-   "6": 79,
-   "7": 56,
-   "8": 56,
-   "9": 56
+   "10": 63,
+   "2": 53,
+   "3": 51,
+   "4": 51,
+   "5": 51,
+   "6": 77,
+   "7": 53,
+   "8": 51,
+   "9": 51
   },
   "list_cols_hidden": [],
   "list_cols_hidden_ver": 1,
