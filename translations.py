@@ -6185,6 +6185,8 @@ TRANSLATIONS = {
     '这张单有红字（{0}），先改好再生成清单': ('This order has red lines ({0}); fix them before making the lists', 'Questo ordine ha righe in rosso ({0}); correggile prima di creare le liste'),
     '没设置订单跟踪文件夹：清单放哪要自己选': ('Order tracking folder not set: choose where to put the lists', 'Cartella di tracciamento ordini non impostata: scegli dove mettere le liste'),
     '照 SELLOUT 模板导出：门店对比 · 几家店汇总 · 每家门店一页（按现在的看法、排序、筛选）。点了先选语言：中文 / English / Italiano，导出的标题、表头、工作表名都用这种语言': ('Export with the SELLOUT template: store comparison · all stores together · one sheet per store (current view, sorting and filters). Pick the language first: 中文 / English / Italiano; titles, headers and sheet names use that language', 'Esporta con il modello SELLOUT: confronto negozi · totale negozi · un foglio per negozio (vista, ordinamento e filtri attuali). Prima scegli la lingua: 中文 / English / Italiano; titoli, intestazioni e nomi dei fogli saranno in quella lingua'),
+    '三种语言可切换': ('Switchable: 3 languages', 'Commutabile: 3 lingue'),
+    '表格第一页右上角有语言下拉框，选了全部页的标题、表头、合计都跟着变（工作表名不变）。一开始是上次选的语言': ('The first sheet has a language drop-down at the top right; picking one changes titles, headers and totals on every sheet (sheet names stay). Starts in the last language used', 'Il primo foglio ha in alto a destra un menu della lingua: scegliendola cambiano titoli, intestazioni e totali di tutti i fogli (i nomi dei fogli restano). Parte dall’ultima lingua usata'),
     # ==== A 新加的翻译写在这一行上面 ====
     # 2026-11-28 B：DETERSIVO 门店订货明细、修改分配显示供应商名称
     '门店订货明细': ('Store order detail', 'Dettaglio ordine PDV'),
