@@ -2594,6 +2594,23 @@ class WidthMemory(QObject):
         self._timer.start()
 
 
+def settle_header(hh):
+    """
+    藏 / 显示列以后马上让表头把位置算好（读一次 length() 就会算）。
+    Qt 的坑（2026-12-12 品牌供应商 Griglia 原表右边一大片空白、往右滚 PZ*COLLI / Colli 被冻结列盖住）：
+    列刚藏起来、表头还没重新算位置时，又改这些藏着的列的宽度（TableSortFilter 第一次填好数据按内容定宽、
+    记住的列宽），表头就把藏着的列也算进位置里 —— 每一列藏着的占 100 像素空白，滚动条也跟着变长。
+    """
+    try:
+        hh.length()
+        hh.viewport().update()
+        t = hh.parentWidget()
+        if t is not None and hasattr(t, "viewport"):
+            t.viewport().update()
+    except RuntimeError:
+        pass
+
+
 class ColumnChooser(QObject):
     """
     「显示哪些列」：勾选的列才显示，其他的藏起来（数据多的时候表格不乱）。记在 cfg[key + "_hidden"]。
@@ -2620,6 +2637,7 @@ class ColumnChooser(QObject):
         h, f2 = self.hidden(), set(self.forced() or ())
         for c, f in enumerate(self.fields):
             self.t.setColumnHidden(c, f in h or f in f2)
+        settle_header(self.t.horizontalHeader())
 
     def _set(self, hidden):
         self.cfg[self.key + "_hidden"] = sorted(hidden)
