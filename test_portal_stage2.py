@@ -228,3 +228,26 @@ def test_product_push_never_more_than_platform_parts(monkeypatch):
     rows = [[str(i), str(i), "X", "", "", 1.0, None, None, {"1": 1}, {"1": {"m": [1] * 24, "d30": 1}}] for i in range(95)]
     res = PP.push({}, rows, None, sales_month="2026-12", log=lambda *_: None)
     assert res["parts"] == 10 and len(sent) == 10 and sum(len(b["rows"]) for b in sent) == 95
+
+
+def test_product_rows_carry_supplier_id_and_code_for_ddt(monkeypatch):
+    """2026-12-12：扫码枪新建的调货要能导进 ITO → 商品表第 11 项带商家编号 / 商家编码；老平台不认就退回不带"""
+    import booking_api as BA
+    import product_publish as PP
+    assert PP.ddt_of({"IDFornitore": 123.0, "ArticoloForn": " ACE-2L "}) == ["123", "ACE-2L"]
+    assert PP.ddt_of({"IDFornitore": None, "ArticoloForn": float("nan")}) is None
+    sent = []
+
+    def call(settings, method, path, body=None, session=None):
+        sent.append(body)
+        if any(len(r) > 10 for r in body["rows"]):
+            raise BA.BookingApiError("VALIDATION", "rows.0: too many items")
+        return {"removed": 0}
+    monkeypatch.setattr(BA, "_call", call)
+    row = ["1", "4401", "DASH", "", "", 9.9, None, None, {"1": 2.0}, {"1": {"m": [0] * 23 + [3], "d30": 3}}, ["123", "X"]]
+    res = PP.push({}, [row], None, sales_month="2026-12", log=lambda *_: None)
+    assert res["sales"] is True and res["ddt"] is False and len(sent) == 2 and len(sent[1]["rows"][0]) == 10
+    sent.clear()
+    monkeypatch.setattr(BA, "_call", lambda s, m, p, body=None, session=None: sent.append(body) or {"removed": 0})
+    res = PP.push({}, [row], None, log=lambda *_: None)                  # 没有销量：第 10 项空着，照样带商家编号
+    assert res["ddt"] is True and res["sales"] is False and sent[0]["rows"][0][10] == ["123", "X"] and "salesMonth" not in sent[0]
