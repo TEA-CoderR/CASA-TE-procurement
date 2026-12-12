@@ -246,14 +246,21 @@ def weekly_sigma(weekly, age):
     return math.sqrt(sum((x - m) ** 2 for x in xs) / (len(xs) - 1))
 
 
+SEASON_MIN_PREV = 4            # 去年同期「之前 4 周」至少卖了这么多件，才拿来当分母
+
+
 def seasonal_factor(weekly, horizon_days):
-    """去年同期：接下来 h 周的周均 ÷ 之前 4 周的周均；数据不够或量太小 → 1"""
+    """去年同期：接下来 h 周的周均 ÷ 之前 4 周的周均；数据不够或量太小 → 1。
+    2026-12-12（S.FILIPPO CHANT.VERT / FELCE 够卖 96–210 天还建议 1 箱）：
+      · 去年那 4 周之前就在卖（history_weeks ≥ 56）才算 —— 去年 12 月才上架的商品，「之前 4 周」是上架前的 0、
+        「接下来」是刚上架，算出来 ×1.8 是上架，不是季节；
+      · 去年那 4 周至少卖了 SEASON_MIN_PREV 件 —— 1、2 件当分母，多卖一两件就 ×1.8"""
     h = max(1, min(8, math.ceil(horizon_days / 7)))
-    if len(weekly) < 56:
+    if len(weekly) < 56 or history_weeks(weekly) < 56:
         return 1.0
     ly_next = [max(0.0, float(x or 0)) for x in weekly[52 - h:52]]
     ly_prev = [max(0.0, float(x or 0)) for x in weekly[52:56]]
-    if sum(ly_next) + sum(ly_prev) < 8 or sum(ly_prev) <= 0:
+    if sum(ly_next) + sum(ly_prev) < 8 or sum(ly_prev) < SEASON_MIN_PREV:
         return 1.0
     f = (_mean(ly_next)) / (_mean(ly_prev))
     return min(1.8, max(0.6, f))
