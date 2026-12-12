@@ -756,7 +756,9 @@ def rows(st, today=None):
                     "cen": bool(o.get("cen")), "share": False, "part_of": None,
                     "group": bool(gs.get(oid) and gs[oid]["members"]), "virtual": oid not in st.orders,
                     "shares": dict(o.get("_shares") or o.get("shares") or {}), "own": o.get("_own") or 0.0,
-                    "members": list((gs.get(oid) or {}).get("members") or [])})
+                    "members": list((gs.get(oid) or {}).get("members") or []),
+                    # 2026-12-12 修改订单：已发出的单改了箱数 → 要重新发给供应商（order_edit）
+                    "resend": dict(o.get("resend") or {}) if isinstance(o.get("resend"), dict) else {}})
         r = out[-1]
         if oid in gs:
             parent_row[oid] = r

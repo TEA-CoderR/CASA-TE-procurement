@@ -593,10 +593,20 @@ def _undo_bms(ctx, step):
     return MB.undo(ctx, step)
 
 
-EXTRA_UNDO = {"bms_split": _undo_bms}
+def _apply_order_edit(ctx, kind, a):
+    import mcp_order_edit as MOE
+    return MOE.apply(ctx, kind, a)
+
+
+def _undo_order_edit(ctx, u):
+    import mcp_order_edit as MOE
+    return MOE.undo(ctx, u)
+
+
+EXTRA_UNDO = {"bms_split": _undo_bms, "order_edit": _undo_order_edit}
 EXTRA_KINDS = {"agent": _apply_agent, "deter_confirm": _apply_deter, "deter_compare": _apply_deter, "deter_send": _apply_deter,
                "deter_rule_add": _apply_deter, "deter_rule_remove": _apply_deter, "deter_replace": _apply_deter,
-               "transfer": _apply_transfer, "portal": _apply_portal, "bms_split": _apply_bms}
+               "transfer": _apply_transfer, "portal": _apply_portal, "bms_split": _apply_bms, "order_edit": _apply_order_edit}
 AGENT_WRITE = ("store_generate_orders", "order_mail_send")      # orders_update / mail_apply 已经有 MCP 自己的 *_prepare
 
 
@@ -702,7 +712,8 @@ def build_tools():
     import mcp_transfer as MTR
     import mcp_portal as MP
     import mcp_bms as MB
-    return tools + MD.tools() + MTR.tools() + MP.tools() + MB.tools() + write_tools()
+    import mcp_order_edit as MOE
+    return tools + MD.tools() + MTR.tools() + MP.tools() + MB.tools() + MOE.tools() + write_tools()
 
 
 def call(tools, ctx, name, args):

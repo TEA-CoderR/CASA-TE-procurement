@@ -1344,6 +1344,9 @@ def order_mail_draft(settings, st, oid, fetch_body=True, factory=None, today=Non
     # 2026-11-21：正文一律按订单数据填固定模板（不再照搬上一封信，以前常对不上）
     subject, body = MS.compose(supplier, [(k, st.orders[k]) for k in ids], settings, today, name=name)
     body_src = "template"
+    resend = all(st.orders[k].get("resend") and st.orders[k].get("sent") for k in ids)
+    if resend:                                 # 修改订单以后重发（2026-12-12）：主题 MODIFICA、正文写明替代上一封
+        subject, body = MS.resend_text(subject, body, (o.get("sent") or {}).get("at"))
     last = MS.last_sent(hist, st, supplier, acc["address"])
     need_last = False
     files = []
@@ -1368,7 +1371,7 @@ def order_mail_draft(settings, st, oid, fetch_body=True, factory=None, today=Non
             "files": files, "last": last, "need_last": need_last,
             "size": MS.attach_size([(p, n_) for p, n_, ok in files if ok]),
             "amount": sum(float((st.orders.get(k) or {}).get("amount") or 0) for k in ids),
-            "sent_before": [k for k in ids if (st.orders.get(k) or {}).get("sent")]}
+            "sent_before": [k for k in ids if (st.orders.get(k) or {}).get("sent")], "resend": resend}
 
 
 def order_mail_last_body(settings, d, subject=None, factory=None):
@@ -1401,7 +1404,7 @@ def send_order(settings, st, ids, frm, to, cc, subject, body, files, via="deskto
     bad = [a for a in to + cc if not MS.valid_address(a)]
     if not to or bad:
         raise RuntimeError(tr("收件人不对：{0}", ", ".join(bad) or tr("没填")))
-    sent_before = [k for k in ids if st.orders[k].get("sent")]
+    sent_before = [k for k in ids if st.orders[k].get("sent") and not st.orders[k].get("resend")]
     if sent_before and not force:
         raise RuntimeError(tr("这几张单已经发过邮件了，不再重发"))
     accs = MC.accounts(settings)
@@ -2443,6 +2446,44 @@ def order_file_sync_undo(st, undos, via="desktop", actor=None):
     for u in undos:
         RS.undo(u, st)
     audit(actor or st.me, via, "order_file_sync_undo", {"n": len(undos)}, None)
+
+
+# ===================================================================== 修改订单（2026-12-12，order_edit）
+def order_edit_load(st, meta=None, order_id=None, demand=None):
+    """
+    总仓采购生成的一家供应商 → 修改订单用的 state（只读：读订单文件、订单跟踪，不改东西）。
+    meta = _programma 记录路径；或者 order_id = 订单跟踪里这次生成的任意一张单
+    """
+    import order_edit as OE
+    if not meta:
+        o = (st.orders.get(order_id) if st is not None else None) if order_id else None
+        if o is None:
+            raise RuntimeError(tr("找不到这张单"))
+        if not OE.editable_order(o):
+            raise RuntimeError(tr("只有总仓采购生成的单能用「修改订单」"))
+        meta = OE.meta_for_order(o)
+        if not meta:
+            raise RuntimeError(tr("找不到这张单生成时的记录（订单文件夹里的 _programma），可能是旧版本生成的，或者文件夹搬走了"))
+    return OE.load(meta, st, demand=demand)
+
+
+def order_edit_apply(st, state, res, via="desktop", actor=None):
+    """修改订单写进去：订单文件 + 汇总文件 + 订单跟踪 + 配货汇总表（带审计）→ order_edit.apply 的结果（含 undo）"""
+    import order_edit as OE
+    out = OE.apply(state, res, st, actor=actor or (st.me if st is not None else None))
+    m = res["meta"]
+    audit(actor or (st.me if st is not None else ""), via, "order_edit",
+          {"supplier": m["supplier"], "day": m.get("day"), "meta": m["_path"],
+           "moves": [[str(a) for a in mv] for mv in res["moves"]], "cells": len(res["cells"]),
+           "resend": [str(k) for k in res.get("resend") or []]},
+          {"files": [os.path.basename(p) for p in out["files"]], "orders": out["orders"], "warns": out.get("warns")})
+    return out
+
+
+def order_edit_undo(st, u, via="desktop", actor=None):
+    import order_edit as OE
+    OE.undo(u, st)
+    audit(actor or (st.me if st is not None else ""), via, "order_edit_undo", {"meta": u.get("meta")}, None)
 
 
 # ===================================================================== BMS 分货（2026-12-02 第一期；12-11 人工记录改成同步文件夹共享）

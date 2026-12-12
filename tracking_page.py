@@ -606,6 +606,7 @@ class TrackingPage:
         self.drawer.photo.connect(self.show_receipt_photo)
         self.drawer.mails.connect(lambda r: self.edit_row(self._index_of(r), tab="mail"))
         self.drawer.edit.connect(lambda r: self.edit_row(self._index_of(r)))
+        self.drawer.edit_order.connect(self.edit_order)
         kh.addWidget(self.drawer)
         self.views = QStackedWidget()
         self.views.addWidget(kb)
@@ -1467,6 +1468,21 @@ class TrackingPage:
             self.write_soon()
         open_send(self.win, self.st, self.settings, r["id"], on_sent=done)
 
+    def edit_order(self, r):
+        """修改订单（总仓采购生成的单，2026-12-12）：和生成订单完成页同一个窗口"""
+        from order_edit_dialog import open_edit, toast_undo
+        oid = r.get("part_of") or r["id"]
+        if oid not in self.st.orders and r.get("members"):      # 还没建出来的 BMS 单：用里面任意一家店那一份找
+            oid = r["members"][0]
+
+        def done(out, res):
+            self.st.reload()
+            self.refresh()
+            toast_undo(self.win, self.st, out, res["meta"]["supplier"], after=lambda _undone: (self.st.reload(), self.refresh()))
+            if self._write_on():
+                self.write_soon()
+        open_edit(self.win, self.settings, self.st, order_id=oid, on_done=done)
+
     def remind(self, r):
         """催确认邮件：窗口里看过、点发送才发；发完单上记下催过（状态不变）。邮件撤不回，所以没有「撤销」"""
         from send_order_dialog import open_remind
@@ -1682,6 +1698,10 @@ class TrackingPage:
         b.setToolTip(tr("订单文件里订了哪些商品、几箱"))
         b.clicked.connect(lambda: self._act("lines"))
         self.act["lines"] = b
+        b = QPushButton(tr("修改订单"))
+        b.setToolTip(tr("总仓采购生成的单：打开这家供应商这次的全部单（直送 + BMS），直接改箱数 / 去向"))
+        b.clicked.connect(lambda: self._act("edit_order"))
+        self.act["edit_order"] = b
         b = QPushButton(tr("订单文件"))
         b.setToolTip(tr("打开订单文件；对错了可以指定别的文件，或者设成没有订单文件（不算在途）"))
         self.file_menu = QMenu(b)
@@ -1707,7 +1727,7 @@ class TrackingPage:
         b.setToolTip(tr("已作废的待登记其实还要发：拿回来，回到「待登记」（以后不会再被自动作废）"))
         b.clicked.connect(lambda: self._act("restore"))
         self.act["restore"] = b
-        for k in ("send", "remind", "lines", "file"):
+        for k in ("send", "remind", "lines", "edit_order", "file"):
             row.addWidget(self.act[k])
         sep = QFrame()
         sep.setObjectName("TopSep")
@@ -1729,7 +1749,7 @@ class TrackingPage:
         sel = self._selected() if self.st is not None else []
         n = len(sel)
         one = sel[0] if n == 1 else None
-        drafts = [r for r in sel if r["status"] == "draft"]
+        drafts = [r for r in sel if r["status"] == "draft" or (r.get("resend") and r["status"] in ("ordered", "confirmed"))]
         self.act["send"].setEnabled(len(drafts) == 1 and n == 1)
         self.act["remind"].setVisible(any(r.get("remind") for r in sel))
         self.act["remind"].setEnabled(bool(one and one.get("remind")))
@@ -1744,6 +1764,9 @@ class TrackingPage:
         self.a_auto.setEnabled(is_open)
         self.a_nofile.setEnabled(is_open)
         self.act["edit"].setEnabled(one is not None)
+        from tracking_board import order_editable
+        self.act["edit_order"].setVisible(any(order_editable(r) for r in sel))
+        self.act["edit_order"].setEnabled(bool(one and order_editable(one)))
         self.act["cancel"].setEnabled(any(r["status"] not in ("cancel", "void") for r in sel))
         voids = [r for r in sel if r["status"] == "void"]
         self.act["restore"].setVisible(bool(voids))
@@ -1759,7 +1782,7 @@ class TrackingPage:
         if not sel:
             return
         if key == "send":
-            d = [r for r in sel if r["status"] == "draft"]
+            d = [r for r in sel if r["status"] == "draft" or (r.get("resend") and r["status"] in ("ordered", "confirmed"))]
             if d:
                 self.send_order(d[0])
         elif key == "remind":
@@ -1770,6 +1793,8 @@ class TrackingPage:
             open_file(self.win, sel[0]["file"])
         elif key == "lines":
             self.show_lines(sel[0])
+        elif key == "edit_order":
+            self.edit_order(sel[0])
         elif key == "pick":
             self.pick_record(sel[0])
         elif key in ("auto", "nofile"):

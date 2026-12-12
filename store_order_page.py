@@ -1127,12 +1127,19 @@ class StoreOrderPage:
                                     "看改了什么，把箱数、金额同步进采购订单跟踪"))
         self.b_resync.clicked.connect(self._resync_files)
         self.b_resync.setVisible(self.TRACK_SOURCE == "store_orders")     # 门店采购的单没有记录程序写的箱数，不能同步
+        # 2026-12-12 用户：生成订单之后直接改，不用退回前一步（和订单跟踪详情里的「修改订单」同一个窗口）
+        self.b_edit = QPushButton(tr("修改订单"))
+        self.b_edit.setToolTip(tr("直接改这次生成的订单：每家店的去向、每个商品订几箱；订单文件、汇总表、订单跟踪跟着改。\n"
+                                  "只有一家供应商就直接打开；几家时先在下面表格里选一家（或点那一行的「修改」）"))
+        self.b_edit.clicked.connect(lambda: self.edit_order())
+        self.b_edit.setVisible(self.TRACK_SOURCE == "store_orders")
         self.b_send = QPushButton(tr("前往订单跟踪发送"))
         self.b_send.setToolTip(tr("到「采购订单跟踪」，选中这次生成的待登记订单，在右边点「发送订单邮件」"))
         self.b_send.clicked.connect(self._go_send)
         oh.addWidget(self.ok_icon)
         oh.addSpacing(6)
         oh.addLayout(oc, 1)
+        oh.addWidget(self.b_edit)
         oh.addWidget(self.b_resync)
         oh.addWidget(self.b_send)
         oh.addWidget(b1)
@@ -1162,14 +1169,15 @@ class StoreOrderPage:
         self._add_legend(th, self.r_legend)
         tv.addLayout(th)
         self.rtable = self.ui.make_table([tr("星期"), tr("供应商"), tr("起订量")] + list(S.STORE_SHEETS.values())
-                                         + ["BMS", tr("合计"), tr("文件")], stretch_col=1)
+                                         + ["BMS", tr("合计"), tr("文件"), tr("修改")], stretch_col=1)
         self.rtable.setMinimumHeight(420)
         self.rtable.verticalHeader().setDefaultSectionSize(40)
         rh_ = self.rtable.horizontalHeader()
         rh_.setSectionResizeMode(QHeaderView.ResizeToContents)
         rh_.setSectionResizeMode(1, QHeaderView.Stretch)
         self.rtable.cellDoubleClicked.connect(self._open_row)
-        self.rtable.cellClicked.connect(lambda r, c: self._open_row(r, c) if c == self.rtable.columnCount() - 1 else None)
+        self.rtable.cellClicked.connect(self._result_clicked)
+        self.rtable.setColumnHidden(self.rtable.columnCount() - 1, self.TRACK_SOURCE != "store_orders")
         self.r_sorter = RowSorter(self.rtable, pin_last=True)
         tv.addWidget(self.rtable)
         v.addWidget(tp)
@@ -2303,9 +2311,18 @@ class StoreOrderPage:
             ta += ra
             path = files.get(sc["path"])
             vals += [tr("{0:g} 箱 · €{1:,.0f}", b["colli"], b["amount"]) if ok_b else "",
-                     tr("{0:g} 箱 · €{1:,.0f}", rc, ra) if rc else tr("不订"), tr("打开") if path else ""]
+                     tr("{0:g} 箱 · €{1:,.0f}", rc, ra) if rc else tr("不订"), tr("打开") if path else "",
+                     tr("修改") if self.TRACK_SOURCE == "store_orders" else ""]
+            if plan.get("edited"):
+                vals[1] = sc["name"] + "  · " + tr("已修改")
             self.ui.table_set_row(t, r, vals)
             t.item(r, 0).setData(Qt.UserRole, path)
+            t.item(r, 1).setData(Qt.UserRole, sc["path"])
+            if plan.get("edited"):
+                t.item(r, 1).setToolTip(tr("生成以后在「修改订单」里改过：{0}", plan.get("edited_at") or ""))
+            ei = t.item(r, 6 + nb)
+            ei.setForeground(QColor(T("accent")))
+            ei.setToolTip(tr("修改这家供应商的订单（箱数、去向）"))
             t.item(r, 0).setForeground(QColor(T("muted")))
             t.item(r, 2).setForeground(QColor(T("muted")))
             t.item(r, 2).setToolTip(tr("起订量：{0}", S.moq_label(S.sc_moq(sc), mark=False)))
@@ -2351,7 +2368,7 @@ class StoreOrderPage:
                 fi.setToolTip(os.path.basename(path))
         foot = ["", tr("合计"), ""] + [tr("{0:g} 箱 · €{1:,.0f}", col_c[s_], col_a[s_]) if col_c[s_] else "—"
                                   for s_ in S.STORE_SHEETS] + \
-            [tr("{0:g} 箱 · €{1:,.0f}", bc, ba) if bc else "—", tr("{0:g} 箱 · €{1:,.0f}", tc, ta), ""]
+            [tr("{0:g} 箱 · €{1:,.0f}", bc, ba) if bc else "—", tr("{0:g} 箱 · €{1:,.0f}", tc, ta), "", ""]
         self.ui.table_set_row(t, len(rows), foot, bold=True)
         for c in range(t.columnCount()):
             t.item(len(rows), c).setBackground(QColor(T("surface2")))
@@ -2478,6 +2495,78 @@ class StoreOrderPage:
         it = self.rtable.item(row, 0)
         if it is not None:
             self._open(it.data(Qt.UserRole))
+
+    def _result_clicked(self, row, col):
+        n = self.rtable.columnCount()
+        if col == n - 2:
+            self._open_row(row, col)
+        elif col == n - 1 and self.TRACK_SOURCE == "store_orders":
+            it = self.rtable.item(row, 1)
+            if it is not None and it.data(Qt.UserRole):
+                self.edit_order(it.data(Qt.UserRole))
+
+    def edit_order(self, scheda_path=None):
+        """
+        修改订单（2026-12-12）：这次生成的一家供应商 → 修改订单窗口；写完这一页的金额、表格按改好的重画。
+        scheda_path 不给：只有一家就是它，几家看表格里选中的
+        """
+        if not self.result:
+            return
+        rows = [(i, sc, plan) for i, (_d, sc, plan) in enumerate(self.result["results"])
+                if plan.get("bms") or any(st["status"] != "none" for st in plan["stores"].values())]
+        if scheda_path is None:
+            if len(rows) == 1:
+                scheda_path = rows[0][1]["path"]
+            else:
+                k = self.rtable.currentRow()
+                it = self.rtable.item(k, 1) if k >= 0 else None
+                scheda_path = it.data(Qt.UserRole) if it is not None else None
+                if not scheda_path:
+                    QMessageBox.information(self.win, tr("修改订单"), tr("先在下面表格里选一家供应商（或点那一行的「修改」）"))
+                    return
+        hit = next(((i, sc, plan) for i, sc, plan in rows if sc["path"] == scheda_path), None)
+        if hit is None:
+            return
+        idx, sc, plan = hit
+        import order_resync as RS
+        files = [w[0] for w in self.result["written"] if w[6] == scheda_path]
+        metas = RS.metas_for(files)
+        if not metas:
+            QMessageBox.warning(self.win, tr("修改订单"), tr("找不到 {0} 这次生成的记录（订单文件夹里的 _programma），改不了", sc["name"]))
+            return
+        tk = self._tracking()
+        st = getattr(tk, "st", None) if tk is not None else None
+        demand = (self.calc or {}).get("demand") if self.result_sig is not None else None
+        from order_edit_dialog import open_edit, toast_undo
+        import order_edit as OE
+
+        def done(out, res):
+            day = self.result["results"][idx][0]
+            old = self.result["results"][idx][2]
+            new = OE.plan_from(res, old)
+            from datetime import datetime
+            new["edited_at"] = datetime.now().strftime("%d/%m %H:%M")
+            self.result["results"][idx] = (day, self.result["results"][idx][1], new)
+            self._fill_result()
+            if tk is not None:
+                try:
+                    tk.st.reload()
+                    tk.refresh()
+                except Exception:
+                    pass
+
+            def after(undone):
+                if undone:
+                    self.result["results"][idx] = (day, self.result["results"][idx][1], old)
+                    self._fill_result()
+                    if tk is not None:
+                        try:
+                            tk.st.reload()
+                            tk.refresh()
+                        except Exception:
+                            pass
+            toast_undo(self.win, st, out, sc["name"], after=after)
+        open_edit(self.win, self.settings, st, meta=metas[0], demand=demand, on_done=done)
 
     def _open(self, path):
         if path and os.path.exists(path):

@@ -528,3 +528,33 @@ def test_reminder_replies_to_order_mail_records_it_and_keeps_status(tmp_path, mo
     assert not st.orders["s2"].get("reminders")
     with pytest.raises(RuntimeError):                              # 已经确认的单不用催
         CMD.remind_draft(settings, st, "s2")
+
+
+def test_resend_after_edit_keeps_date_and_marks_modified(tmp_path, monkeypatch):
+    """2026-12-12 修改订单：已发出的单改了箱数（resend）→ 主题 MODIFICA、正文写明替代上一封；重发不改下单日期 / 订单号"""
+    import commands as CMD
+    import credentials
+    import settings as SET
+    monkeypatch.setattr(SET, "app_dir", lambda: str(tmp_path))
+    st = _st(tmp_path / "tr")
+    f = tmp_path / "Ordine_SAIS_FOIANO_0711.xlsx"
+    f.write_bytes(b"PK fake xlsx")
+    st.set("s1", {"date": "2026-11-07", "store": "1", "supplier": "SAIS", "file": str(f), "amount": 120.0,
+                  "no": "FO-0711-AAAA", "sent": {"at": "2026-11-07T10:00:00", "to": ["m@sais.it"]},
+                  "resend": {"at": "2026-11-08T09:00:00", "colli0": 10, "amount0": 100.0}})
+    settings = {"mail": {"accounts": ACCS}}
+    d = CMD.order_mail_draft(settings, st, "s1", fetch_body=False, today=date(2026, 11, 8))
+    assert d["resend"] and d["subject"].startswith("MODIFICA ") and "sostituisce quello inviato del 07/11" in d["body"]
+    credentials.set("mail.info@casa-te.com", "pw")
+    _SMTP.sent = []
+
+    def no_imap(*a, **k):
+        raise OSError("offline")
+    CMD.send_order(settings, st, ["s1"], "info@casa-te.com", ["m@sais.it"], [], d["subject"], d["body"],
+                   [(str(f), "x.xlsx")], smtp_factory=_SMTP, imap_factory=no_imap, today=date(2026, 11, 8))
+    st.reload()
+    o = st.orders["s1"]
+    assert not o.get("resend") and o["date"] == "2026-11-07" and o["no"] == "FO-0711-AAAA" and len(o["resent"]) == 1
+    with pytest.raises(RuntimeError):                     # 去掉 resend 以后又是「发过的不再发」
+        CMD.send_order(settings, st, ["s1"], "info@casa-te.com", ["m@sais.it"], [], "x", "y", [],
+                       smtp_factory=_SMTP, imap_factory=no_imap)
