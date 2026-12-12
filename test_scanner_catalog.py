@@ -96,7 +96,7 @@ def test_store_data_row_advice_and_prices():
     m = {"stock": 9.0, "s30": 22, "s90": 60, "last_days": 1, "pack": 6.0}
     r = SC.store_row("8001", m, 1, 1.104, 2.49, {"price": 1.99, "end": date(2026, 11, 30)}, sys_box=3)
     assert r == ["8001", 9.0, 22.0, 1.0, 3, 1.1, 2.49, 1.99, "30/11", 6.0, 1, 0, None, None,
-                 None, None, [None, 60.0], None]   # 建议已经扣过在途（store_advice）；最后是 [60 天, 90 天] 销量
+                 None, None, [None, 60.0], None, None]   # 建议已经扣过在途（store_advice）；最后是 [60 天, 90 天] 销量
     assert SC.store_row("8001", {"s30": 2, "s60": 5, "s90": 7}, 0, None, None, None)[16] == [5.0, 7.0]
     assert SC.store_row("8001", {}, 0, None, None, None)[16] is None             # 没查到：不发
     assert SC.store_row("8001", {}, 0, None, None, None)[4] is None              # 不在 Griglia：没有建议箱数，价格照样有
@@ -118,6 +118,7 @@ def test_stock_suspect_when_it_should_sell_but_nothing_sold_for_long():
 def test_publish_sends_each_store_its_own_parts(monkeypatch, tmp_path):
     BA.set_token("k" * 40)
     monkeypatch.setattr(SC, "PART", 2)
+    monkeypatch.setattr(SC, "STORE_PART", 2)
     calls = []
     s = FakeSession({("POST", "/api/erp/catalog"): (200, lambda p, b: calls.append(b) or {"complete": b["part"] == b["parts"]})})
     meta, rows = SC.build(GRID, QUOTES, {}, None)
@@ -279,7 +280,12 @@ def test_store_history_arrivals_months_and_other_stores(monkeypatch):
     assert "2" not in h                                                       # 只有错的老记录
     assert h["3"]["arr"] == [] and h["3"]["months"][-1] == 1
     row = SC.store_row("8001", {"stock": 6, "s30": 5}, 0, None, 2.5, None, hist=h["1"])
-    assert len(row) == 18 and row[17][10] == 50 and row[12][0][0] == 20261112 and row[13][-1] == 5
+    assert h["1"]["weeks"][0] == "2026-11-23"                                 # 本周星期一（2026-11-27 是星期五）
+    w = h["1"]["weeks"][1]
+    assert len(w) == SC.HIST_WEEKS and w[-1] == 0 and w[-2] == 2 and w[-4] == 3 and w[-22] == 9 and sum(w) == 14
+    assert h["3"]["weeks"][1][-5] == 1                                         # 2026-11-01 星期天 = 第 -5 周
+    assert SC.store_row("8001", {}, 0, None, None, None, hist=h["1"], weekly=False)[18] is None   # 只从直厂订：按月
+    assert len(row) == 19 and row[18] == h["1"]["weeks"] and row[17][10] == 50 and row[12][0][0] == 20261112 and row[13][-1] == 5
     stores = {1: [list(row)], 2: [["8001", 30.0], ["8002", 0.0]], 4: [["8001", 0.0]]}
     SC.add_others(stores)
     assert stores[1][0][14] == [["MARLIA", 30.0], ["S.MARCO", 0.0]]

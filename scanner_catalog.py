@@ -25,6 +25,7 @@ import uuid
 import booking_api as BA
 
 PART = 4000                   # 每次上传几个商品（服务器前面的 nginx 一次最多 2 MB）
+STORE_PART = 2000             # 门店数据行长（到货记录、每月 / 每周销量）：一次少传一点
 
 
 def _ean(v):
@@ -160,7 +161,7 @@ def publish(settings, meta, rows, by, session=None, progress=None, stores=None, 
     upload = uuid.uuid4().hex
     parts = [(None, rows[i:i + PART]) for i in range(0, len(rows), PART)] or [(None, [])]
     for sid, srows in sorted((stores or {}).items()):
-        parts += [(int(sid), srows[i:i + PART]) for i in range(0, len(srows), PART)]
+        parts += [(int(sid), srows[i:i + STORE_PART]) for i in range(0, len(srows), STORE_PART)]
     res = None
     trim = False
     for k, (sid, part) in enumerate(parts, 1):
@@ -394,15 +395,16 @@ def stock_suspect(stock, s30, s90, last_days):
     return last_days >= max(7, math.ceil(3 / daily))
 
 
-def store_row(ean, m, transit_boxes, cost, price, promo, sys_box=None, pack=None, hist=None):
+def store_row(ean, m, transit_boxes, cost, price, promo, sys_box=None, pack=None, hist=None, weekly=True):
     """一个商品在一家店的数据行（扫码枪 StoreInfo 的顺序）：
     [条码, 库存, 30 天销量, 在途箱数, 建议箱数, 进价, 卖价, 打折价, 打折到, 每箱件数, 几天没卖, 库存可能不准 0/1,
      到货记录, 每月销量, 别的门店库存（先空着，add_others 填）, VOLANTINO（先空着，publish 填）, [60 天销量, 90 天销量],
-     去年同月每月销量]
+     去年同月每月销量, 每周销量 [本周星期一, [从旧到新 HIST_WEEKS 周]]]
     （store_history；第 16 项 2026-12-07 用户：扫码结果页「Venduti」点一下换 30 / 60 / 90 天）
     m = 门店数字 {stock, s30, s90, last_days, pack}；sys_box = 给门店的建议箱数（store_advice，已经扣过在途；
     只有 Griglia 商品 + 替代商品有）；pack = 审核时用的每箱件数（数据库箱规和批发商差太多时是批发商的），
-    在途箱数也按它折（在途件数 ÷ pack）"""
+    在途箱数也按它折（在途件数 ÷ pack）；weekly = 这个商品从 DETERSIVO 批发商订（一周一次）：发每周销量，不是就不发
+    （扫码枪上按月画）"""
     pk = pack if pack else m.get("pack")
     pk = _r2(pk) if pk else None
     sugg = None if sys_box is None else max(0, int(sys_box))
@@ -411,7 +413,16 @@ def store_row(ean, m, transit_boxes, cost, price, promo, sys_box=None, pack=None
             _r2(cost), _r2(price), _r2((promo or {}).get("price")), _promo_end(promo), pk,
             None if last is None else int(last),
             1 if stock_suspect(m.get("stock"), m.get("s30"), m.get("s90"), last) else 0,
-            (hist or {}).get("arr") or None, (hist or {}).get("months"), None, None, sold_more(m), (hist or {}).get("prev")]
+            (hist or {}).get("arr") or None, (hist or {}).get("months"), None, None, sold_more(m), (hist or {}).get("prev"),
+            (hist or {}).get("weeks") if weekly else None]
+
+
+def recent_daily(m):
+    """最近真实的日销：max(30 天销量 ÷ 30, 90 天销量 ÷ 90)（store_advice ⑦ 用）；都没有 → None"""
+    s30, s90 = (m or {}).get("s30"), (m or {}).get("s90")
+    if s30 is None and s90 is None:
+        return None
+    return max(float(s30 or 0) / 30.0, float(s90 or 0) / 90.0)
 
 
 def sold_more(m):
@@ -497,6 +508,10 @@ def light_numbers(db, sid, codes, today=None):
 HIST_SINCE = "2025-01-08"   # 这天以前的入库记录是错的（reorder_service.OLD_RECEIPTS_BEFORE）
 HIST_ARRIVALS = 12          # 每个商品最多发最近几次到货
 HIST_MONTHS = 12            # 每月销量发几个月（含本月）
+# 每周销量发几周（含本周，2026-12-12 用户：DETERSIVO 一周订一次，扫码枪柱状图按周、可以往左滑看以前的周）。
+# 26 周 = 半年：建议算法看的就是最近 26 周（加权日均 4 / 13 / 26 周），门店看到的正好是建议依据的那些周；
+# 更早的对一周一次的订货没用，去年同期的季节已经算在建议里（用户也说按周不用看去年）
+HIST_WEEKS = 26
 OTHER_NAMES = {0: "BMS", 1: "FOIANO", 2: "MARLIA", 3: "S.FILIPPO", 4: "S.MARCO", 5: "S.CONCORDIO"}
 
 
@@ -518,8 +533,11 @@ def store_history(db, sid, codes, today=None, sup_names=None):
                一年内、而且 HIST_SINCE 以后（更早的记录是错的）；同一天同一来源几行合在一起
       months = 最近 HIST_MONTHS 个月每个月卖了几件（从旧到新，最后一个是本月，还没过完）
       prev   = 去年同样这 HIST_MONTHS 个月（和 months 一一对应；2026-12-07 用户：看看去年对应月份卖得怎样）
-    → {编号: {"arr": [...], "months": [...], "prev": [...]}}（没到过货也没卖过的不在里面）。只读。
+      weeks  = [本周星期一 "YYYY-MM-DD", [最近 HIST_WEEKS 周每周卖了几件（星期一到星期天，从旧到新，最后一个是本周，还没过完）]]
+               （DETERSIVO 扫码枪按周的柱状图；这 HIST_WEEKS 周一件没卖就不发）
+    → {编号: {"arr": [...], "months": [...], "prev": [...], "weeks": [...]}}（没到过货也没卖过的不在里面）。只读。
     """
+    import pandas as pd
     import reorder_service as R
     from datetime import date, timedelta
     today = today or date.today()
@@ -529,6 +547,9 @@ def store_history(db, sid, codes, today=None, sup_names=None):
     keys = R.month_keys(2 * HIST_MONTHS, today)         # 前一半 = 去年同月（prev），后一半 = months
     m_since = date(keys[0][0], keys[0][1], 1)
     pos = {k: i for i, k in enumerate(keys)}
+    monday = today - timedelta(days=today.weekday())
+    w_since = monday - timedelta(days=7 * (HIST_WEEKS - 1))
+    weekly = {}
     out, sold_since = {}, {}
     for chunk, ph in _chunks([int(c) for c in codes], 1000):
         df = R.read_sql_retry(
@@ -550,6 +571,18 @@ def store_history(db, sid, codes, today=None, sup_names=None):
             f"SELECT CodArticolo AS c, YEAR(Data) AS y, MONTH(Data) AS m, SUM(Qta) AS q FROM vendite_list_{sid} "
             f"WHERE CodArticolo IN ({ph}) AND Data >= %s GROUP BY CodArticolo, YEAR(Data), MONTH(Data)",
             db, (*chunk, m_since))
+        df_w = R.read_sql_retry(
+            f"SELECT CodArticolo AS c, DATE(Data) AS d, SUM(Qta) AS q FROM vendite_list_{sid} "
+            f"WHERE CodArticolo IN ({ph}) AND Data >= %s GROUP BY CodArticolo, DATE(Data)", db, (*chunk, w_since))
+        for r in df_w.to_dict("records"):
+            try:
+                c = str(int(r["c"]))
+                k = (pd.Timestamp(r["d"]).date() - w_since).days // 7
+            except (TypeError, ValueError):
+                continue
+            if 0 <= k < HIST_WEEKS:
+                a = weekly.setdefault(c, [0.0] * HIST_WEEKS)
+                a[k] += float(r["q"] or 0)
         # 最后一次到货那天起卖了几件（扫码枪「核对库存」：到了多少、卖了多少、系统说还有多少）
         df_s = R.read_sql_retry(
             f"SELECT v.CodArticolo AS c, SUM(v.Qta) AS q FROM vendite_list_{sid} v JOIN ("
@@ -573,8 +606,14 @@ def store_history(db, sid, codes, today=None, sup_names=None):
                 x["all"] = [0] * len(keys)
             q = float(r["q"] or 0)
             x["all"][pos[k]] = int(q) if q == int(q) else round(q, 1)
+    for c, a in weekly.items():
+        if any(a):
+            out.setdefault(c, {"arr": [], "months": None})["weeks"] = [
+                monday.isoformat(), [int(q) if q == int(q) else round(q, 1) for q in a]]
     for c, x in out.items():
         a = x.pop("all", None)
+        if "weeks" not in x and a is not None and any(a[HIST_MONTHS:]):
+            x["weeks"] = [monday.isoformat(), [0] * HIST_WEEKS]      # 今年卖过、这半年没卖：柱状图照样画（全是 0）
         if a is not None:
             x["prev"], now = a[:HIST_MONTHS], a[HIST_MONTHS:]
             x["months"] = now if any(now) else None          # 今年一件没卖：和以前一样不发
@@ -648,6 +687,8 @@ def store_data(settings, rows, quotes, log=print, stores=STORE_IDS, with_ctx=Fal
     import commands as CMD
     from datetime import date
     want_grid = {r[0] for r in rows if r[2] in (1, 2)} | {r[4] for r in rows if r[4]}
+    # 从 DETERSIVO 批发商订的（一周一次）：扫码枪按周画销量；只从直厂订的照旧按月
+    weekly_eans = want_grid | {r[0] for r in rows if r[3]}
     want = sorted({r[0] for r in rows} | want_grid)
     if not want:
         return ({}, None) if with_ctx else {}
@@ -724,7 +765,7 @@ def store_data(settings, rows, quotes, log=print, stores=STORE_IDS, with_ctx=Fal
                 tb = round(tpcs / pack, 1) if (tpcs and pack) else (float(t.get("colli") or 0) if t else 0)
                 boxes = None
                 if x is not None:
-                    boxes, flags = SA.advise(x, algo, ctx, tpcs)
+                    boxes, flags = SA.advise(x, algo, ctx, tpcs, recent_daily=recent_daily(m))
                     n_cap += "capped" in flags
                     n_cens += "censored" in flags
                     n_month += "month" in flags
@@ -732,7 +773,8 @@ def store_data(settings, rows, quotes, log=print, stores=STORE_IDS, with_ctx=Fal
                     if boxes and pack and price and boxes * pack * float(price) >= BIG_ADVICE_EUR:
                         big.append(f"{x.get('name') or ean} {boxes} × {pack:g} = €{boxes * pack * float(price):,.0f}")
                 out.append(store_row(ean, m, tb, (cheapest(quotes, ean) or pr.get("PrezzoForn")) if SEND_COST else None,
-                                     pr.get("PrezzoVedi1"), promos.get(code), boxes, pack, hist.get(code)))
+                                     pr.get("PrezzoVedi1"), promos.get(code), boxes, pack, hist.get(code),
+                                     weekly=ean in weekly_eans))
             name = R.STORES.get(sid, sid)
             if n_cens or n_cap or n_month:
                 log(f"扫码枪建议 {name}：断货补算 {n_cens} 个 · 封顶砍过 {n_cap} 个 · 不到一个月补 1 箱 {n_month} 个")

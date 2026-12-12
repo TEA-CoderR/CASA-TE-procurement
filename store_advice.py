@@ -22,6 +22,10 @@ A 17.5 天、B 14 天、C 10.5 天，不管今天星期几、离截止还有几�
      → 补 1 箱，只要这一箱到了以后总共够卖不超过 BOX_MAX_DAYS 天（一箱太大的慢卖商品还是 0、门店要写原因）；
      和办公室审核一致（检查清单库存够卖不到 45–90 天就照门店清单订），门店不用为这些商品写原因；
   ⑤ 数据太旧（> 3 天没同步）建议照算，扫码枪上写数据日期，日志 ⚠。
+  ⑦（2026-12-12）⑥ 补的那 1 箱还要和最近真实的销量对一下：按最近 30 天 / 90 天（取快的）算，库存（含在途）也够卖不到
+     MONTH_DAYS 天才补 —— 加权日均被季节放大时，门店看到「Ti bastano 210 giorni」却「Consigliato 1」。
+  x["daily"] 已经乘过季节系数（forecast.analyze 返回的 daily = 日均 × 季节），这里不再乘
+  （2026-12-12 以前乘了两次：12 月最多 ×1.8 × 1.8 = 3.2 倍）。
 """
 import math
 from datetime import date, datetime, timedelta
@@ -106,11 +110,13 @@ def censored_rate(x, horizon_days):
     return long_
 
 
-def advise(x, algo, ctx, transit_pcs=0.0):
+def advise(x, algo, ctx, transit_pcs=0.0, recent_daily=None):
     """
     一个商品（reorder_service.to_rows 的一行，compute_suggestions 用 algo_for 的参数算的；x["pack"] 已经按
     price_check.apply_quotes 换好）→ (建议箱数 或 None, 标记集合)。
     标记：censored 断货补算 · capped ④ 封顶砍过 · month ⑥ 不到一个月补 1 箱 · no_pack 没有箱规（不给建议）
+    · recent_ok ⑦ 按最近真实销量还够卖，⑥ 不补
+    recent_daily = 最近真实的日销（max(30 天 / 30, 90 天 / 90)，light_numbers）；None = 不知道（只按加权日均）
     """
     import forecast as F
     flags = set()
@@ -121,7 +127,7 @@ def advise(x, algo, ctx, transit_pcs=0.0):
     inv = max(0.0, float(x.get("inv0") or 0))
     tr = max(0.0, float(transit_pcs or 0))
     season = float(x.get("season") or 1.0) or 1.0
-    d = float(x.get("daily") or 0) * season
+    d = float(x.get("daily") or 0)                     # 已经含季节系数（forecast.analyze 的 daily）
     need = float(x.get("suggested") or 0)              # 到目标库存还差几件（没扣在途）
     cr = censored_rate(x, H)
     if cr is not None:
@@ -135,6 +141,9 @@ def advise(x, algo, ctx, transit_pcs=0.0):
     if boxes <= 0:
         # ⑥ 一个月的货可以接受：够卖不到 MONTH_DAYS 天、补一箱后不超过 BOX_MAX_DAYS 天 → 1 箱
         if d > 0 and (inv + tr) / d < MONTH_DAYS and (inv + tr + pack) / d <= BOX_MAX_DAYS:
+            if recent_daily is not None and (inv + tr) >= float(recent_daily) * MONTH_DAYS:
+                flags.add("recent_ok")                 # ⑦ 按最近真实销量还够卖一个月
+                return 0, flags
             flags.add("month")
             return 1, flags
         return 0, flags
