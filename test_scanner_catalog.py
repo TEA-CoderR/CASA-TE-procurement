@@ -91,6 +91,32 @@ def test_rename_move_delete_and_sort_devices():
     assert SC.waiting(devs) == 2
 
 
+def test_manager_devices_switch_between_stores():
+    """管理设备（2026-12-12）：新增时发 kind + 可以切换到；列表写现在在哪家店；排在门店扫码枪后面；切换记录"""
+    BA.set_token("k" * 40)
+    dev = {"id": 7, "name": "Gestione · Luca", "kind": "manager", "stores": [1, 2, 3, 4, 5, 0], "entityCode": None,
+           "currentStore": None, "active": True, "paired": False}
+    s = FakeSession({("POST", "/api/erp/scanners"): (201, {"device": dev, "pairCode": "K7RM4QXA"}),
+                     ("POST", "/api/erp/scanners/7"): (200, {"device": dict(dev, stores=[2, 0])}),
+                     ("GET", "/api/erp/scanners/7"): (200, {"switches": [{"at": "2026-12-12T10:05:00Z", "from": 1, "to": 2},
+                                                                         {"at": "2026-12-12T08:50:00Z", "from": None, "to": 1}]})})
+    d, code = SC.add_device({}, " Gestione · Luca ", None, session=s, kind="manager")
+    assert s.calls[0][3] == {"name": "Gestione · Luca", "kind": "manager", "stores": [1, 2, 3, 4, 5, 0]}
+    SC.add_device({}, "G", None, session=s, kind="manager", stores=[2, 0])
+    assert s.calls[1][3]["stores"] == [2, 0]
+    with pytest.raises(ValueError):
+        SC.add_device({}, "G", None, session=s, kind="manager", stores=[])
+    SC.update_device({}, 7, stores=[2, 0], session=s)
+    assert s.calls[2][3] == {"action": "update", "stores": [2, 0]}
+    assert SC.switches({}, 7, session=s)[0] == {"at": "2026-12-12T10:05:00Z", "from": 1, "to": 2}
+    assert SC.is_manager(d) and SC.where_text(d) == "" and SC.stores_text(d["stores"]) == "全部门店和 BMS"
+    assert SC.where_text(dict(d, currentStore=2, entityCode=2)) == "MARLIA" and SC.stores_text([0, 2]) == "MARLIA · BMS"
+    assert SC.where_text({"entityCode": 0}) == "BMS" and SC.where_text({"entityCode": None}) == ""
+    devs = [dict(d, currentStore=1, entityCode=1), {"id": 3, "name": "TC22 S.MARCO", "entityCode": 4, "active": True},
+            {"id": 1, "name": "x", "active": False}]
+    assert [x["id"] for x in SC.sort_devices(devs)] == [3, 7, 1]        # 管理设备在门店扫码枪后面、停用的前面
+
+
 def test_store_data_row_advice_and_prices():
     from datetime import date
     m = {"stock": 9.0, "s30": 22, "s90": 60, "last_days": 1, "pack": 6.0}

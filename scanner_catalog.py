@@ -1163,11 +1163,57 @@ def devices(settings, session=None):
     return data.get("devices") or [], data.get("catalog")
 
 
-def add_device(settings, name, store, session=None):
-    """新扫码枪 → (扫码枪, 配对码)；store = 门店号 "1"–"5" / "BMS" / None"""
-    body = {"name": str(name or "").strip(), "entityCode": BA.entity_of(store)}
+# 管理设备（2026-12-12 用户：「加一个管理账号，可以切换每个门店和 BMS，管理人员去哪个店就切到哪个门店」）：
+# 一台扫码枪，配对后在勾选的门店 / BMS 之间切换；在哪家店做的事算哪家店（扫码枪每次都告诉平台现在是哪家店，
+# 平台核对在不在勾选的范围里）；每次切换平台都记下来（switches）。门店扫码枪还是一台一家店。
+MANAGER_CODES = [1, 2, 3, 4, 5, 0]          # 可以切换到的：5 家店 + BMS（0），默认全勾
+
+
+def is_manager(d):
+    return (d or {}).get("kind") == "manager"
+
+
+def store_label(code):
+    try:
+        return OTHER_NAMES.get(int(code), str(code))
+    except (TypeError, ValueError):
+        return ""
+
+
+def where_text(d):
+    """列表「门店」那一格：门店扫码枪 = 它的店；管理设备 = 现在在哪家店（还没选 = 还没选门店）"""
+    if not is_manager(d):
+        return store_label(d.get("entityCode")) if d.get("entityCode") is not None else ""
+    cur = d.get("currentStore")
+    return store_label(cur) if cur is not None else ""
+
+
+def stores_text(codes):
+    """「可以切换到」：全部 6 处写「全部门店和 BMS」，不然一个个列出来"""
+    codes = [int(c) for c in codes or []]
+    if sorted(codes) == sorted(MANAGER_CODES):
+        return "全部门店和 BMS"
+    return " · ".join(store_label(c) for c in MANAGER_CODES if c in codes)
+
+
+def add_device(settings, name, store, session=None, kind="store", stores=None):
+    """新扫码枪 → (扫码枪, 配对码)；store = 门店号 "1"–"5" / "BMS" / None。
+    kind="manager" = 管理设备：stores = 可以切换到的门店号（0 = BMS），至少一个；不用 store"""
+    if kind == "manager":
+        codes = [int(c) for c in (stores if stores is not None else MANAGER_CODES)]
+        if not codes:
+            raise ValueError("管理设备至少要能切换到一家门店")
+        body = {"name": str(name or "").strip(), "kind": "manager", "stores": codes}
+    else:
+        body = {"name": str(name or "").strip(), "entityCode": BA.entity_of(store)}
     data = BA._call(settings, "POST", "/api/erp/scanners", body=body, session=session)
     return data["device"], data["pairCode"]
+
+
+def switches(settings, device_id, session=None):
+    """管理设备的切换记录 → [{at, from, to}]（新的在前；from = None 是配对后第一次选门店）"""
+    data = BA._call(settings, "GET", f"/api/erp/scanners/{int(device_id)}", session=session)
+    return data.get("switches") or []
 
 
 def renew_code(settings, device_id, session=None):
@@ -1181,13 +1227,16 @@ def set_active(settings, device_id, active, session=None):
     return data["device"]
 
 
-def update_device(settings, device_id, name=None, store=None, session=None):
-    """改名 / 换门店（配对不受影响）；store = 门店号 "1"–"5" / "BMS"，None = 不改"""
+def update_device(settings, device_id, name=None, store=None, session=None, stores=None):
+    """改名 / 换门店（配对不受影响）；store = 门店号 "1"–"5" / "BMS"，None = 不改。
+    管理设备：stores = 新的可以切换到的门店号（它现在在的店不在里面了，扫码枪上要重新选）"""
     body = {"action": "update"}
     if name is not None:
         body["name"] = str(name).strip()
     if store is not None:
         body["entityCode"] = BA.entity_of(store)
+    if stores is not None:
+        body["stores"] = [int(c) for c in stores]
     data = BA._call(settings, "POST", f"/api/erp/scanners/{int(device_id)}", body=body, session=session)
     return data["device"]
 
@@ -1208,8 +1257,9 @@ def sort_devices(devs):
 
     def nat(name):                       # TC22 S.MARCO 2 排在 TC22 S.MARCO 10 前面
         return [(0, int(p), "") if p.isdigit() else (1, 0, p) for p in re.split(r"(\d+)", str(name or "").upper()) if p]
-    return sorted(devs or [], key=lambda d: (not d.get("active"), d.get("entityCode") is None,
-                                             d.get("entityCode") or 0, nat(d.get("name"))))
+    # 管理设备排在门店扫码枪后面（entityCode 是它现在在的店，会变，不拿来排）
+    return sorted(devs or [], key=lambda d: (not d.get("active"), is_manager(d), d.get("entityCode") is None and not is_manager(d),
+                                             0 if is_manager(d) else (d.get("entityCode") or 0), nat(d.get("name"))))
 
 
 def pretty_code(code):
