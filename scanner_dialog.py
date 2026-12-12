@@ -71,7 +71,7 @@ def list_state(lst):
 
 
 class ScannerDialog(QDialog):
-    COLS = ("名称", "门店", "状态", "最后在线")
+    COLS = ("名称", "类型", "门店", "状态", "最后在线")
     LCOLS = ("门店", "截止", "状态", "商品", "箱数", "非 Griglia", "提交时间", "提交人")
 
     def __init__(self, win, settings, tab="devices"):
@@ -181,7 +181,7 @@ class ScannerDialog(QDialog):
         b.clicked.connect(self.publish)
         cat.addWidget(b)
         v.addLayout(cat)
-        self.t = self._table(self.COLS, (220, 110, 220))
+        self.t = self._table(self.COLS, (200, 90, 230, 200))
         self.t.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.t.itemSelectionChanged.connect(self._sel)
         self.t.doubleClicked.connect(lambda _ix: self.edit())
@@ -196,11 +196,14 @@ class ScannerDialog(QDialog):
         self.b_edit = QPushButton(tr("编辑"))
         self.b_edit.setToolTip(tr("改名称、换门店（扫码枪不用重新配对；换门店后它收到新门店的库存 / 销量，清单算新门店的）"))
         self.b_edit.clicked.connect(self.edit)
+        self.b_sw = QPushButton(tr("切换记录"))
+        self.b_sw.setToolTip(tr("管理设备什么时候从哪家店切到哪家店"))
+        self.b_sw.clicked.connect(self.show_switches)
         self.b_off = QPushButton(tr("停用"))
         self.b_off.clicked.connect(self.toggle)
         self.b_del = QPushButton(tr("删除"))
         self.b_del.clicked.connect(self.delete)
-        for b in (self.b_add, self.b_code, self.b_edit, self.b_off, self.b_del):
+        for b in (self.b_add, self.b_code, self.b_edit, self.b_sw, self.b_off, self.b_del):
             bl.addWidget(b)
         bl.addStretch(1)
         self.dev_sum = QLabel("")
@@ -265,6 +268,7 @@ class ScannerDialog(QDialog):
         d = p[0] if len(p) == 1 else None
         self.b_code.setEnabled(bool(d))
         self.b_edit.setEnabled(bool(d))
+        self.b_sw.setEnabled(SC.is_manager(d))
         self.b_off.setEnabled(bool(d))
         self.b_off.setText(tr("启用") if d and not d.get("active") else tr("停用"))
         stopped = bool(p) and all(not x.get("active") for x in p)
@@ -364,14 +368,18 @@ class ScannerDialog(QDialog):
                 st, tok = tr("已配对"), "ok"
             else:
                 st, tok = tr("等待配对（{0} 前）", _when(d.get("pairExpiresAt"))), "warn"
-            vals = [d.get("name") or "", STORE_NAMES.get(d.get("entityCode"), ""), st, _when(d.get("lastSeenAt"))]
+            man = SC.is_manager(d)
+            vals = [d.get("name") or "", tr("管理设备") if man else tr("门店"), self._where(d), st, _when(d.get("lastSeenAt"))]
             for c, val in enumerate(vals):
                 it = self.t.item(k, c)
                 if it is None:
                     it = QTableWidgetItem()
                     self.t.setItem(k, c, it)
                 it.setText(val)
-                if c == 2:
+                it.setToolTip(tr("可以切换到：{0}", tr(SC.stores_text(d.get("stores")))) if man and c in (1, 2) else "")
+                if c == 1 and man and d.get("active"):
+                    it.setForeground(QColor(theme.T("accent")))
+                elif c == 3:
                     it.setForeground(QColor(theme.T(tok)))
                 elif not d.get("active"):
                     it.setForeground(QColor(theme.T("muted")))
@@ -391,13 +399,24 @@ class ScannerDialog(QDialog):
         self.dev_sum.setText(" · ".join(parts))
         self._sel()
 
+    @staticmethod
+    def _where(d):
+        """「门店」一格：门店扫码枪 = 它的店；管理设备 = 现在在哪家店、几点切过来的"""
+        if not SC.is_manager(d):
+            return STORE_NAMES.get(d.get("entityCode"), "")
+        w = SC.where_text(d)
+        if not w:
+            return tr("还没选门店")
+        return tr("现在在 {0}", w) + (" · " + tr("{0} 切过来", _when(d.get("currentSince"))) if d.get("currentSince") else "")
+
     def _show_code(self, device, code):
         d = QDialog(self)
         d.setWindowTitle(tr("配对码"))
         lay = QVBoxLayout(d)
         lay.setContentsMargins(24, 20, 24, 18)
         lay.setSpacing(10)
-        lay.addWidget(QLabel(tr("{0} 的配对码", device.get("name") or "")))
+        lay.addWidget(QLabel(tr("{0} 的配对码", device.get("name") or "") +
+                             ("  ·  " + tr("管理设备") if SC.is_manager(device) else "")))
         lab = QLabel(SC.pretty_code(code))
         f = QFont(theme.NUM_FONT if hasattr(theme, "NUM_FONT") else "Consolas")
         f.setPointSize(30)
@@ -407,7 +426,10 @@ class ScannerDialog(QDialog):
         lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lay.addWidget(lab)
         from erp_widgets import tip_label
-        lay.addWidget(tip_label(tr("{0} 前有效 · 只能用一次", _when(device.get("pairExpiresAt"))),
+        valid = tr("{0} 前有效 · 只能用一次", _when(device.get("pairExpiresAt")))
+        if SC.is_manager(device):
+            valid += " · " + tr("可以切换到 {0} 处", len(device.get("stores") or []))
+        lay.addWidget(tip_label(valid,
                                 tr("扫码枪上：浏览器打开 {0}/app 下载安装 → 打开 CASA&TE Scanner → 输入这个码 → Collega。"
                                    "这个码只显示这一次，关掉窗口后看不到了（可以再点「重新配对」）。", BA.base_url(self.settings))))
         state = QLabel(tr("等待扫码枪输入配对码…"))
@@ -478,12 +500,209 @@ class ScannerDialog(QDialog):
             msg = tr("预约平台还不能做这个操作：要先在服务器上更新预约平台（合并「改名 / 删除扫码枪」那次更新，再跑一次 deploy/update.sh）。")
         QMessageBox.warning(self, title, msg)
 
+    def _stores_box(self, codes=None):
+        """「可以切换到」：5 家店 + BMS 的勾选框（默认全勾）→ (控件, 取勾选的函数)"""
+        w = QWidget()
+        g = QGridLayout(w)
+        g.setContentsMargins(0, 0, 0, 0)
+        g.setHorizontalSpacing(14)
+        g.setVerticalSpacing(6)
+        boxes = []
+        on = set(SC.MANAGER_CODES if codes is None else codes)
+        for k, c in enumerate(SC.MANAGER_CODES):
+            cb = QCheckBox(STORE_NAMES[c])
+            cb.setChecked(c in on)
+            g.addWidget(cb, k // 3, k % 3)
+            boxes.append((c, cb))
+        return w, lambda: [c for c, cb in boxes if cb.isChecked()]
+
+    def _add_dialog(self):
+        """新增扫码枪：先选类型（门店扫码枪 / 管理设备）→ ("store", 名称, 门店号) / ("manager", 名称, [门店号]) 或 None"""
+        from PySide6.QtWidgets import QButtonGroup, QStackedWidget
+        from erp_widgets import tip_label
+        d = QDialog(self)
+        d.setWindowTitle(tr("新增扫码枪"))
+        v = QVBoxLayout(d)
+        v.setContentsMargins(20, 18, 20, 16)
+        v.setSpacing(12)
+        from PySide6.QtWidgets import QFrame
+        seg = QHBoxLayout()
+        box = QFrame()
+        box.setObjectName("Seg")
+        bl = QHBoxLayout(box)
+        bl.setContentsMargins(3, 3, 3, 3)
+        bl.setSpacing(2)
+        grp = QButtonGroup(d)
+        kinds = []
+        for k, label in enumerate((tr("门店扫码枪"), tr("管理设备"))):
+            b = QPushButton(label)
+            b.setCheckable(True)
+            b.setObjectName("SegBtn")
+            grp.addButton(b, k)
+            bl.addWidget(b)
+            kinds.append(b)
+        kinds[0].setChecked(True)
+        seg.addWidget(box)
+        seg.addWidget(tip_label("", tr("门店扫码枪：一台一家店（或 BMS）。管理设备：管理人员带着走，配对后在勾选的门店和 BMS 之间切换，"
+                                        "到哪家店切到哪家店；在哪家店做的事算哪家店，记录写这台的名称（门店看得到），每次切换都记下来。")))
+        seg.addStretch(1)
+        v.addLayout(seg)
+        stack = QStackedWidget()
+        # 门店扫码枪：名称 + 门店
+        p1 = QWidget()
+        g1 = QGridLayout(p1)
+        g1.setContentsMargins(0, 0, 0, 0)
+        g1.setHorizontalSpacing(12)
+        g1.setVerticalSpacing(10)
+        name1 = QLineEdit()
+        name1.setMaxLength(60)
+        name1.setPlaceholderText(tr("例如 TC22 FOIANO 1"))
+        name1.setMinimumWidth(300)
+        store = self._store_box()
+        store.currentIndexChanged.connect(lambda _i: name1.setText(f"TC22 {store.currentText()}"))
+        name1.setText(f"TC22 {store.currentText()}")
+        g1.addWidget(QLabel(tr("名称")), 0, 0)
+        g1.addWidget(name1, 0, 1)
+        g1.addWidget(QLabel(tr("门店")), 1, 0)
+        g1.addWidget(store, 1, 1)
+        stack.addWidget(p1)
+        # 管理设备：使用人 + 可以切换到
+        p2 = QWidget()
+        g2 = QGridLayout(p2)
+        g2.setContentsMargins(0, 0, 0, 0)
+        g2.setHorizontalSpacing(12)
+        g2.setVerticalSpacing(10)
+        name2 = QLineEdit("Gestione · ")
+        name2.setMaxLength(60)
+        name2.setPlaceholderText(tr("例如 Gestione · Luca"))
+        name2.setToolTip(tr("写使用人：门店清单、调货、BMS 分货里「谁做的」都写这个名称，门店看得到"))
+        sw, picked = self._stores_box()
+        g2.addWidget(QLabel(tr("名称")), 0, 0)
+        g2.addWidget(name2, 0, 1)
+        g2.addWidget(tip_label(tr("可以切换到"), tr("扫码枪上只能切到勾选的门店；以后可以在「编辑」里改")), 1, 0, Qt.AlignTop)
+        g2.addWidget(sw, 1, 1)
+        stack.addWidget(p2)
+        v.addWidget(stack)
+        grp.idClicked.connect(stack.setCurrentIndex)
+        b = QHBoxLayout()
+        b.addStretch(1)
+        c = QPushButton(tr("取消"))
+        c.clicked.connect(d.reject)
+        ok = QPushButton(tr("新增"))
+        ok.setObjectName("Primary")
+
+        def accept():
+            if stack.currentIndex() == 0:
+                if not name1.text().strip():
+                    return name1.setFocus()
+            else:
+                nm = name2.text().strip()
+                if not nm or nm.rstrip(" ·") == "Gestione":
+                    return name2.setFocus()
+                if not picked():
+                    return QMessageBox.warning(d, tr("新增扫码枪"), tr("至少勾一家门店"))
+            d.accept()
+        ok.clicked.connect(accept)
+        b.addWidget(c)
+        b.addWidget(ok)
+        v.addLayout(b)
+        if d.exec() != QDialog.Accepted:
+            return None
+        if stack.currentIndex() == 0:
+            return "store", name1.text().strip(), store.currentData()
+        return "manager", name2.text().strip(), picked()
+
+    def _manager_dialog(self, dev):
+        """编辑管理设备：名称 + 可以切换到 → (名称, [门店号]) 或 None"""
+        d = QDialog(self)
+        d.setWindowTitle(tr("编辑管理设备"))
+        g = QGridLayout(d)
+        g.setContentsMargins(20, 18, 20, 16)
+        g.setHorizontalSpacing(12)
+        g.setVerticalSpacing(10)
+        name = QLineEdit(dev.get("name") or "")
+        name.setMaxLength(60)
+        name.setMinimumWidth(300)
+        sw, picked = self._stores_box(dev.get("stores") or [])
+        from erp_widgets import tip_label
+        g.addWidget(QLabel(tr("名称")), 0, 0)
+        g.addWidget(name, 0, 1)
+        g.addWidget(tip_label(tr("可以切换到"), tr("去掉它现在在的店，扫码枪上要重新选门店；不用重新配对")), 1, 0, Qt.AlignTop)
+        g.addWidget(sw, 1, 1)
+        b = QHBoxLayout()
+        b.addStretch(1)
+        c = QPushButton(tr("取消"))
+        c.clicked.connect(d.reject)
+        ok = QPushButton(tr("保存"))
+        ok.setObjectName("Primary")
+        ok.clicked.connect(lambda: d.accept() if name.text().strip() and picked() else
+                           (name.setFocus() if not name.text().strip() else QMessageBox.warning(d, tr("编辑管理设备"), tr("至少勾一家门店"))))
+        b.addWidget(c)
+        b.addWidget(ok)
+        g.addLayout(b, 2, 0, 1, 2)
+        if d.exec() != QDialog.Accepted:
+            return None
+        return name.text().strip(), picked()
+
+    def show_switches(self):
+        d0 = self._current()
+        if not SC.is_manager(d0):
+            return
+        res, err = _busy(self, tr("正在读取切换记录…"), lambda: SC.switches(self.settings, d0["id"]))
+        if err:
+            return self._api_error(tr("切换记录"), err)
+        d = QDialog(self)
+        d.setWindowTitle(tr("{0} · 切换记录", d0.get("name") or ""))
+        v = QVBoxLayout(d)
+        v.setContentsMargins(16, 14, 16, 14)
+        sub = QLabel(self._where(d0) + " · " + tr("可以切换到：{0}", tr(SC.stores_text(d0.get("stores")))))
+        sub.setObjectName("PageSub")
+        v.addWidget(sub)
+        t = self._table(("时间", "从", "到"), (150, 140))
+        t.setRowCount(len(res))
+        for k, r in enumerate(res):
+            frm = SC.store_label(r.get("from")) if r.get("from") is not None else tr("（配对后第一次选）")
+            for c, val in enumerate((_when(r.get("at")), frm, SC.store_label(r.get("to")))):
+                it = QTableWidgetItem(val)
+                if c == 2:
+                    f = it.font()
+                    f.setBold(True)
+                    it.setFont(f)
+                t.setItem(k, c, it)
+        v.addWidget(t, 1)
+        if not res:
+            v.addWidget(QLabel(tr("还没有切换过")))
+        c = QPushButton(tr("关闭"))
+        c.clicked.connect(d.accept)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(c)
+        v.addLayout(row)
+        d.resize(520, 460)
+        try:
+            from erp_widgets import fit_to_screen
+            fit_to_screen(d)
+        except Exception:
+            pass
+        d.exec()
+
+    def _who(self):
+        return (self.settings.get("tracking") or {}).get("me") or self.settings.get("user_name") or ""
+
     def add(self):
-        got = self._name_dialog(tr("新增扫码枪"), tr("新增"))
+        got = self._add_dialog()
         if not got:
             return
-        nm, sid = got
-        res, err = _busy(self, tr("正在新增扫码枪…"), lambda: SC.add_device(self.settings, nm, self._store_arg(sid)))
+        kind, nm, sid = got
+        import commands as C
+        if kind == "manager":
+            res, err = _busy(self, tr("正在新增管理设备…"), lambda: C.scanner_device_add(
+                self.settings, nm, "manager", stores=sid, actor=self._who()))
+        else:
+            res, err = _busy(self, tr("正在新增扫码枪…"), lambda: C.scanner_device_add(
+                self.settings, nm, "store", self._store_arg(sid), actor=self._who()))
+        if err and kind == "manager" and "VALIDATION" in str(err):
+            err = tr("预约平台还不能新增管理设备：要先在服务器上更新预约平台（合并「管理设备」那次更新，再跑一次 deploy/update.sh）。")
         if err:
             QMessageBox.warning(self, tr("新增扫码枪"), str(err))
             return
@@ -494,6 +713,8 @@ class ScannerDialog(QDialog):
         d = self._current()
         if not d:
             return
+        if SC.is_manager(d):
+            return self._edit_manager(d)
         got = self._name_dialog(tr("编辑扫码枪"), tr("保存"), d.get("name") or "", d.get("entityCode"))
         if not got:
             return
@@ -519,6 +740,32 @@ class ScannerDialog(QDialog):
         if nm != old_nm and sid != old_sid:
             txt += " · " + STORE_NAMES.get(sid, "")
         self.win.show_toast(txt, 6000, action=(tr("撤销"), undo))
+
+    def _edit_manager(self, d):
+        got = self._manager_dialog(d)
+        if not got:
+            return
+        nm, codes = got
+        old_nm, old_codes = d.get("name") or "", list(d.get("stores") or [])
+        if nm == old_nm and sorted(codes) == sorted(old_codes):
+            return
+        import commands as C
+        _r, err = _busy(self, tr("正在保存…"), lambda: C.scanner_device_set(
+            self.settings, d["id"], nm if nm != old_nm else None, stores=codes if sorted(codes) != sorted(old_codes) else None,
+            actor=self._who()))
+        if err:
+            self._api_error(tr("编辑管理设备"), err)
+            return
+        self.load(quiet=True)
+
+        def undo():
+            _u, e = _busy(self, tr("正在撤销…"), lambda: C.scanner_device_set(
+                self.settings, d["id"], old_nm, stores=old_codes, actor=self._who()))
+            if e:
+                QMessageBox.warning(self, tr("编辑管理设备"), str(e))
+            if self.isVisible():
+                self.load(quiet=True)
+        self.win.show_toast(tr("✓ {0} 已保存 · 可以切换到：{1}", nm, tr(SC.stores_text(codes))), 6000, action=(tr("撤销"), undo))
 
     def delete(self):
         p = [d for d in self._picked() if not d.get("active")]
@@ -566,7 +813,8 @@ class ScannerDialog(QDialog):
         if not on and QMessageBox.question(
                 self, tr("停用"), tr("停用 {0}：这台扫码枪马上不能用，要再用得重新配对。继续吗？", d.get("name"))) != QMessageBox.Yes:
             return
-        _r, err = _busy(self, tr("正在保存…"), lambda: SC.set_active(self.settings, d["id"], on))
+        import commands as C
+        _r, err = _busy(self, tr("正在保存…"), lambda: C.scanner_device_off(self.settings, d["id"], on, actor=self._who()))
         if err:
             QMessageBox.warning(self, tr("扫码枪"), str(err))
         self.load()

@@ -116,7 +116,13 @@ mcpb 就是一个 zip：manifest.json（server.mcp_config 直接写 python.exe �
 - `products_publish_prepare`（两步）：全部商品（名称、价格、特价、各门店库存）马上发到预约平台（扫码枪首页扫码的商品信息页）；平时每天早上自动发。
 - 门店约的卸货、门店手动加的单、收货多记的（照片 / 板数 / 箱数 / 金额 / 收货人）在「和门店同步」时自动写进订单跟踪（`commands.portal_apply_bookings` / `portal_apply_receipts`），不用单独调。测试 test_portal_stage2.py。
 
+## 第 9 期：扫码枪账号 · 管理设备（2026-12-12，`mcp_scanner.py`）
+- 只读：`scanner_devices`（全部扫码枪：编号、名称、类型 门店扫码枪 / 管理设备、门店 = 管理设备现在在哪家店、可以切换到、状态、最后在线、最新目录）、`scanner_switches`（一台管理设备的切换记录：时间、从哪家店、到哪家店）。
+- 两步（改的是预约平台上的扫码枪账号）：`scanner_device_add_prepare`（kind = store + store，或 kind = manager + stores，不给 = 5 家店 + BMS；用户同意后返回配对码）、`scanner_device_set_prepare`（改名 / 门店扫码枪换店 / 管理设备改可以切换到）、`scanner_device_off_prepare`（停用 / 启用）。
+- 演练模式下写操作都挡住（账号是真的）。业务：`commands.scanner_device_add / scanner_device_set / scanner_device_off` + `scanner_catalog`；测试 test_mcp_scanner.py。
+
 ## 代码
 - `mcp_server.py`：JSON-RPC 2.0 一行一条（MCP stdio），initialize / tools/list / tools/call / ping；stdout 只写协议，别的 print 都改到 stderr。
 - `mcp_tools.py`：工具（不依赖界面）。以后加工具：写一个 `fn(ctx, args)` → 放进 `build_tools()`；会改数据的先和用户商量怎么确认。
 - 测试 test_mcp.py。
+

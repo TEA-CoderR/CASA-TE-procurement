@@ -2691,6 +2691,39 @@ def _bms_who(settings, actor):
     return actor or settings.get("user_name") or ""
 
 
+def scanner_device_add(settings, name, kind="store", store=None, stores=None, actor=None, via="desktop", session=None):
+    """
+    新增扫码枪账号（存在预约平台）→ (扫码枪, 配对码)。kind="store"：一台一家店（store = "1"–"5" / "BMS"）；
+    kind="manager"（2026-12-12 管理设备）：配对后在 stores（门店号，0 = BMS）之间切换，在哪家店做的事算哪家店。
+    配对码 7 天有效、只能用一次；撤销 = 停用（scanner_device_off，马上不能用）再删除。
+    """
+    import scanner_catalog as SC
+    name = str(name or "").strip()
+    if not name:
+        raise ValueError("要写名称")
+    dev, code = SC.add_device(settings, name, store, session=session, kind=kind, stores=stores)
+    audit(_bms_who(settings, actor), via, "scanner_device_add",
+          {"name": name, "kind": kind, "store": store, "stores": stores}, {"id": dev.get("id")})
+    return dev, code
+
+
+def scanner_device_set(settings, device_id, name=None, store=None, stores=None, actor=None, via="desktop", session=None):
+    """改名 / 换门店 / 管理设备改可以切换到的门店（配对不受影响）"""
+    import scanner_catalog as SC
+    dev = SC.update_device(settings, device_id, name, store, session=session, stores=stores)
+    audit(_bms_who(settings, actor), via, "scanner_device_set",
+          {"id": device_id, "name": name, "store": store, "stores": stores}, {"ok": True})
+    return dev
+
+
+def scanner_device_off(settings, device_id, active=False, actor=None, via="desktop", session=None):
+    """停用（马上不能用，要再用得重新配对）/ 启用"""
+    import scanner_catalog as SC
+    dev = SC.set_active(settings, device_id, active, session=session)
+    audit(_bms_who(settings, actor), via, "scanner_device_" + ("on" if active else "off"), {"id": device_id}, {"ok": True})
+    return dev
+
+
 def bms_scanner_send(settings, task, actor=None, via="desktop", notes=None, tasks=None, sync=True, session=None):
     """
     核对好的单发到 BMS 扫码枪（记在共享记录，下一次同步整份发到平台）。有红字 / 没确认的提示 / 凑单门店没确认 → 不发。
