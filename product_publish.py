@@ -107,6 +107,17 @@ def ddt_of(r):
     return [sup[:20], code[:60]] if (sup or code) else None
 
 
+def pack_of(r):
+    """数据库每箱件数（qtasmallbox）→ 数字；没填 / 0 / 不像数 → None"""
+    try:
+        q = float(r.get("qtasmallbox") or 0)
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(q) or q <= 0 or q > 100000:
+        return None
+    return int(q) if q == int(q) else round(q, 2)
+
+
 def read_rows(db, log=print, today=None):
     """数据库 → 全部要发的行（按编号分段读）"""
     import reorder_service as R
@@ -121,7 +132,7 @@ def read_rows(db, log=print, today=None):
         df = R.read_sql_retry(
             "SELECT p.CodArticolo, p.CodBarre, p.Descrizione, p.Categoria, p.PrezzoVedi1, p.PrezzoVediOfferta, "
             "p.PrezzoVediOfferta_inizio, p.PrezzoVediOfferta_fine, COALESCE(f.Nome, '') AS Fornitore, "
-            "p.IDFornitore, p.ArticoloForn, " + gcols + " "
+            "p.IDFornitore, p.ArticoloForn, p.qtasmallbox, " + gcols + " "
             "FROM prodotti p LEFT JOIN giacenza g ON g.CodArticolo = p.CodArticolo "
             "LEFT JOIN fornitore f ON f.IDFornitore = p.IDFornitore "
             "WHERE p.CodArticolo > %s ORDER BY p.CodArticolo LIMIT " + str(PAGE), db, (last,))
@@ -130,8 +141,10 @@ def read_rows(db, log=print, today=None):
         for r in recs:
             x = row_of(r, cats, today)
             if x:
-                ddt = ddt_of(r)
-                if ddt:
+                ddt, pack = ddt_of(r), pack_of(r)
+                if pack:
+                    x += [None, ddt, pack]         # 第 12 项：每箱件数（扫码枪商品卡片、新建调货显示箱规）
+                elif ddt:
                     x += [None, ddt]               # 第 11 项：商家编号 / 商家编码（第 10 项销量 add_sales 再填）
                 out.append(x)
         if len(recs) < PAGE:
@@ -234,19 +247,22 @@ def push(settings, rows, data_date=None, session=None, sales_month=None, log=pri
         return removed, parts
 
     with_sales = bool(sales_month) and any(len(r) > 9 for r in rows)
+    with_pack = any(len(r) > 11 for r in rows)
     with_ddt = any(len(r) > 10 for r in rows)
-    # 一级一级退：销量 + 商家编号 → 只有销量 → 都不带（老平台不认新的项会回 VALIDATION）
+    # 一级一级退：箱规 + 商家编号 + 销量 → 商家编号 + 销量 → 只有销量 → 都不带（老平台不认新的项会回 VALIDATION）
     tries = []
+    if with_pack:
+        tries.append((rows, sales_month if with_sales else None, with_sales, True, True))
     if with_ddt:
-        tries.append((rows, sales_month if with_sales else None, with_sales, True))
+        tries.append((_strip(rows, 11), sales_month if with_sales else None, with_sales, True, False))
     if with_sales:
-        tries.append((_strip(rows, 10), sales_month, True, False))
-    tries.append((_strip(rows, 9), None, False, False))
-    for k, (rs, month, sales, ddt) in enumerate(tries):
+        tries.append((_strip(rows, 10), sales_month, True, False, False))
+    tries.append((_strip(rows, 9), None, False, False, False))
+    for k, (rs, month, sales, ddt, pack) in enumerate(tries):
         try:
             removed, parts = send(rs, month)
-            return {"rows": len(rows), "parts": parts, "removed": removed, "sales": sales, "ddt": ddt}
+            return {"rows": len(rows), "parts": parts, "removed": removed, "sales": sales, "ddt": ddt, "pack": pack}
         except Exception as e:                       # noqa: BLE001
             if getattr(e, "code", "") != "VALIDATION" or k == len(tries) - 1:
                 raise
-            log("扫码枪商品信息：平台还不认" + ("商家编号" if ddt else "销量") + "（没更新），这次不带")
+            log("扫码枪商品信息：平台还不认" + ("箱规" if pack else "商家编号" if ddt else "销量") + "（没更新），这次不带")

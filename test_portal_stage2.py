@@ -251,3 +251,26 @@ def test_product_rows_carry_supplier_id_and_code_for_ddt(monkeypatch):
     monkeypatch.setattr(BA, "_call", lambda s, m, p, body=None, session=None: sent.append(body) or {"removed": 0})
     res = PP.push({}, [row], None, log=lambda *_: None)                  # 没有销量：第 10 项空着，照样带商家编号
     assert res["ddt"] is True and res["sales"] is False and sent[0]["rows"][0][10] == ["123", "X"] and "salesMonth" not in sent[0]
+
+
+def test_product_rows_carry_pieces_per_box(monkeypatch):
+    """2026-12-12：扫码枪商品卡片要显示箱规 → 第 12 项每箱件数；平台还不认就退回只带商家编号"""
+    import booking_api as BA
+    import product_publish as PP
+    assert PP.pack_of({"qtasmallbox": 12.0}) == 12 and PP.pack_of({"qtasmallbox": 0}) is None
+    assert PP.pack_of({"qtasmallbox": float("nan")}) is None and PP.pack_of({}) is None
+    sent = []
+
+    def call(settings, method, path, body=None, session=None):
+        sent.append(body)
+        if any(len(r) > 11 for r in body["rows"]):
+            raise BA.BookingApiError("VALIDATION", "rows.0: too many items")
+        return {"removed": 0}
+    monkeypatch.setattr(BA, "_call", call)
+    row = ["1", "4401", "DASH", "", "", 9.9, None, None, {"1": 2.0}, None, ["123", "X"], 12]
+    res = PP.push({}, [row], None, log=lambda *_: None)
+    assert res["pack"] is False and res["ddt"] is True and len(sent) == 2 and sent[1]["rows"][0][10] == ["123", "X"]
+    sent.clear()
+    monkeypatch.setattr(BA, "_call", lambda s, m, p, body=None, session=None: sent.append(body) or {"removed": 0})
+    res = PP.push({}, [row], None, log=lambda *_: None)
+    assert res["pack"] is True and sent[0]["rows"][0][11] == 12
